@@ -11,7 +11,7 @@ export async function list(req, res) {
 /** POST /api/refunds — submit a new bill. Timestamp and the caller's email
  *  are stamped server-side (req.user.email), never taken from the body. */
 export async function create(req, res) {
-  res.json(await refundsService.addRefundEntry(req.body, req.user.email));
+  res.json(await refundsService.addRefundEntryFast(req.body, req.user.email));
 }
 
 /** POST /api/refunds/decide-approval — HOD/CEO/Accounts decision. `stage` is

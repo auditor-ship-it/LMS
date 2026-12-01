@@ -426,7 +426,22 @@ export async function getRefundEntriesForContainer(containerNo) {
   return out.reverse();
 }
 
-export async function addRefundEntry(payload, userEmail) {
+/** MONGO-FIRST — explicit, repeated request 2026-11-25/2026-12-01 ("as soon
+ *  as they give us the form it should... submit within a second or two and
+ *  after submitting it should get stored in the mongo DB and if the sheet
+ *  API limit is hit then there should be a sync which will fill the sheet
+ *  afterwards... the user should not be able to see this error"),
+ *  live-confirmed on THIS exact form ("Google Sheets API rate limit was hit"
+ *  on the SD Refund submission's own Submit). Everything live-Sheets
+ *  (appendRow, the HOD review-link mint+write, the HOD notification email,
+ *  AND the Off-Lease Stage 6 "Submitted" stamp — markOffLeaseSdRefundSubmitted
+ *  is itself a live read+write, see its own doc comment) is deferred to
+ *  addRefundEntrySheetWrite below. Only the Mongo mirror write happens
+ *  synchronously, so the submitter gets an instant, durable save; Stage 6's
+ *  queue simply keeps showing the container pending for up to one outbox
+ *  poll cycle (~7s) longer than before, same acceptable lag every other
+ *  Mongo-first conversion in this app already accepts. */
+export async function addRefundEntryFast(payload, userEmail) {
   await checkActionPermission('refunds', userEmail);
 
   // User and Invoice Number no longer have required checks — explicit
@@ -482,17 +497,36 @@ export async function addRefundEntry(payload, userEmail) {
     'Pending', '', '', '',
     '', '', '', '',
     '', '', '', '',
-    // Review Link columns (HOD/CEO/Accounts) — filled in below once rowNum
-    // is known; appendRow needs the row number before a link can be minted.
+    // Review Link columns (HOD/CEO/Accounts) — filled in later by
+    // addRefundEntrySheetWrite once a real rowNum exists; a synthetic Mongo
+    // mirror key isn't a real sheet row, so the link can't be minted yet.
     '', '', '',
     containerNo,
     safeStr(payload.clientName).trim(),
     safeStr(payload.offLeaseId).trim()
   ];
 
+  await appendMongoMirrorRow(REFUNDS_SHEET, row);
+
+  const submittedContainers = splitContainers(containerNo).map((c) => c.trim()).filter(Boolean);
+  const submittedLeaseIds = splitContainers(payload.offLeaseId).map((l) => l.trim());
+
+  await enqueueSheetReplay('refunds.addRefundEntrySheetWrite', [row, submittedContainers, submittedLeaseIds], { actor: userEmail });
+
+  return { message: 'SAVED', entry: _mapRow(row, null) };
+}
+
+/** The outbox replay target for addRefundEntryFast above (registered in
+ *  jobs/outboxRegistry.js) — the real live-Sheets writes only, the row
+ *  already saved to its Mongo mirror by the fast path above (never touched
+ *  again here — same "next scheduled reconcile cycle corrects any drift"
+ *  reasoning offlease.service.js's addToOffLeaseTrackingSheetWrite doc
+ *  comment gives for not re-patching an appended row's mirror doc from
+ *  inside a replay). */
+export async function addRefundEntrySheetWrite(row, submittedContainers, submittedLeaseIds) {
   await _ensureRefundsHeaderWidth();
 
-  return withSheetLock(REFUNDS_SHEET, async () => {
+  await withSheetLock(REFUNDS_SHEET, async () => {
     /* Append first, create only on failure — same reasoning as every other
        append-only log in this codebase: creating eagerly costs a full
        spreadsheets.get per save. */
@@ -514,49 +548,40 @@ export async function addRefundEntry(payload, userEmail) {
       row[STAGES.hod.reviewLinkCol] = hodLink;
     }
 
-    await appendMongoMirrorRow(REFUNDS_SHEET, row);
-
     try {
       await _sendRefundStageEmail('pending', 'hod', row, rowNum, { reviewLink: hodLink });
     } catch (e) { console.error('[REFUND-APPROVAL-EMAIL]', e.message); }
-
-    // Off-Lease Stage 6 (SD Refunds) own queue — explicit request 2026-10-05:
-    // a container with a refund now raised shouldn't stay listed as pending
-    // in Stage 6's own queue (it belongs in Stage 6A/6B instead, same as a
-    // submitted Stage 1 record drops out of Stage 1 once it's at 1A).
-    // Best-effort inside markOffLeaseSdRefundSubmitted itself — never lets an
-    // Off-Lease write failure undo an already-saved refund submission.
-    // offLeaseId threaded through 2026-11-04 (see that function's own doc
-    // comment) — a container number alone can match more than one Off-Lease
-    // Tracking row (payload.offLeaseId is already captured into the row above).
-    // BUG FOUND AND FIXED 2026-11-21 (explicit report, live on TRIU6681671/
-    // MYRU4519115/GESU9563904/SZLU9915829 — "yah stage 7 mai pending dikhega
-    // samjhe", confirmed root cause: HOD+Accounts+CEO all genuinely Approved
-    // already, but this bill's 4 containers stayed stuck at Stage 6
-    // "Submitted" forever): a bulk "Fill one SD Refund form for all"
-    // submission (BulkRefundModal) writes ONE joined containerNo/offLeaseId
-    // cell covering SEVERAL containers — passing that whole joined string
-    // straight to markOffLeaseSdRefundSubmitted (which matches by exact
-    // normKey equality against a single OL_SHEET row's own container number)
-    // matched NOTHING, so a bulk bill's containers never even got the
-    // "Submitted" stamp this way (they got it from somewhere else, or stayed
-    // blank) — and the SAME bug in decideRefundApproval below is the one
-    // that actually blocked these 4 forever, since nothing ever marks them
-    // "Completed" either. Split here the same way every other multi-
-    // container cell in this app is split (splitContainers) and call once
-    // per container, position-matched to its own lease ID — a single-
-    // container bill is unaffected (splitting a string with no separator
-    // just returns that same string, at index 0).
-    const submittedContainers = splitContainers(containerNo).map((c) => c.trim()).filter(Boolean);
-    const submittedLeaseIds = splitContainers(payload.offLeaseId).map((l) => l.trim());
-    for (let i = 0; i < submittedContainers.length; i++) {
-      try {
-        await markOffLeaseSdRefundSubmitted(submittedContainers[i], submittedLeaseIds[i] || '');
-      } catch (e) { console.error('[REFUND-SUBMIT-OL-MARK]', submittedContainers[i], e?.message || e); }
-    }
-
-    return { message: 'SAVED', entry: _mapRow(row, rowNum ?? null) };
   });
+
+  // Off-Lease Stage 6 (SD Refunds) own queue — explicit request 2026-10-05:
+  // a container with a refund now raised shouldn't stay listed as pending
+  // in Stage 6's own queue (it belongs in Stage 6A/6B instead, same as a
+  // submitted Stage 1 record drops out of Stage 1 once it's at 1A).
+  // Best-effort inside markOffLeaseSdRefundSubmitted itself — never lets an
+  // Off-Lease write failure undo an already-saved refund submission.
+  // BUG FOUND AND FIXED 2026-11-21 (explicit report, live on TRIU6681671/
+  // MYRU4519115/GESU9563904/SZLU9915829 — "yah stage 7 mai pending dikhega
+  // samjhe", confirmed root cause: HOD+Accounts+CEO all genuinely Approved
+  // already, but this bill's 4 containers stayed stuck at Stage 6
+  // "Submitted" forever): a bulk "Fill one SD Refund form for all"
+  // submission (BulkRefundModal) writes ONE joined containerNo/offLeaseId
+  // cell covering SEVERAL containers — passing that whole joined string
+  // straight to markOffLeaseSdRefundSubmitted (which matches by exact
+  // normKey equality against a single OL_SHEET row's own container number)
+  // matched NOTHING, so a bulk bill's containers never even got the
+  // "Submitted" stamp this way (they got it from somewhere else, or stayed
+  // blank) — and the SAME bug in decideRefundApproval below is the one
+  // that actually blocked these 4 forever, since nothing ever marks them
+  // "Completed" either. Split (addRefundEntryFast above, via splitContainers)
+  // the same way every other multi-container cell in this app is split and
+  // call once per container, position-matched to its own lease ID — a
+  // single-container bill is unaffected (splitting a string with no
+  // separator just returns that same string, at index 0).
+  for (let i = 0; i < submittedContainers.length; i++) {
+    try {
+      await markOffLeaseSdRefundSubmitted(submittedContainers[i], submittedLeaseIds[i] || '');
+    } catch (e) { console.error('[REFUND-SUBMIT-OL-MARK]', submittedContainers[i], e?.message || e); }
+  }
 }
 
 /**

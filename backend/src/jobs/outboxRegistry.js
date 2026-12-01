@@ -15,7 +15,7 @@ import {
 import { saveExpiryAction, completeDocumentStage, saveExpiryRemark, sendExpiryToPending, saveRenewalDraft, completeDocStage, decideRenewalApproval } from '../services/expiry.service.js';
 import { writeHistoryRowToSheet } from '../services/poAgreementHistory.service.js';
 import { addOffLeaseRemarkSheetWrite, updateOffLeaseRemarkSheetWrite, deleteOffLeaseRemarkSheetWrite } from '../services/offleaseRemarks.service.js';
-import { decideRefundApproval, decideRefundSendBack } from '../services/refunds.service.js';
+import { decideRefundApproval, decideRefundSendBack, addRefundEntrySheetWrite } from '../services/refunds.service.js';
 import { saveVerifyAction } from '../services/verify.service.js';
 import { completeNewLeaseEntrySheetWrite } from '../services/newLeaseQueue.service.js';
 
@@ -44,6 +44,7 @@ export const OUTBOX_REGISTRY = {
   'offleaseRemarks.deleteOffLeaseRemarkSheetWrite': deleteOffLeaseRemarkSheetWrite,
   'refunds.decideRefundApproval': decideRefundApproval,
   'refunds.decideRefundSendBack': decideRefundSendBack,
+  'refunds.addRefundEntrySheetWrite': addRefundEntrySheetWrite,
   'verify.saveVerifyAction': saveVerifyAction,
   'newLeaseQueue.completeNewLeaseEntrySheetWrite': completeNewLeaseEntrySheetWrite
 };

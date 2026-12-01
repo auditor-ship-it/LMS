@@ -88,8 +88,19 @@ export function makeEmptyForm(containerNo = '', vendorName = '', invoiceAmount =
  * submitted from the standalone SD Refunds page, which has no container
  * context to pull them from.
  */
-export function RefundSubmitForm({ onSubmitted, lockedContainerNo, lockedClientName, lockedOffLeaseId, defaultSdAmount }) {
-  const [form, setForm] = useState(() => makeEmptyForm(lockedContainerNo || '', lockedClientName || '', defaultSdAmount || ''));
+export function RefundSubmitForm({ onSubmitted, lockedContainerNo, lockedClientName, lockedOffLeaseId, defaultSdAmount, defaultData }) {
+  const initialForm = defaultData
+    ? {
+        containerNo: lockedContainerNo || defaultData.containerNo || '',
+        vendorName: defaultData.vendorName || '',
+        invoiceAmount: defaultData.invoiceAmount || '',
+        amountToPay: defaultData.amountToPay || '',
+        paymentDueDate: defaultData.paymentDueDate || addDays(todayStr(), 7),
+        cancelledChequeFile: null, clientEmailConfirmationFile: null, clientLedgerFile: null,
+        invoiceFile: null, piFile: null
+      }
+    : makeEmptyForm(lockedContainerNo || '', lockedClientName || '', defaultSdAmount || '');
+  const [form, setForm] = useState(() => initialForm);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [submitOk, setSubmitOk] = useState(false);
