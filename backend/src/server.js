@@ -2,6 +2,7 @@ import { env } from './config/env.js';
 import { createApp } from './app.js';
 import { registerCronJobs, registerSheetsSync, registerWhatsappReportScheduler } from './jobs/index.js';
 import { startOutboxWorker } from './jobs/outboxWorker.js';
+import { startPendingUploadWorker } from './jobs/pendingUploadWorker.js';
 import { startSheetsWriteBehind } from './jobs/sheetsWriteBehind.job.js';
 import { warmFmsCache } from './services/stage8.service.js';
 import { connectMongo } from './config/db.js';
@@ -96,4 +97,9 @@ app.listen(env.port, env.host, () => {
   } else {
     startOutboxWorker();
   }
+
+  // File uploads to Google Drive share the same quota as Sheets regardless
+  // of DATA_SOURCE — started unconditionally (explicit request 2026-12-03,
+  // see pendingUpload.service.js's own header comment).
+  startPendingUploadWorker();
 });

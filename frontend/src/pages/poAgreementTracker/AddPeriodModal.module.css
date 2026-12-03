@@ -59,6 +59,14 @@
   font-size: 12.5px;
 }
 
+.bulkList {
+  margin-top: 6px;
+  max-height: 72px;
+  overflow-y: auto;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 480px) { .grid2 { grid-template-columns: 1fr; } }
 

@@ -1,5 +1,6 @@
 import { uploadFileToDrive } from '../api/upload.api.js';
 
-export async function uploadStageFile(payload) {
-  return uploadFileToDrive(payload);
+/** `attach`/`field`/`rowNum` — see upload.api.js's own doc comment. */
+export async function uploadStageFile(payload, attachTo) {
+  return uploadFileToDrive({ ...payload, ...(attachTo || {}) });
 }

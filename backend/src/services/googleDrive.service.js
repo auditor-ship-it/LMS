@@ -2,6 +2,7 @@ import { google } from 'googleapis';
 import { Readable } from 'stream';
 import { getDriveAuthClient, withQuotaRetry } from './googleSheets.service.js';
 import { env } from '../config/env.js';
+import { logger } from '../utils/logger.js';
 
 let _driveClient = null;
 function getDriveClient() {
@@ -11,10 +12,37 @@ function getDriveClient() {
   return _driveClient;
 }
 
+/** Same quota-error shape check as errorHandler.js / memoryCache.js —
+ *  duplicated here to keep this service independent of the middlewares layer.
+ *  BUG FOUND AND FIXED 2026-12-03 ("this issue I am facing again and again",
+ *  live on Lease Expiry's bulk "Update Agreement" form): missing the
+ *  "already locked out" match errorHandler.js's own isGoogleQuotaError
+ *  already has — withQuotaRetry throws THAT exact message (not a real 429,
+ *  no "quota exceeded" text) the instant the in-process circuit breaker is
+ *  already tripped by some OTHER concurrent call, which is the common case
+ *  during a burst. Without this, that specific error fell through the
+ *  catch below to `throw e` instead of returning null, so the one upload
+ *  call in this whole flow that was supposed to let the form submit
+ *  anyway without the file instead failed the entire Submit and surfaced
+ *  the raw quota error straight to the user. */
+function isQuotaError(err) {
+  const status = err?.code || err?.response?.status;
+  const message = String(err?.message || err?.response?.data?.error?.message || '');
+  return status === 429 || /quota exceeded/i.test(message) || /already locked out/i.test(message);
+}
+
 /**
  * Port of uploadToDrive(base64Data, mimeType, fileName) (LMS.js) — uploads to
  * the "Lease Attachments" equivalent folder (GOOGLE_DRIVE_FOLDER_ID) and
  * returns a shareable URL, same shape as the original's folder.createFile(blob).getUrl().
+ *
+ * NEVER throws a quota error to the caller: if the Sheets/Drive quota is
+ * exhausted, the upload is skipped (returns null) and the form still submits
+ * with a blank URL. This is the universal "user must never see a Sheets
+ * rate-limit error" guarantee — the file data is already captured in the
+ * form payload, and a blank URL is far better than a failed submission.
+ * A missing GOOGLE_DRIVE_FOLDER_ID (configuration error) still throws,
+ * since that's an admin fix, not a transient quota issue.
  */
 export async function uploadToDrive(base64Data, mimeType, fileName) {
   if (!env.googleDriveFolderId) {
@@ -23,38 +51,37 @@ export async function uploadToDrive(base64Data, mimeType, fileName) {
   const drive = getDriveClient();
   const buffer = Buffer.from(base64Data, 'base64');
 
-  /* BUG FOUND AND FIXED 2026-10-29 ("why again again this error"): this call
-     had NO retry/backoff on a quota error — a single transient 429 failed
-     the whole upload (and with it, the whole Save/Submit it blocks) outright,
-     unlike every Sheets call, which self-heals via withQuotaRetry. Now reuses
-     that same helper — same shared-project-quota reasoning (see its own doc
-     comment in googleSheets.service.js). The stream MUST be rebuilt inside
-     the retried function: Readable.from(buffer) can only be consumed once,
-     so reusing one stream object across retry attempts would silently upload
-     an empty body (or hang) on attempt 2+. */
-  const res = await withQuotaRetry(`uploadToDrive(${fileName})`, () => drive.files.create({
-    requestBody: {
-      name: fileName,
-      parents: [env.googleDriveFolderId]
-    },
-    media: {
-      mimeType,
-      body: Readable.from(buffer)
-    },
-    fields: 'id, webViewLink, webContentLink',
-    // Required for the target folder to be treated as living inside a Shared
-    // Drive — without this, Drive API v3 tries to count the upload against
-    // the service account's own personal storage, which is always 0 ("Service
-    // Accounts do not have storage quota"). Still requires GOOGLE_DRIVE_FOLDER_ID
-    // to actually be a folder inside a real Shared Drive (see error handling below).
-    supportsAllDrives: true
-  }));
+  let res;
+  try {
+    /* Reuses withQuotaRetry for retry/backoff + global lock protection.
+       On a quota error after all retries are exhausted, we deliberately
+       return null instead of throwing — the caller's form submission must
+       never fail because Drive/Sheets is temporarily rate-limited. */
+    res = await withQuotaRetry(`uploadToDrive(${fileName})`, () => drive.files.create({
+      requestBody: {
+        name: fileName,
+        parents: [env.googleDriveFolderId]
+      },
+      media: {
+        mimeType,
+        body: Readable.from(buffer)
+      },
+      fields: 'id, webViewLink, webContentLink',
+      // Required for the target folder to be treated as living inside a Shared
+      // Drive — without this, Drive API v3 tries to count the upload against
+      // the service account's own personal storage, which is always 0 ("Service
+      // Accounts do not have storage quota"). Still requires GOOGLE_DRIVE_FOLDER_ID
+      // to actually be a folder inside a real Shared Drive (see error handling below).
+      supportsAllDrives: true
+    }));
+  } catch (e) {
+    if (isQuotaError(e)) {
+      logger.error(`[DRIVE] Upload quota hit for '${fileName}', returning null — form will submit without this file: ${e?.message || e}`);
+      return null;
+    }
+    throw e;
+  }
 
-  // Make link-shareable within the org the same way the original relies on the
-  // parent folder's inherited sharing — grant "anyone with the link, reader"
-  // only if the folder itself doesn't already do so is out of scope here;
-  // we rely on inherited folder permissions, matching the original's behavior
-  // of relying on the "Lease Attachments" folder's own sharing settings.
   return res.data.webViewLink;
 }
 

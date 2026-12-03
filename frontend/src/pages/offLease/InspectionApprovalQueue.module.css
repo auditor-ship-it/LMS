@@ -1,0 +1,64 @@
+.list { display: flex; flex-direction: column; gap: 8px; }
+
+.row {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+.rowHeader {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.rowHeader:hover { background: var(--surface-2); }
+
+.container { font-weight: 700; min-width: 120px; }
+.client { color: var(--text-2); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lease { color: var(--text-3); font-family: var(--f-mono); font-size: 12px; }
+.delayed { color: var(--error); font-size: 12px; font-weight: 600; }
+.chevron { color: var(--text-3); }
+
+.detail {
+  padding: 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tableWrap { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th, .table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+.table input { width: 100%; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
+.table input[type="number"] { max-width: 110px; }
+.table input[type="number"]::-webkit-outer-spin-button,
+.table input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.table input[type="number"] { -moz-appearance: textfield; }
+.statusPill { display: inline-block; padding: 2px 9px; border-radius: var(--r-full); font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px; }
+.statusGood { background: var(--success-bg); color: var(--success); }
+.statusDamage { background: var(--error-bg); color: var(--error); }
+
+.removeBtn {
+  border: none;
+  background: transparent;
+  color: var(--error);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.field { display: flex; flex-direction: column; gap: 4px; }
+.label { font-family: var(--f-mono); font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-3); }
+.field textarea { padding: 8px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); font: inherit; resize: vertical; }
+
+.error { color: var(--error); font-size: 12.5px; margin: 0; }
+
+.actions { display: flex; justify-content: flex-end; gap: 10px; }

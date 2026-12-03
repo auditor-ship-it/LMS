@@ -1,4 +1,45 @@
 import { uploadToDrive } from '../services/googleDrive.service.js';
+import { queuePendingUpload } from '../services/pendingUpload.service.js';
+import { SHEETS } from '../config/sheets.config.js';
+import { SIGNED_COPY_COL, DRAFT_PO_FILE_COL, DRAFT_OTHER_FILE_COL } from '../services/expiry.service.js';
+
+/** `attach`/`rowNum` -> the real {sheet, col, mongoCollection, mongoField}
+ *  a background-retried upload patches back in later (see
+ *  pendingUpload.service.js's own header comment) — kept here, not in the
+ *  frontend, so the frontend never needs to know raw sheet/column
+ *  internals; it just says WHAT this file is for. Scoped for now to the
+ *  one flow that was actually reported (Lease Expiry's Renew & Document
+ *  draft file fields) — a call that omits `attach` gets the exact same
+ *  best-effort behavior uploads always had (lost on a true quota outage,
+ *  same as before this feature existed), so nothing else in the app is
+ *  affected until it's deliberately opted in the same way. */
+const ATTACH_TARGETS = {
+  leaseExpiryDraft: {
+    sheet: SHEETS.DEPLOYED,
+    mongoCollection: SHEETS.DEPLOYED,
+    fields: { signedCopy: SIGNED_COPY_COL, poFile: DRAFT_PO_FILE_COL, otherFile: DRAFT_OTHER_FILE_COL }
+  }
+};
+
+/** `rowNum` — a single row (the normal, single-item Save/Submit case).
+ *  `rowNums` — several rows that all get the SAME uploaded file (the bulk
+ *  form case, one file applied to every selected container at once). */
+function resolveAttachTo(attach, field, rowNum, rowNums) {
+  const target = attach && ATTACH_TARGETS[attach];
+  const col = target?.fields?.[field];
+  if (!target || col == null) return null;
+  const rows = Array.isArray(rowNums) && rowNums.length ? rowNums : (rowNum ? [rowNum] : []);
+  if (!rows.length) return null;
+  const targets = rows.map((rn) => ({
+    sheet: target.sheet,
+    rowNum: rn,
+    col,
+    mongoCollection: target.mongoCollection,
+    mongoKey: `row_${rn - 2}`,
+    mongoField: `row.${col}`
+  }));
+  return targets.length === 1 ? targets[0] : { targets };
+}
 
 /**
  * POST /api/uploads — generic base64 -> Google Drive URL uploader, matching
@@ -12,12 +53,25 @@ import { uploadToDrive } from '../services/googleDrive.service.js';
  * for backward compatibility with anything already calling it), which wrongly
  * required the 'billing' permission for uploads that have nothing to do with
  * billing (off-lease photos, renewal PO scans, etc).
+ *
+ * `attach`/`field`/`rowNum` (all optional) — explicit request 2026-12-03
+ * ("this issue I am facing again and again... the user should not be able
+ * to see this error... it should add the data afterwards"): when the live
+ * upload fails ONLY because the shared quota is exhausted right now
+ * (uploadToDrive already returns null rather than throwing for that exact
+ * case), this used to just silently drop the file forever. Now it's queued
+ * for background retry (pendingUpload.service.js) instead, and the real
+ * URL gets patched into the right row automatically once Drive accepts it
+ * — the user never sees an error either way, but the file isn't lost.
  */
 export async function uploadFile(req, res) {
-  const { base64Data, mimeType, fileName } = req.body;
+  const { base64Data, mimeType, fileName, attach, field, rowNum, rowNums } = req.body;
   if (!base64Data || !fileName) {
     return res.status(400).json({ error: 'base64Data and fileName are required' });
   }
   const url = await uploadToDrive(base64Data, mimeType, fileName);
+  if (!url) {
+    await queuePendingUpload({ base64Data, mimeType, fileName, attachTo: resolveAttachTo(attach, field, rowNum, rowNums) });
+  }
   res.json({ url });
 }

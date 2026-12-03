@@ -92,8 +92,8 @@ export async function getData(req, res) {
  * labels is worse than no badge.
  */
 export async function getStageCounts(req, res) {
-  const { counts, approval } = await offLeaseService.getOffLeaseStageCounts(req.user);
-  res.json({ counts: { ...counts, approval } });
+  const { counts, approval, inspectionApproval } = await offLeaseService.getOffLeaseStageCounts(req.user);
+  res.json({ counts: { ...counts, approval, inspectionApproval } });
 }
 
 export async function getStageDetail(req, res) {
@@ -306,6 +306,43 @@ export async function saveApprovalClientToClient(req, res) {
   const { clientName, remarks, rowNum } = req.body;
   const message = await offLeaseService.saveOffLeaseApprovalClientToClient(req.params.containerNo, clientName, remarks, req.user.email, rowNum);
   res.json({ message });
+}
+
+/* ---- Stage 4A (Inspection Approval) queue — explicit request 2026-12-02 ---- */
+
+export async function getInspectionApprovalData(req, res) {
+  res.json(await offLeaseService.getOffLeaseInspectionApprovalData(req.user));
+}
+
+/** `items` is Akash's final edited/added line-item array (see
+ *  saveOffLeaseInspectionApprovalAction's own doc comment). Rejected reopens
+ *  Stage 4 for correction — there's no separate send-back route here, this
+ *  one call handles both outcomes. */
+export async function saveInspectionApprovalAction(req, res) {
+  const { status, remarks, items, rowNum } = req.body;
+  const message = await offLeaseService.saveOffLeaseInspectionApprovalActionFast(req.params.containerNo, status, req.user.email, remarks, items, rowNum);
+  res.json({ message });
+}
+
+/* ---- Stage 4.5 (Final Confirmation) queue — explicit request 2026-12-03 ---- */
+
+export async function getFinalConfirmationData(req, res) {
+  res.json(await offLeaseService.getOffLeaseFinalConfirmationData(req.user));
+}
+
+/** Internal team member confirms with the client directly (outside this
+ *  app). Rejected reopens Stage 4A for Akash — there's no separate
+ *  send-back route here, this one call handles both outcomes, same shape
+ *  as Stage 4A's own decision call above. */
+export async function saveFinalConfirmationAction(req, res) {
+  const { status, remarks, rowNum } = req.body;
+  const message = await offLeaseService.saveOffLeaseFinalConfirmationActionFast(req.params.containerNo, status, req.user.email, remarks, rowNum);
+  res.json({ message });
+}
+
+/** Damage Estimate Report — explicit request 2026-12-02. */
+export async function getDamageEstimateReport(req, res) {
+  res.json(await offLeaseService.getOffLeaseDamageEstimateReport(req.user));
 }
 
 /** "Send Back" from the Approval desk — reopens Stage 1 for editing without

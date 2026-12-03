@@ -33,8 +33,20 @@ const EMPTY_FORM = { container: '', clientName: '', type: 'Agreement', startDate
  * getPoAgreementTrackerData's own unscoped source) — no new backend lookup,
  * matching the research finding that no dedicated "search any container"
  * endpoint exists elsewhere in this app either.
+ *
+ * BULK mode — explicit request 2026-12-01 ("multiple select option open one
+ * form only and update multiple select"): `initialContainer` may instead be
+ * `{ bulk: [{container, clientName}, ...] }` — the Tracker page's own
+ * row-checkbox multi-select (see its own doc comment). One form, filled in
+ * once, saves the SAME period (type/dates/PO No/file) against every
+ * selected container — same "one shared field set applies to every picked
+ * row" shape as OffLeaseModal's own bulk mode. Tolerant of partial failure:
+ * any container that fails still lets the others through, same as
+ * handleOffLeaseSubmit's own Promise.allSettled handling in
+ * LeaseExpiryPage.jsx.
  */
 export function AddPeriodModal({ open, containers, initialContainer, onClose, onSaved }) {
+  const bulkList = Array.isArray(initialContainer?.bulk) ? initialContainer.bulk : null;
   const [form, setForm] = useState(EMPTY_FORM);
   const [containerQuery, setContainerQuery] = useState('');
   const [file, setFile] = useState(null);
@@ -54,11 +66,14 @@ export function AddPeriodModal({ open, containers, initialContainer, onClose, on
      already been opened once would keep showing the FIRST container
      (useState's initial value only runs once per mount). */
   useEffect(() => {
-    if (open && initialContainer) {
+    if (open && initialContainer && !bulkList) {
       setForm({ ...EMPTY_FORM, container: initialContainer.container, clientName: initialContainer.clientName });
       setContainerQuery(initialContainer.container);
+    } else if (open && bulkList) {
+      setForm(EMPTY_FORM);
+      setContainerQuery('');
     }
-  }, [open, initialContainer]);
+  }, [open, initialContainer, bulkList]);
 
   const close = () => { setForm(EMPTY_FORM); setContainerQuery(''); setFile(null); setError(''); onClose(); };
 
@@ -77,24 +92,38 @@ export function AddPeriodModal({ open, containers, initialContainer, onClose, on
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!form.container) { setError('Pick a container from the list.'); return; }
+    if (!bulkList && !form.container) { setError('Pick a container from the list.'); return; }
     if (!form.startDate || !form.endDate) { setError('Start date and end date are required.'); return; }
     if (form.startDate > form.endDate) { setError('Start date must be before end date.'); return; }
     setError('');
     setBusy(true);
     try {
       const fileUrl = file ? await uploadStageFile(await readFileAsBase64(file)) : '';
-      await saveBackfillPeriod({
-        containerNo: form.container,
-        clientName: form.clientName,
+      const basePayload = {
         type: form.type,
         startDate: form.startDate,
         endDate: form.endDate,
         fileUrl,
         poNo: form.type === 'PO' ? form.poNo : ''
-      });
-      close();
-      onSaved();
+      };
+      if (bulkList) {
+        const results = await Promise.allSettled(
+          bulkList.map((c) => saveBackfillPeriod({ ...basePayload, containerNo: c.container, clientName: c.clientName }))
+        );
+        const failed = results
+          .map((r, i) => (r.status === 'rejected' ? bulkList[i].container : null))
+          .filter(Boolean);
+        close();
+        // Failures surface on the PAGE itself (a persistent banner), not in
+        // this modal — it's already closed/unmounting by the time they'd be
+        // shown, same reasoning handleOffLeaseSubmit's own bulk path uses
+        // for its setActionError banner in LeaseExpiryPage.jsx.
+        onSaved(failed.length ? { failedContainers: failed } : undefined);
+      } else {
+        await saveBackfillPeriod({ ...basePayload, containerNo: form.container, clientName: form.clientName });
+        close();
+        onSaved();
+      }
     } catch (err) {
       setError(apiErrorMessage(err));
     } finally {
@@ -110,32 +139,41 @@ export function AddPeriodModal({ open, containers, initialContainer, onClose, on
           (it only tracks the current one). This only adds a record — it never changes the current dates.
         </p>
 
-        {!initialContainer && (
-          <label className={styles.field}>
-            <span className={styles.label}>Container</span>
-            <input
-              type="text"
-              value={containerQuery}
-              onChange={(e) => { setContainerQuery(e.target.value); setForm((f) => ({ ...f, container: '', clientName: '' })); }}
-              placeholder="Search container or client…"
-              autoComplete="off"
-            />
-            {suggestions.length > 0 && (
-              <div className={styles.suggestions}>
-                {suggestions.map((c) => (
-                  <button type="button" key={c.container} className={styles.suggestionRow} onClick={() => pickContainer(c)}>
-                    <strong>{c.container}</strong> <span>{c.clientName}</span>
-                  </button>
-                ))}
+        {bulkList ? (
+          <div className={styles.pickedRow}>
+            Adding this same period for <strong>{bulkList.length}</strong> container{bulkList.length === 1 ? '' : 's'}:
+            <div className={styles.bulkList}>{bulkList.map((c) => c.container).join(', ')}</div>
+          </div>
+        ) : (
+          <>
+            {!initialContainer && (
+              <label className={styles.field}>
+                <span className={styles.label}>Container</span>
+                <input
+                  type="text"
+                  value={containerQuery}
+                  onChange={(e) => { setContainerQuery(e.target.value); setForm((f) => ({ ...f, container: '', clientName: '' })); }}
+                  placeholder="Search container or client…"
+                  autoComplete="off"
+                />
+                {suggestions.length > 0 && (
+                  <div className={styles.suggestions}>
+                    {suggestions.map((c) => (
+                      <button type="button" key={c.container} className={styles.suggestionRow} onClick={() => pickContainer(c)}>
+                        <strong>{c.container}</strong> <span>{c.clientName}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </label>
+            )}
+
+            {form.container && (
+              <div className={styles.pickedRow}>
+                {initialContainer ? 'Adding a period for' : 'Selected:'} <strong>{form.container}</strong> — {form.clientName || 'Unknown client'}
               </div>
             )}
-          </label>
-        )}
-
-        {form.container && (
-          <div className={styles.pickedRow}>
-            {initialContainer ? 'Adding a period for' : 'Selected:'} <strong>{form.container}</strong> — {form.clientName || 'Unknown client'}
-          </div>
+          </>
         )}
 
         <label className={styles.field}>

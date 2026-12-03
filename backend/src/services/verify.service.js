@@ -167,6 +167,93 @@ export async function updateLeasePeriod(containerNo, newDateString, userEmail, k
   });
 }
 
+/* MONGO-FIRST fast path for updateLeasePeriod — same Mongo-first +
+ * outbox-replay pattern as saveVerifyActionFast. Patches the Mongo mirror
+ * instantly and queues the real live-Sheets write for the outbox worker to
+ * replay via the ORIGINAL updateLeasePeriod above. */
+export async function updateLeasePeriodFast(containerNo, newDateString, userEmail, knownRow) {
+  // DATA_SOURCE=central: no mirror/outbox split — run the authoritative write directly.
+  if (isCentral()) return updateLeasePeriod(containerNo, newDateString, userEmail, knownRow);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+  if (!newDateString) throw new AppError('Date is required');
+
+  const docs = await getMongoRowsWithKeys(SHEETS.DEPLOYED);
+  const found = _resolveDeployedMongoDoc(containerNo, docs, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+
+  const parts = String(newDateString).split('-');
+  const newDate = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+  const newDateStr = safeStr(newDate);
+  const stamp = dmyTime(new Date());
+
+  const patch = {
+    'row.7': newDateStr,   // H
+    'row.14': newDateStr,  // O
+    'row.23': newDateStr,  // X
+    'row.21': stamp,       // V
+    'row.22': 'Documents Pending', // W
+    'row.25': '',          // Y
+    'row.26': '',          // Z
+    [`row.${DEPLOYED_EMAIL_ID_COL}`]: userEmail || ''
+  };
+
+  await getCollection(SHEETS.DEPLOYED).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  cacheRemove(DEPLOYED_RAW_CACHE_KEY);
+  cacheRemoveByPrefix('mytasks_v1');
+
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('verify.updateLeasePeriod', [containerNo, newDateString, userEmail, resolvedRow], { actor: userEmail });
+
+  return 'OK';
+}
+
+/* MONGO-FIRST fast path for renewLeaseWithAgreement — same Mongo-first +
+ * outbox-replay pattern as saveVerifyActionFast. Patches the Mongo mirror
+ * instantly and queues the real live-Sheets write for the outbox worker to
+ * replay via the ORIGINAL renewLeaseWithAgreement above. */
+export async function renewLeaseWithAgreementFast(containerNo, newDateString, agreementUrl, userEmail, knownRow) {
+  // DATA_SOURCE=central: no mirror/outbox split — run the authoritative write directly.
+  if (isCentral()) return renewLeaseWithAgreement(containerNo, newDateString, agreementUrl, userEmail, knownRow);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+  if (!newDateString) throw new AppError('Date is required');
+
+  const docs = await getMongoRowsWithKeys(SHEETS.DEPLOYED);
+  const found = _resolveDeployedMongoDoc(containerNo, docs, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+
+  const parts = String(newDateString).split('-');
+  const newDate = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+  const newDateStr = safeStr(newDate);
+  const stamp = dmyTime(new Date());
+
+  const patch = {
+    'row.7': newDateStr,   // H
+    'row.14': newDateStr,  // O
+    'row.23': newDateStr,  // X
+  };
+
+  if (agreementUrl) {
+    // Agreement uploaded -> fully renewed -> back to Pending for tracking.
+    // Clear V/W so the container moves out of "Documents Pending".
+    patch['row.21'] = '';  // V
+    patch['row.22'] = '';  // W
+  } else {
+    // Date updated but agreement still pending -> Documents Pending.
+    patch['row.21'] = stamp;  // V
+    patch['row.22'] = 'Documents Pending';  // W
+    patch[`row.${DEPLOYED_EMAIL_ID_COL}`] = userEmail || '';
+  }
+
+  await getCollection(SHEETS.DEPLOYED).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  cacheRemove(DEPLOYED_RAW_CACHE_KEY);
+  cacheRemoveByPrefix('mytasks_v1');
+
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('verify.renewLeaseWithAgreement', [containerNo, newDateString, agreementUrl, userEmail, resolvedRow], { actor: userEmail });
+
+  return 'OK';
+}
+
 const HIST_HEADERS = ['Renewal History Dates', 'Renewal History Old Valid Upto', 'Renewal History Old Agreement'];
 
 /**
@@ -687,6 +774,36 @@ export async function saveVerifyFollowUp(containerNo, timestamp, remarks, userEm
   });
 }
 
+/* MONGO-FIRST fast path for saveVerifyFollowUp — same Mongo-first +
+ * outbox-replay pattern as saveVerifyActionFast. Patches the Mongo mirror
+ * instantly and queues the real live-Sheets write for the outbox worker to
+ * replay via the ORIGINAL saveVerifyFollowUp above (registered in
+ * jobs/outboxRegistry.js). */
+export async function saveVerifyFollowUpFast(containerNo, timestamp, remarks, userEmail, issue, knownRow) {
+  // DATA_SOURCE=central: no mirror/outbox split — run the authoritative write directly.
+  if (isCentral()) return saveVerifyFollowUp(containerNo, timestamp, remarks, userEmail, issue, knownRow);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+  if (!remarks || String(remarks).trim() === '') throw new AppError('Remarks required');
+
+  const docs = await getMongoRowsWithKeys(SHEETS.NEW_LEASE);
+  const found = _resolveNewLeaseMongoDoc(containerNo, docs, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+
+  const dateStr = dmyTime(new Date(timestamp));
+  const newEntry = `${dateStr} | ${issue || ''} | ${remarks || ''} | ${userEmail || ''}`;
+  const cur = safeStr(found.row[30]); // AE, 0-based index 30
+  const next = cur && cur.trim() !== '' ? `${cur}\n${newEntry}` : newEntry;
+
+  await getCollection(SHEETS.NEW_LEASE).updateOne({ key: found.key }, { $set: { 'row.30': next, updatedAt: new Date() } });
+  cacheRemove(VERIFY_CACHE_KEY);
+  cacheRemove(`mongo_raw_v1:${SHEETS.NEW_LEASE}`);
+
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('verify.saveVerifyFollowUp', [containerNo, timestamp, remarks, userEmail, issue, resolvedRow], { actor: userEmail });
+
+  return 'OK';
+}
+
 /* ===================== RETURN DASHBOARD (send-back log across ALL rows) ===================== */
 
 /* ===================== AGREEMENT FORM (edit lease fields in place) ===================== */
@@ -737,6 +854,53 @@ export async function updateVerifyLeaseFields(containerNo, fieldUpdates, userEma
   });
 }
 
+/* MONGO-FIRST fast path for updateVerifyLeaseFields — same Mongo-first +
+ * outbox-replay pattern as saveVerifyActionFast. Patches the Mongo mirror
+ * instantly and queues the real live-Sheets write for the outbox worker to
+ * replay via the ORIGINAL updateVerifyLeaseFields above. */
+export async function updateVerifyLeaseFieldsFast(containerNo, fieldUpdates, userEmail, knownRow) {
+  // DATA_SOURCE=central: no mirror/outbox split — run the authoritative write directly.
+  if (isCentral()) return updateVerifyLeaseFields(containerNo, fieldUpdates, userEmail, knownRow);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+  if (!fieldUpdates || typeof fieldUpdates !== 'object' || !Object.keys(fieldUpdates).length) {
+    throw new AppError('No field updates provided');
+  }
+
+  const docs = await getMongoRowsWithKeys(SHEETS.NEW_LEASE);
+  const found = _resolveNewLeaseMongoDoc(containerNo, docs, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+
+  // Read headers from the Mongo meta doc so we can build the audit-trail labels.
+  const meta = await getCollection(SHEETS.NEW_LEASE).findOne({ _id: '__meta__' });
+  const hdrs = Array.isArray(meta?.headers) ? meta.headers : [];
+
+  const patch = {};
+  const changedLabels = [];
+  for (const [key, value] of Object.entries(fieldUpdates)) {
+    const ci = Number(key);
+    if (!Number.isInteger(ci) || ci <= 0 || ci > EDITABLE_COL_MAX) continue; // silently skip out-of-range/protected columns
+    patch[`row.${ci}`] = value == null ? '' : String(value);
+    changedLabels.push(hdrs[ci] || `col${ci}`);
+  }
+  if (!Object.keys(patch).length) throw new AppError('No editable fields in update');
+
+  // Audit trail entry in AE column (0-based 30) — same legacy 3-part shape.
+  const dateStr = dmyTime(new Date());
+  const newEntry = `${dateStr} | Agreement data updated (${changedLabels.join(', ')}) | ${userEmail || ''}`;
+  const cur = safeStr(found.row[30]);
+  const next = cur && cur.trim() !== '' ? `${cur}\n${newEntry}` : newEntry;
+  patch['row.30'] = next;
+
+  await getCollection(SHEETS.NEW_LEASE).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  cacheRemove(VERIFY_CACHE_KEY);
+  cacheRemove(`mongo_raw_v1:${SHEETS.NEW_LEASE}`);
+
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('verify.updateVerifyLeaseFields', [containerNo, fieldUpdates, userEmail, resolvedRow], { actor: userEmail });
+
+  return 'OK';
+}
+
 export async function saveVerifyDocument(containerNo, docType, url, userEmail, knownRow) {
   return withSheetLock(SHEETS.NEW_LEASE, async () => {
     if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
@@ -752,4 +916,38 @@ export async function saveVerifyDocument(containerNo, docType, url, userEmail, k
     cacheRemove(VERIFY_CACHE_KEY);
     return 'OK';
   });
+}
+
+/* MONGO-FIRST fast path for uploadAndSaveVerifyDocument — uploads the file
+ * (uploadToDrive now returns null instead of throwing on quota, so the form
+ * never fails), patches the Mongo mirror instantly, and queues the real
+ * live-Sheets write for the outbox worker to replay via the ORIGINAL
+ * uploadAndSaveVerifyDocument above. */
+export async function uploadAndSaveVerifyDocumentFast(base64Data, mimeType, fileName, containerNo, docType, userEmail, knownRow) {
+  // DATA_SOURCE=central: no mirror/outbox split — run the authoritative write directly.
+  if (isCentral()) return uploadAndSaveVerifyDocument(base64Data, mimeType, fileName, containerNo, docType, userEmail, knownRow);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+
+  let url = '';
+  try {
+    url = await uploadToDrive(base64Data, mimeType, fileName); // returns null on quota, never throws quota
+  } catch (e) {
+    // uploadToDrive only throws non-quota errors (e.g. misconfigured folder) — those should surface.
+    throw e;
+  }
+
+  const docs = await getMongoRowsWithKeys(SHEETS.NEW_LEASE);
+  const found = _resolveNewLeaseMongoDoc(containerNo, docs, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+
+  const col0 = docType === 'po' ? 31 : 32; // AF=31, AG=32 (0-based)
+
+  await getCollection(SHEETS.NEW_LEASE).updateOne({ key: found.key }, { $set: { [`row.${col0}`]: url || '', updatedAt: new Date() } });
+  cacheRemove(VERIFY_CACHE_KEY);
+  cacheRemove(`mongo_raw_v1:${SHEETS.NEW_LEASE}`);
+
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('verify.uploadAndSaveVerifyDocument', [base64Data, mimeType, fileName, containerNo, docType, userEmail, resolvedRow], { actor: userEmail });
+
+  return { success: true, url };
 }

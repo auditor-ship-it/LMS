@@ -83,6 +83,28 @@
 }
 .totals strong { color: var(--text-1); font-size: 14px; }
 
+.bulkBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  font-size: 12.5px;
+  color: var(--text);
+}
+.bulkBar strong { font-size: 14px; }
+
+.bulkError {
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--r-sm);
+  background: var(--error-bg);
+  color: var(--error);
+  font-size: 12.5px;
+}
+
 .clickRow { cursor: pointer; }
 .clickRow:hover td { background: var(--surface-2); }
 
@@ -93,6 +115,7 @@
    opaque background (see .colContainer/.colClient below) over the row's. */
 .rowDueSoon td { background: var(--surface-2); }
 .rowDueSoon:hover td { background: var(--surface-2); }
+.rowDueSoon .colCheck,
 .rowDueSoon .colContainer,
 .rowDueSoon .colClient { background: var(--surface-2); }
 
@@ -261,14 +284,17 @@
 td.colContainer, td.colClient {
   text-align: left;
 }
-.colContainer, .colClient {
-  padding-left: 12px;
+.colCheck, .colContainer, .colClient {
   position: sticky;
   background: var(--surface);
+}
+.colContainer, .colClient {
+  padding-left: 12px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.colCheck { text-align: center; }
 /* Explicit follow-up 2026-10-23 ("gap abhi bhi hai bhot" — still too much
    gap): min-width/max-width set to the SAME value each, forcing a true
    fixed width sized to the common case (an 11-char container code; a
@@ -276,9 +302,10 @@ td.colContainer, td.colClient {
    combined multi-container cell like "TITU9230980,TITU9231009", or an
    unusually long client name) — those now always ellipsis-truncate, with
    the title attribute (see JSX) showing the full value on hover. */
-.colContainer { left: 0; min-width: 115px; max-width: 115px; }
-.colClient { left: 115px; min-width: 150px; max-width: 150px; border-right: 1px solid var(--line); }
-thead .colContainer, thead .colClient { background: var(--surface-2); }
+.colCheck { left: 0; min-width: 32px; max-width: 32px; padding: 0; }
+.colContainer { left: 32px; min-width: 115px; max-width: 115px; }
+.colClient { left: 147px; min-width: 150px; max-width: 150px; border-right: 1px solid var(--line); }
+thead .colCheck, thead .colContainer, thead .colClient { background: var(--surface-2); }
 
 /* Same fix as colContainer/colClient above, same complaint, same cause:
    these also only had a min-width, so auto table layout still handed them

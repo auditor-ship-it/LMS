@@ -1023,14 +1023,24 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
                 <div className={scopedSdRefunds?.length === 0 ? `${styles.savedPanel} ${styles.savedPanelForm}` : styles.savedPanel}>
                   {!scopedSdRefunds ? (
                     <p className={styles.sectionHint}>Loading…</p>
-                  ) : scopedSdRefunds.length === 0 ? (
+                  ) : scopedSdRefunds.length === 0 || scopedSdRefunds[0].currentStage === 'sentback' ? (
                     <>
-                      <p className={styles.savedTitle}>No SD Refund raised yet for {containerNo}</p>
+                      {scopedSdRefunds.length === 0 ? (
+                        <p className={styles.savedTitle}>No SD Refund raised yet for {containerNo}</p>
+                      ) : (
+                        <>
+                          <p className={styles.savedTitle}>SD Refund — Sent Back — resubmit with corrections</p>
+                          <p className={styles.savedHint}>
+                            Previous submission was sent back. Correct the details below and submit again — it will go back to HOD → Accounts → CEO approval.
+                          </p>
+                        </>
+                      )}
                       <RefundSubmitForm
                         lockedContainerNo={containerNo}
                         lockedClientName={data?.col_5}
                         lockedOffLeaseId={data?.col_1}
                         defaultSdAmount={data?._stage5Data?.securityDepositAmount}
+                        defaultData={scopedSdRefunds.length > 0 ? scopedSdRefunds[0] : undefined}
                         onSubmitted={reloadSdRefunds}
                       />
                     </>

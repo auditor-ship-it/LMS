@@ -133,7 +133,20 @@ export const PERMISSION_KEYS = [
    * is fully complete. Defaults to false for everyone — no hardcoded
    * fallback, same "no baseline" rule as every other key here — must be
    * explicitly granted to whoever holds that role via Roles & Access. */
-  { key: 'offlease12', label: 'Off-Lease Stage 8: Payment Done (Accounts/Finance)' }
+  { key: 'offlease12', label: 'Off-Lease Stage 8: Payment Done (Accounts/Finance)' },
+  /* Stage 4A — Inspection Approval, explicit request 2026-12-02 ("stage 4
+   * ke baad stage 4A inspection approval stage add"). Akash reviews Stage
+   * 4's own Inspection/Machine Check checklist, edits his own amount per
+   * item (and can add new ones), then Approves (moves on, not a hard gate
+   * on Stage 5) or Rejects (reopens Stage 4 for correction) — see
+   * getOffLeaseInspectionApprovalData/saveOffLeaseInspectionApprovalAction
+   * in offlease.service.js. Defaults to false for everyone — must be
+   * explicitly granted via Roles & Access, same "no baseline" rule as
+   * every other key here. Appended at the end — PERMISSION_KEYS is
+   * append-only/positional against the live Team Accounts sheet, see this
+   * array's own header comment. */
+  { key: 'offleaseinspectionapproval', label: 'Off-Lease Stage 4A: Inspection Approval (Akash)' },
+  { key: 'offleasefinalconfirmation', label: 'Off-Lease Stage 4.5: Final Confirmation (client)' }
   /* offlease10 (Off-Lease Stage 3: LR & Return Transportation) — added
      2026-09-18, REMOVED 2026-09-22 (explicit request: Stage 3 itself was
      removed from the pipeline entirely, LR & Return Transportation + its

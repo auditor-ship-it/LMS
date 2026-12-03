@@ -224,6 +224,39 @@ export function PoAgreementTrackerPage() {
   const [addPeriodFor, setAddPeriodFor] = useState(null);
   const openAddPeriod = (forContainer) => { setAddPeriodFor(forContainer || null); setAddPeriodOpen(true); };
 
+  /* Row multi-select — explicit request 2026-12-01 ("multiple select option
+     open one form only and update multiple select"): a checkbox per row
+     lets several containers be picked at once, then ONE "Add Period" form
+     (opened via openBulkAddPeriod below) saves the same period against all
+     of them — AddPeriodModal's own bulk mode (see its header comment).
+     Keyed by container number -> {container, clientName}, not just a Set of
+     numbers, so the modal still has clientName once it opens without a
+     second lookup. */
+  const [bulkSelection, setBulkSelection] = useState(() => new Map());
+  const toggleBulkRow = (c) => {
+    setBulkSelection((prev) => {
+      const next = new Map(prev);
+      if (next.has(c.container)) next.delete(c.container);
+      else next.set(c.container, { container: c.container, clientName: c.clientName });
+      return next;
+    });
+  };
+  const clearBulkSelection = () => setBulkSelection(new Map());
+  const openBulkAddPeriod = () => { setAddPeriodFor({ bulk: [...bulkSelection.values()] }); setAddPeriodOpen(true); };
+  // Surfaced after a bulk save — AddPeriodModal is already closed by the
+  // time a partial failure is known, so this banner (not the modal's own
+  // error text) is what the user actually sees, same reasoning
+  // LeaseExpiryPage.jsx's handleOffLeaseSubmit uses for its own bulk
+  // Off-Lease action.
+  const [bulkSaveError, setBulkSaveError] = useState('');
+  const handleAddPeriodSaved = (info) => {
+    setBulkSaveError(info?.failedContainers?.length
+      ? `Failed to save for: ${info.failedContainers.join(', ')}. Everything else was saved.`
+      : '');
+    clearBulkSelection();
+    reload();
+  };
+
   const today = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, []);
   const displayedYear = today.getFullYear() + yearOffset;
   const monthList = useMemo(() => Array.from({ length: 12 }, (_, i) => i), []);
@@ -290,6 +323,16 @@ export function PoAgreementTrackerPage() {
           </div>
         </div>
 
+        {bulkSaveError && <p className={styles.bulkError}>{bulkSaveError}</p>}
+
+        {!selected && bulkSelection.size > 0 && (
+          <div className={styles.bulkBar}>
+            <span><strong>{bulkSelection.size}</strong> container{bulkSelection.size === 1 ? '' : 's'} selected</span>
+            <Button variant="primary" size="sm" onClick={openBulkAddPeriod}>Add Period for selected</Button>
+            <Button variant="secondary" size="sm" onClick={clearBulkSelection}>Clear selection</Button>
+          </div>
+        )}
+
         {!selected && <div className={styles.legend}>
           <span className={styles.legendItem}><span className={`${styles.dot} ${styles.warn}`} />Overdue or due within 30 days (row highlighted)</span>
           <span className={styles.legendItem}><span className={`${styles.dot} ${styles.ok}`} />Safe</span>
@@ -315,7 +358,7 @@ export function PoAgreementTrackerPage() {
         )}
 
         {error && <ErrorState message={error} onRetry={reload} />}
-        {!error && loading && <SkeletonTable columns={6} rows={10} />}
+        {!error && loading && <SkeletonTable columns={7} rows={10} />}
         {!error && !loading && !filtered.length && <EmptyState message="No containers found" />}
         {!error && !loading && filtered.length > 0 && selected && (
           <PoAgreementDetail
@@ -330,6 +373,7 @@ export function PoAgreementTrackerPage() {
             <table className={styles.table}>
               <thead>
                 <tr>
+                  <th className={styles.colCheck} />
                   <th className={styles.colContainer}>Container</th>
                   <th className={styles.colClient}>Client</th>
                   <th className={styles.colCompact}>Size / Type</th>
@@ -379,6 +423,14 @@ export function PoAgreementTrackerPage() {
                       className={`${styles.clickRow} ${rowDueSoon ? styles.rowDueSoon : ''}`}
                       onClick={() => setSelected(c)}
                     >
+                      <td className={styles.colCheck} onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={bulkSelection.has(c.container)}
+                          onChange={() => toggleBulkRow(c)}
+                          aria-label={`Select ${c.container} for bulk Add Period`}
+                        />
+                      </td>
                       <td className={styles.colContainer} title={c.container}>{c.container}</td>
                       <td className={styles.colClient} title={c.clientName}>{c.clientName}</td>
                       <td className={styles.colCompact} title={[c.size, c.type].filter(Boolean).join(' · ')}>{[c.size, c.type].filter(Boolean).join(' · ') || '—'}</td>
@@ -467,12 +519,12 @@ export function PoAgreementTrackerPage() {
       </Card>
 
       <AddPeriodModal
-        key={addPeriodFor?.container || 'global'}
+        key={addPeriodFor?.container || (addPeriodFor?.bulk ? `bulk-${addPeriodFor.bulk.length}` : 'global')}
         open={addPeriodOpen}
         containers={containers}
         initialContainer={addPeriodFor}
         onClose={() => setAddPeriodOpen(false)}
-        onSaved={reload}
+        onSaved={handleAddPeriodSaved}
       />
     </>
   );
