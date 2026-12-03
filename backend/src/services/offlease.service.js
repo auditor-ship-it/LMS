@@ -534,6 +534,19 @@ const OL_UTR_NUMBER_COL = 351;
  *  narrower patterns the first check used. */
 const OL_VR_NUMBER_COL = 399;
 
+/** The synthetic "actor" for the VR/UTR auto-fetch feature (explicit
+ *  request 2026-12-02 — see _autoFetchVrUtrForPendingStage8's own doc
+ *  comment further down). There is no real logged-in user behind this
+ *  write, so saveOffLeaseVoucherRaised/saveOffLeaseStage (the two replay
+ *  targets it ultimately goes through — see enqueueSheetReplay's own
+ *  "point at the original functions" convention) both special-case this
+ *  exact sentinel to skip their normal per-user checkActionPermission call,
+ *  the same way markOffLeaseSdRefundSubmitted/markOffLeaseSdRefundApproved
+ *  and every other system-initiated write in this file has no permission
+ *  check at all. Defined once, up here, so both call sites and both
+ *  permission-check special-cases reference the exact same string. */
+const AUTO_VR_UTR_ACTOR = 'system (auto AC-FMS fetch)';
+
 /** Stage 8 (Payment Done, internal 12)'s own Timestamp/User/Status/Remark
  *  quad — see OL_STAGE_INFO[12]'s own doc comment for the full history.
  *  Named here (rather than only the raw numbers in OL_STAGE_INFO) because
@@ -544,6 +557,53 @@ const OL_PAYMENT_DONE_REMARK_COL = 400;
 const OL_PAYMENT_DONE_TIMESTAMP_COL = 401;
 const OL_PAYMENT_DONE_USER_COL = 402;
 const OL_PAYMENT_DONE_STATUS_COL = 403;
+
+/** Stage 4A — Inspection Approval, explicit request 2026-12-02 ("stage 4 ke
+ *  baad stage 4A inspection approval stage add"). NOT a hard gate (does not
+ *  block Stage 5/Final Billing from starting — confirmed explicitly, unlike
+ *  Stage 1A blocking Stage 2) — it's a review/edit step Akash completes on
+ *  his own: he sees the SAME Container Inspection / Machine Check points
+ *  Stage 4 already submitted (read-only, via the existing `inspection`/
+ *  `machine` sub-objects getOffLeaseContainerDetail already attaches to the
+ *  stage-3 entry) plus his own editable amount per point AND the ability to
+ *  add brand-new line items Stage 4's own fixed checklist has no column
+ *  for. Rather than reserving a parallel "Akash amount" column for every
+ *  one of OL_INSPECTION_POINTS/OL_MACHINE_POINTS/OL_CABIN_ITEMS (20+ items,
+ *  and still no way to add a genuinely NEW one), his edits are kept as one
+ *  JSON array in OL_INSPECTION_APPROVAL_ITEMS_COL:
+ *  `[{ item, originalEstimate, akashAmount, remark }, ...]` — pre-seeded
+ *  from Stage 4's own data the first time the queue reads it (never
+ *  written until Akash actually saves), editable/appendable from there.
+ *  On Reject, Stage 4 (internal 3) itself reopens for correction — same
+ *  "Sent Back" marker + clear-on-resubmit shape as Stage 1A's own
+ *  saveOffLeaseSendBackFromApproval / the stageNum===1 clear block in
+ *  saveOffLeaseStage(Fast), scoped here to stageNum===3 instead (see
+ *  saveOffLeaseInspectionApprovalActionFast and the stageNum===3 clear
+ *  block below). */
+const OL_INSPECTION_APPROVAL_REMARK_COL = 404;
+const OL_INSPECTION_APPROVAL_TIMESTAMP_COL = 405;
+const OL_INSPECTION_APPROVAL_USER_COL = 406;
+const OL_INSPECTION_APPROVAL_STATUS_COL = 407;
+const OL_INSPECTION_APPROVAL_ITEMS_COL = 408;
+
+/** Stage 4.5 — Final Confirmation, explicit request 2026-12-03 ("stage 4A
+ *  approval then Stage 4.5 for final confirmation for client"): an internal
+ *  team member marks the container confirmed WITH the client (phone/email/
+ *  WhatsApp, outside this app — confirmed explicitly, no client-facing
+ *  link/portal) once Stage 4A (Akash) has Approved, before the row is
+ *  considered fully settled on the damage side. Two tabs, both inside this
+ *  one stage (confirmed explicitly — not two separate dashboard cards):
+ *  "Final Confirmation" = Stage 4A Approved AND this status still blank;
+ *  "Send Back Pending" = this status is 'Sent Back' — a pure tracking view,
+ *  no action lives there, since correcting it means Reject reopens Stage 4A
+ *  (same "Reject reopens the stage before it" shape Stage 4A itself uses
+ *  for Stage 4) and Akash re-approving clears this stage's own "Sent Back"
+ *  marker (see the clear block in saveOffLeaseInspectionApprovalAction(Fast)
+ *  below), moving the row back into "Final Confirmation" fresh. */
+const OL_FINAL_CONFIRMATION_REMARK_COL = 409;
+const OL_FINAL_CONFIRMATION_TIMESTAMP_COL = 410;
+const OL_FINAL_CONFIRMATION_USER_COL = 411;
+const OL_FINAL_CONFIRMATION_STATUS_COL = 412;
 
 /** Columns 40/41 ("VR NO"/"UTR") on the Refunds sheet ("Offlease Bills") —
  *  hand-added by Accounts directly in the live sheet, matching the exact
@@ -2826,7 +2886,13 @@ export async function getOffLeaseStageCounts(user) {
   let approval = null;
   try { approval = (await getOffLeaseApprovalData(user, sheetData)).data.length; } catch (e) { /* leave null */ }
 
-  return { counts, approval };
+  let inspectionApproval = null;
+  try { inspectionApproval = (await getOffLeaseInspectionApprovalData(user, sheetData)).data.length; } catch (e) { /* leave null */ }
+
+  let finalConfirmation = null;
+  try { finalConfirmation = (await getOffLeaseFinalConfirmationData(user, sheetData)).data.length; } catch (e) { /* leave null */ }
+
+  return { counts, approval, inspectionApproval, finalConfirmation };
 }
 
 /**
@@ -3870,7 +3936,11 @@ export async function markOffLeaseSdRefundRejected(containerNo, offLeaseId) {
 
 export async function saveOffLeaseStage(containerNo, stage, data, userEmail, knownRow) {
   const stageNum = parseInt(stage, 10);
-  await checkActionPermission(`offlease${stageNum}`, userEmail); // per-stage access: offlease1..offlease8
+  // AUTO_VR_UTR_ACTOR bypasses the normal per-user check — see its own doc
+  // comment: this is a system-initiated write (the VR/UTR auto-fetch
+  // feature), not a real logged-in user, so there is no per-user
+  // permission to check in the first place.
+  if (userEmail !== AUTO_VR_UTR_ACTOR) await checkActionPermission(`offlease${stageNum}`, userEmail); // per-stage access: offlease1..offlease8
 
   return withSheetLock(OL_SHEET, async () => {
     if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
@@ -3989,6 +4059,19 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
       if (!wasSentBack) { apStatusCol = apTimestampCol = apUserCol = apRemarkCol = -1; }
       for (const c of [apStatusCol, apTimestampCol, apUserCol, apRemarkCol]) {
         if (c >= 0) cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(c)}${rn}`, values: [['']] });
+      }
+    }
+    /* Same clear-on-resubmit shape as Stage 1's own block just above, for
+       Stage 4A (Inspection Approval) instead — explicit request 2026-12-02.
+       Must exist here too, not just in saveOffLeaseStageFast's own Mongo
+       patch: this live function is exactly what that Fast path's enqueued
+       replay calls, so without this the live Sheet would never actually
+       clear these 4 cells — Mongo and Sheets would permanently disagree
+       until the next reconcile cycle copied the live (uncleared) Sheet
+       value back over Mongo's already-correct one. */
+    if (stageNum === 3 && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Sent Back') {
+      for (const c of [OL_INSPECTION_APPROVAL_STATUS_COL, OL_INSPECTION_APPROVAL_TIMESTAMP_COL, OL_INSPECTION_APPROVAL_USER_COL, OL_INSPECTION_APPROVAL_REMARK_COL]) {
+        cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(c)}${rn}`, values: [['']] });
       }
     }
     await batchUpdateValues(cellUpdates);
@@ -4189,6 +4272,21 @@ export async function saveOffLeaseStageFast(containerNo, stage, data, userEmail,
   patch[`row.${info.statusCol}`] = 'Completed';
   patch[`row.${info.statusCol - 2}`] = stamp;
   patch[`row.${info.statusCol - 1}`] = userEmail || '';
+
+  /* Clear any "Sent Back" marker left on the Inspection Approval columns —
+     explicit request 2026-12-02, same shape as saveOffLeaseStage's own
+     stageNum===1 clear block for Intimation Approval: resubmitting Stage 4
+     is exactly what it means to have addressed a Stage 4A rejection, so the
+     banner stops showing and Akash's queue can decide on this fresh
+     submission again. Scoped to only fire when the column currently reads
+     'Sent Back' — a brand-new Stage 4 submission (never rejected) has this
+     blank already, so this is a no-op for the normal case. */
+  if (stageNum === 3 && safeStr(found.row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Sent Back') {
+    patch[`row.${OL_INSPECTION_APPROVAL_STATUS_COL}`] = '';
+    patch[`row.${OL_INSPECTION_APPROVAL_TIMESTAMP_COL}`] = '';
+    patch[`row.${OL_INSPECTION_APPROVAL_USER_COL}`] = '';
+    patch[`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`] = '';
+  }
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   // knownRow, not the raw caller-supplied one: the replay's own live-Sheets
@@ -5297,7 +5395,8 @@ export async function expireOldHolds() {
  * of this stage.
  */
 export async function saveOffLeaseVoucherRaised(containerNo, userEmail, knownRow, voucherNumber) {
-  await checkActionPermission('offlease8', userEmail);
+  // AUTO_VR_UTR_ACTOR bypass — see saveOffLeaseStage's identical comment.
+  if (userEmail !== AUTO_VR_UTR_ACTOR) await checkActionPermission('offlease8', userEmail);
   return withSheetLock(OL_SHEET, async () => {
     if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
     const vrNo = String(voucherNumber || '').trim();
@@ -5365,6 +5464,89 @@ export async function saveOffLeaseVoucherRaisedFast(containerNo, userEmail, know
 
   void _writeVrUtrToRefundsSheet(containerNo, found.row[1], { vrNumber: vrNo });
   return 'OK';
+}
+
+/** SYSTEM-INITIATED auto-complete — explicit request 2026-12-02 ("yah vr
+ *  and utr fetch automatically se stage 8 mai jana chhaiye hai"): Accounts'
+ *  own A/C FMS workbook already has the Voucher Number (and, once paid, the
+ *  UTR) for a container the moment it's recorded there — see
+ *  acFmsVoucher.service.js. That data used to only ever be shown as a
+ *  READ-ONLY reference on the Stage 7 detail page, still requiring someone
+ *  to manually click "Voucher Raised" and retype the UTR. These two
+ *  functions are near-duplicates of saveOffLeaseVoucherRaisedFast/
+ *  saveOffLeaseStageFast's own Mongo-first write — deliberately NOT reusing
+ *  those directly, since both start with `checkActionPermission(...,
+ *  userEmail)`, which only makes sense for a real logged-in user; there is
+ *  no user here, this fires from the dashboard's own regular Stage 7
+ *  pending-queue read (see _autoFetchVrUtrForPendingStage8 below), the same
+ *  "self-heal on read" convention refunds.service.js's
+ *  getRefundEntriesForContainer already uses for its own Stage 6
+ *  auto-complete — not a new proactive cron job (jobs/index.js's own header
+ *  comment documents at length that every one of the 5 possible 1-minute
+ *  offsets in the existing 5-minute Sheets-sync cycle is already claimed,
+ *  and tightening that budget further has caused real quota lockouts
+ *  before). Best-effort only — every caller already wraps these in
+ *  try/catch; a failure here must never break the dashboard load that
+ *  triggered it. AUTO_VR_UTR_ACTOR itself is defined once, up near
+ *  OL_VR_NUMBER_COL, since saveOffLeaseVoucherRaised/saveOffLeaseStage's own
+ *  permission-check bypass (below) needs the exact same sentinel. */
+async function _autoRaiseVoucherFromAcFms(containerNo, knownRow, voucherNumber) {
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) return;
+  if (safeStr(found.row[OL_STAGE_INFO[11].statusCol]).trim() !== 'Completed') return;
+  if (safeStr(found.row[OL_VR_STATUS_COL]).trim() !== '') return; // already raised (manually or by an earlier auto-fetch)
+
+  const stamp = dmyTime(new Date());
+  await getCollection(OL_SHEET).updateOne(
+    { key: found.key },
+    { $set: { [`row.${OL_VR_STATUS_COL}`]: 'Completed', [`row.${OL_VR_TIMESTAMP_COL}`]: stamp, [`row.${OL_VR_USER_COL}`]: AUTO_VR_UTR_ACTOR, [`row.${OL_VR_NUMBER_COL}`]: voucherNumber, updatedAt: new Date() } }
+  );
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('offlease.saveOffLeaseVoucherRaised', [containerNo, AUTO_VR_UTR_ACTOR, resolvedRow, voucherNumber], { actor: AUTO_VR_UTR_ACTOR });
+  void _writeVrUtrToRefundsSheet(containerNo, found.row[1], { vrNumber: voucherNumber });
+}
+
+async function _autoCompleteUtrFromAcFms(containerNo, knownRow, utr) {
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) return;
+  const stage8Info = OL_STAGE_INFO[8];
+  if (safeStr(found.row[stage8Info.statusCol]).trim() !== '') return; // already completed
+  if (safeStr(found.row[OL_STAGE_INFO[11].statusCol]).trim() !== 'Completed') return;
+  if (safeStr(found.row[OL_VR_STATUS_COL]).trim() !== 'Completed') return;
+
+  const stamp = dmyTime(new Date());
+  const patch = {
+    [`row.${OL_UTR_NUMBER_COL}`]: utr,
+    [`row.${stage8Info.statusCol}`]: 'Completed',
+    [`row.${stage8Info.statusCol - 2}`]: stamp,
+    [`row.${stage8Info.statusCol - 1}`]: AUTO_VR_UTR_ACTOR
+  };
+  await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('offlease.saveOffLeaseStage', [containerNo, 8, { col_351: utr }, AUTO_VR_UTR_ACTOR, resolvedRow], { actor: AUTO_VR_UTR_ACTOR });
+  void _writeVrUtrToRefundsSheet(containerNo, found.row[1], { utr });
+}
+
+/** Called once per dashboard load with that load's OWN already-fetched
+ *  Stage 7 (internal 8, "Payment Status") pending queue — no extra Off-Lease
+ *  read. One A/C FMS lookup per pending container (cached 5 min in-memory,
+ *  see acFmsVoucher.service.js), so a quiet dashboard page costs nothing
+ *  extra beyond the first load in that window. */
+async function _autoFetchVrUtrForPendingStage8(items) {
+  for (const item of items) {
+    const containerNo = safeStr(item.row?.[0]).trim();
+    if (!containerNo) continue;
+    try {
+      const voucher = await getAcFmsVoucherForContainer(containerNo);
+      if (!voucher?.vrNumber) continue;
+      await _autoRaiseVoucherFromAcFms(containerNo, item._rowNum, voucher.vrNumber);
+      if (voucher.utr) await _autoCompleteUtrFromAcFms(containerNo, item._rowNum, voucher.utr);
+    } catch (e) {
+      console.error('[AUTO-VR-UTR]', containerNo, e?.message || e);
+    }
+  }
 }
 
 /**
@@ -6039,6 +6221,13 @@ export async function getOffLeaseDashboardData(user) {
         if (!pendingByRow.has(item._rowNum)) pendingByRow.set(item._rowNum, new Set());
         pendingByRow.get(item._rowNum).add(s);
       }
+      // VR/UTR auto-fetch (see _autoFetchVrUtrForPendingStage8's own doc
+      // comment) — fire-and-forget, never awaited: this dashboard load must
+      // render with whatever queue state it already has, not wait on a
+      // round trip to a different spreadsheet first. The NEXT dashboard
+      // load (or this same container's own Stage 7 detail page) picks up
+      // whatever got auto-completed just now.
+      if (s === 8) _autoFetchVrUtrForPendingStage8(d.data).catch((e) => console.error('[AUTO-VR-UTR] batch failed:', e?.message || e));
     } catch (e) { /* leave this stage's count/containers unrepresented rather than fail the whole dashboard */ }
   }));
   let approvalPendingRows = new Set();
@@ -6119,6 +6308,30 @@ export async function getOffLeaseDashboardData(user) {
       || OL_MACHINE_POINTS.some((p) => _olIsFaultStatus(row[p.status]))
     );
 
+    /* Stage 4A (Inspection Approval) — explicit request 2026-12-02 ("stage
+       1a idhar open ho raha hai aise hi hona chahiye hai"): same per-item
+       "is THIS row pending this gate right now" signal stageClass==='approval'
+       already gives the dashboard for Stage 1A, so the KPI tile can filter
+       THIS SAME list in place (toggleFilter) instead of navigating away —
+       see getOffLeaseInspectionApprovalData's own membership rule, inlined
+       here against this row directly rather than a second queue fetch. NOT
+       folded into stageClass itself (Stage 4A isn't a hard gate, unlike 1A —
+       a row can be both "pending inspection approval" and already past
+       Stage 4A in the main stageClass/currentStageNum sense), so it's its
+       own flag, same shape hasDamage/onHold already are. */
+    const pendingInspectionApproval = safeStr(row[OL_STAGE_INFO[OL_INSPECTION_INTERNAL].statusCol]).trim().toLowerCase() === 'completed'
+      && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === '';
+
+    /* Stage 4.5 (Final Confirmation) — explicit request 2026-12-03, same
+       in-place-filter shape as pendingInspectionApproval just above:
+       pending = Stage 4A Approved AND this status still blank; sentBack =
+       this status is 'Sent Back' (tracked separately so the dashboard can
+       tell "needs confirming" from "was sent back, waiting on Akash"
+       without a second queue fetch). */
+    const fcStatusRaw = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
+    const pendingFinalConfirmation = safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved' && fcStatusRaw === '';
+    const finalConfirmationSentBack = fcStatusRaw === 'Sent Back';
+
     /* See the item.billingSendBackNote doc comment below for what this is
        and its known limitation. Declared here (not inline in the push below)
        so the kpis.billingSendBackPending tally just past it can read the
@@ -6197,6 +6410,9 @@ export async function getOffLeaseDashboardData(user) {
       onHold,
       hasOutstanding,
       hasDamage,
+      pendingInspectionApproval,
+      pendingFinalConfirmation,
+      finalConfirmationSentBack,
       /* Every stage THIS ROW is genuinely pending in right now (see the
          pendingByRow doc comment above for why this must be keyed by row,
          not container number), not just the single one currentStageNum
@@ -6218,6 +6434,9 @@ export async function getOffLeaseDashboardData(user) {
 
     if (!completed) kpis.active++;
     if (stageClass === 'approval') kpis.pendingApproval++;
+    if (pendingInspectionApproval) kpis.inspectionApproval = (kpis.inspectionApproval || 0) + 1;
+    if (pendingFinalConfirmation) kpis.finalConfirmation = (kpis.finalConfirmation || 0) + 1;
+    if (finalConfirmationSentBack) kpis.finalConfirmationSentBack = (kpis.finalConfirmationSentBack || 0) + 1;
     // byStage is seeded directly from each stage's own queue length above —
     // not accumulated here, see that comment for why.
     if (completed && _completedThisMonth(c.stages[7])) kpis.completedThisMonth++;
@@ -6282,6 +6501,14 @@ export async function getOffLeaseDashboardData(user) {
         };
       } catch (e) { /* best-effort — leave this one card without the extra line */ }
     }));
+
+  // kpis.inspectionApproval is now tallied directly in the per-row loop
+  // above (pendingInspectionApproval) — no separate query needed; defaults
+  // to 0 (not null) when nothing is pending, same as every other kpis.*
+  // counter initialized in the seed object up top.
+  if (kpis.inspectionApproval == null) kpis.inspectionApproval = 0;
+  if (kpis.finalConfirmation == null) kpis.finalConfirmation = 0;
+  if (kpis.finalConfirmationSentBack == null) kpis.finalConfirmationSentBack = 0;
 
   return { kpis, items, ...(_stale ? { _stale, _staleSince } : {}) };
 }
@@ -6983,6 +7210,36 @@ export async function getOffLeaseContainerDetail(containerNo, leaseId, user, kno
       ...(machine ? { machine } : {}),
       ...(cabin ? { cabin } : {}),
       ...(technician ? { technician } : {}),
+      /* Stage 4A (Inspection Approval) — explicit request 2026-12-02. Read-
+         only snapshot for the record page (the actual decide action happens
+         on the Stage 4A queue, not here); blank status means still pending
+         (or Stage 4 itself isn't done yet). `items` is Akash's own saved
+         edit list (section/item/status/originalEstimate/akashAmount/remark
+         — see OL_INSPECTION_APPROVAL_ITEMS_COL's own doc comment), parsed
+         here so the record page can show HIS amount next to Sitaram's
+         original one — explicit follow-up same day ("sitaram ne 7000 kiya
+         hai akash sir ne 9000 kiya hai tho yah dikhna chahiye hai"). Falls
+         back to _seedInspectionApprovalItems(row) — the SAME seed the
+         Stage 4A queue (getOffLeaseInspectionApprovalData) uses — when
+         nothing's saved yet, so the record page's own editable table isn't
+         empty before Akash's first save either (explicit follow-up
+         2026-12-03: "ek col aur aayega ... apna amount woh filed kar ke
+         save karenge", "image bhi jo upload huye hai na dikhne chahiye" —
+         both need the seeded list, not just a post-save one). */
+      ...(s === OL_INSPECTION_INTERNAL ? {
+        inspectionApproval: {
+          status: safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim(),
+          remark: safeStr(row[OL_INSPECTION_APPROVAL_REMARK_COL]).trim(),
+          user: safeStr(row[OL_INSPECTION_APPROVAL_USER_COL]).trim(),
+          timestamp: safeStr(row[OL_INSPECTION_APPROVAL_TIMESTAMP_COL]).trim(),
+          items: (() => {
+            try {
+              const saved = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]');
+              return saved.length ? saved : _seedInspectionApprovalItems(row);
+            } catch (e) { return _seedInspectionApprovalItems(row); }
+          })()
+        }
+      } : {}),
       /* Stage 1's own Remark (col_14) — explicit request 2026-11-16 ("remaks
          send back stage and emails show for inside"): this endpoint never
          exposed col_14 at all before, so the record detail page had nothing
@@ -7174,6 +7431,419 @@ export async function getOffLeaseApprovalData(user, preFetchedSheetData, filter)
   }
 
   return { headers: displayHeaders, data: finalData, count: finalData.length, tatBudget: budgetLabel(approvalBudget) };
+}
+
+/** Seeds Stage 4A's editable item list from Stage 4's own saved Inspection/
+ *  Machine Check data — only used the FIRST time a row is read with
+ *  OL_INSPECTION_APPROVAL_ITEMS_COL still blank; once Akash saves anything
+ *  at all, the saved JSON is used as-is from then on, never reseeded, so
+ *  his edits/added rows are never silently overwritten by a stale re-seed
+ *  on a later queue read. Skips a point with nothing recorded at all (both
+ *  status and estimate blank) — same "don't pad the view with rows nobody
+ *  touched" rule _sendOffLeaseInspectionEmail's own pointRows filter
+ *  already uses. */
+function _seedInspectionApprovalItems(row) {
+  const items = [];
+  /* `section` — explicit follow-up 2026-12-02 ("yah bhi dikh na chhaiye
+     hai yaha pe show hona chhaiye", pointing at the record page's own
+     "Repair Estimate Summary" table, lookupModel.js's buildEstimateTotals):
+     Akash's queue shows that SAME familiar Section/Item/Condition/Remarks/
+     Amount breakdown (frontend reuses EstimateSummaryTable directly), which
+     needs a `section` label per line — 'Inspection' / 'Machine Check' /
+     'Labour', matching buildEstimateTotals' own grouping exactly so the two
+     views can never disagree about which point belongs to which section. */
+  for (const [points, section] of [[OL_INSPECTION_POINTS, 'Inspection'], [OL_MACHINE_POINTS, 'Machine Check']]) {
+    for (const p of points) {
+      const status = safeStr(row[p.status]).trim();
+      const originalEstimate = fmtNumCell(row[p.estimate]);
+      if (!status && !originalEstimate) continue;
+      const photo = safeStr(row[p.photo]).trim();
+      items.push({ section, item: p.item, status, originalEstimate, photo, akashAmount: '', remark: '' });
+    }
+  }
+  /* Technician Cost (OL_TECHNICIAN_COST_COL) — explicit follow-up 2026-12-02
+     ("yah table mai techinicl cost bhi add hai kya"): NOT one of
+     OL_INSPECTION_POINTS/OL_MACHINE_POINTS, so the loop above never sees
+     it — same gap _olInspectionEstimateTotal's own 2026-11-13 BUG FOUND
+     AND FIXED comment describes for the Stage 5 Cost Reference card. Same
+     "counts on its own, independent of whether any checklist point was
+     faulted" rule that function uses (hours > 0 OR cost > 0), not folded
+     into the loop above since it isn't a checklist point at all. Section
+     'Labour', matching buildEstimateTotals' own line for this exact cost. */
+  const hours = Number(safeStr(row[OL_TECHNICIAN_HOURS_COL]).trim());
+  const cost = Number(safeStr(row[OL_TECHNICIAN_COST_COL]).trim().replace(/,/g, ''));
+  if ((Number.isFinite(hours) && hours > 0) || (Number.isFinite(cost) && cost > 0)) {
+    items.push({
+      section: 'Labour',
+      item: `Technician (${fmtNumCell(row[OL_TECHNICIAN_HOURS_COL])} hr @ ₹${OL_TECHNICIAN_RATE_PER_HOUR}/hr)`,
+      status: '',
+      originalEstimate: fmtNumCell(row[OL_TECHNICIAN_COST_COL]),
+      akashAmount: '',
+      remark: ''
+    });
+  }
+  return items;
+}
+
+/** Stage 4A (Inspection Approval) pending queue — explicit request
+ *  2026-12-02 ("stage 4 ke baad stage 4A inspection approval stage add").
+ *  Mirrors getOffLeaseApprovalData's own shape, scoped to Stage 4 (internal
+ *  OL_INSPECTION_INTERNAL) instead of Stage 1: a row qualifies once
+ *  Inspection Checklist is Completed AND OL_INSPECTION_APPROVAL_STATUS_COL
+ *  is still blank. NOT a hard gate on anything past this stage (confirmed
+ *  explicitly — Stage 5/Final Billing can start in parallel, unlike Stage
+ *  1A blocking Stage 2), so getOffLeaseData's own gating is untouched. */
+export async function getOffLeaseInspectionApprovalData(user, preFetchedSheetData) {
+  await _ensureOffLeaseSheet();
+  const { rows } = preFetchedSheetData || await getSheetDataFromMongo(OL_SHEET);
+  if (!rows.length) return { data: [], count: 0 };
+
+  const gate = await _offLeaseAccessGate(user);
+  const inspInfo = OL_STAGE_INFO[OL_INSPECTION_INTERNAL];
+  const budget = SLA_MS.approval; // reuses the same 1h budget as Stage 1A — no Stage-4A-specific budget defined yet
+
+  const finalData = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row[0] || String(row[0]).trim() === '') continue;
+    if (gate && !gate(safeStr(row[5]))) continue;
+
+    const inspStatus = safeStr(row[inspInfo.statusCol]).trim().toLowerCase();
+    if (inspStatus !== 'completed') continue;
+    const apprStatus = safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim();
+    if (apprStatus !== '') continue;
+
+    let items = [];
+    try { items = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { items = []; }
+    if (!items.length) items = _seedInspectionApprovalItems(row);
+
+    const tsCol = inspInfo.statusCol - 2;
+    const start = parseStamp(safeStr(row[tsCol]).trim());
+    let tat = null;
+    if (start) {
+      const elapsed = Date.now() - start.getTime();
+      tat = {
+        startedAt: start.toISOString(), budget: budgetLabel(budget), elapsed: humanize(elapsed), elapsedMs: elapsed,
+        delayed: elapsed > budget, overdueBy: elapsed > budget ? humanize(elapsed - budget) : '', completed: false
+      };
+    }
+
+    finalData.push({ container: safeStr(row[0]), clientName: safeStr(row[5]), leaseId: safeStr(row[1]), _rowNum: i + 2, items, tat });
+  }
+
+  return { data: finalData, count: finalData.length, tatBudget: budgetLabel(budget) };
+}
+
+/** Stage 4A decision — explicit request 2026-12-02. Akash is the sole
+ *  approver (confirmed explicitly — one person, one step, unlike Stage 1A's
+ *  separate multi-stage chain elsewhere in this app). `items` is his final
+ *  edited/added line-item list (see OL_INSPECTION_APPROVAL_ITEMS_COL's own
+ *  doc comment) — saved regardless of decision, so a rejected row still
+ *  keeps whatever he'd already filled in once Stage 4 is resubmitted and it
+ *  comes back to him. Reject reopens Stage 4 for correction (confirmed
+ *  explicitly) — same "Sent Back" marker + reopen shape as Stage 1A's own
+ *  saveOffLeaseSendBackFromApproval, folded into this one call since there
+ *  is no separate "send back" action in this simpler flow: Reject IS the
+ *  send-back. */
+export async function saveOffLeaseInspectionApprovalAction(containerNo, status, userEmail, remarks, items, knownRow) {
+  await checkActionPermission('offleaseinspectionapproval', userEmail);
+  const decision = String(status || '').trim();
+  if (decision !== 'Approved' && decision !== 'Rejected') throw new AppError('Status must be Approved or Rejected');
+
+  return withSheetLock(OL_SHEET, async () => {
+    const { rows } = await getSheetData(OL_SHEET);
+    const rn = _resolveOlRow(rows, containerNo, knownRow);
+    if (rn === -1) throw new AppError(`Not found: ${containerNo}`);
+    const row = rows[rn - 2] || [];
+    if (safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
+
+    const stamp = dmyTime(new Date());
+    const itemsJson = JSON.stringify(Array.isArray(items) ? items : []);
+    const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Approved';
+    const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
+    const cellUpdates = [
+      { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_ITEMS_COL)}${rn}`, values: [[itemsJson]] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_TIMESTAMP_COL)}${rn}`, values: [[stamp]] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_USER_COL)}${rn}`, values: [[userEmail || '']] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_STATUS_COL)}${rn}`, values: [[finalStatus]] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REMARK_COL)}${rn}`, values: [[finalRemark]] }
+    ];
+    if (decision === 'Rejected') {
+      // Reopen Stage 4 — same reopen shape as every other send-back in this file.
+      cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(OL_STAGE_INFO[OL_INSPECTION_INTERNAL].statusCol)}${rn}`, values: [['']] });
+    }
+    /* Clear Stage 4.5's own "Sent Back" marker — explicit request
+       2026-12-03: re-approving here is exactly what it means to have
+       addressed a Stage 4.5 rejection, so that row leaves "Send Back
+       Pending" and lands back in "Final Confirmation" fresh, same
+       clear-on-resubmit shape saveOffLeaseStage uses for Stage 4A itself. */
+    if (decision === 'Approved' && safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() === 'Sent Back') {
+      cellUpdates.push(
+        { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_STATUS_COL)}${rn}`, values: [['']] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_TIMESTAMP_COL)}${rn}`, values: [['']] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_USER_COL)}${rn}`, values: [['']] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_REMARK_COL)}${rn}`, values: [['']] }
+      );
+    }
+    await batchUpdateValues(cellUpdates);
+
+    const mirrorPatch = {
+      [`row.${OL_INSPECTION_APPROVAL_ITEMS_COL}`]: itemsJson,
+      [`row.${OL_INSPECTION_APPROVAL_TIMESTAMP_COL}`]: stamp,
+      [`row.${OL_INSPECTION_APPROVAL_USER_COL}`]: userEmail || '',
+      [`row.${OL_INSPECTION_APPROVAL_STATUS_COL}`]: finalStatus,
+      [`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`]: finalRemark
+    };
+    if (decision === 'Rejected') mirrorPatch[`row.${OL_STAGE_INFO[OL_INSPECTION_INTERNAL].statusCol}`] = '';
+    if (decision === 'Approved' && safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() === 'Sent Back') {
+      mirrorPatch[`row.${OL_FINAL_CONFIRMATION_STATUS_COL}`] = '';
+      mirrorPatch[`row.${OL_FINAL_CONFIRMATION_TIMESTAMP_COL}`] = '';
+      mirrorPatch[`row.${OL_FINAL_CONFIRMATION_USER_COL}`] = '';
+      mirrorPatch[`row.${OL_FINAL_CONFIRMATION_REMARK_COL}`] = '';
+    }
+    await getCollection(OL_SHEET).updateOne({ key: `row_${rn - 2}` }, { $set: { ...mirrorPatch, updatedAt: new Date() } }).catch((e) => {
+      console.error('[OL-4A] mirror patch failed (reconcile will correct):', e?.message || e);
+    });
+    cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
+
+    return 'OK';
+  });
+}
+
+/** Mongo-first fast path for Stage 4A — same trade-off as every other Fast
+ *  path in this file. */
+export async function saveOffLeaseInspectionApprovalActionFast(containerNo, status, userEmail, remarks, items, knownRow) {
+  if (isCentral()) return saveOffLeaseInspectionApprovalAction(containerNo, status, userEmail, remarks, items, knownRow);
+  await checkActionPermission('offleaseinspectionapproval', userEmail);
+  const decision = String(status || '').trim();
+  if (decision !== 'Approved' && decision !== 'Rejected') throw new AppError('Status must be Approved or Rejected');
+
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+  if (safeStr(found.row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
+
+  const stamp = dmyTime(new Date());
+  const itemsJson = JSON.stringify(Array.isArray(items) ? items : []);
+  const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Approved';
+  const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
+  const patch = {
+    [`row.${OL_INSPECTION_APPROVAL_ITEMS_COL}`]: itemsJson,
+    [`row.${OL_INSPECTION_APPROVAL_TIMESTAMP_COL}`]: stamp,
+    [`row.${OL_INSPECTION_APPROVAL_USER_COL}`]: userEmail || '',
+    [`row.${OL_INSPECTION_APPROVAL_STATUS_COL}`]: finalStatus,
+    [`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`]: finalRemark
+  };
+  if (decision === 'Rejected') patch[`row.${OL_STAGE_INFO[OL_INSPECTION_INTERNAL].statusCol}`] = '';
+  if (decision === 'Approved' && safeStr(found.row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() === 'Sent Back') {
+    patch[`row.${OL_FINAL_CONFIRMATION_STATUS_COL}`] = '';
+    patch[`row.${OL_FINAL_CONFIRMATION_TIMESTAMP_COL}`] = '';
+    patch[`row.${OL_FINAL_CONFIRMATION_USER_COL}`] = '';
+    patch[`row.${OL_FINAL_CONFIRMATION_REMARK_COL}`] = '';
+  }
+
+  await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('offlease.saveOffLeaseInspectionApprovalAction', [containerNo, status, userEmail, remarks, items, resolvedRow], { actor: userEmail });
+  return 'OK';
+}
+
+/** Stage 4.5 (Final Confirmation) queue — explicit request 2026-12-03.
+ *  Returns every row where Stage 4A (Akash) has Approved, regardless of
+ *  which of the two tabs it belongs in — `status` on each row is '' (shows
+ *  in "Final Confirmation") or 'Sent Back' (shows in "Send Back Pending");
+ *  the frontend splits these into its own two tabs locally rather than two
+ *  separate API calls, since it's the same underlying query either way. */
+export async function getOffLeaseFinalConfirmationData(user, preFetchedSheetData) {
+  await _ensureOffLeaseSheet();
+  const { rows } = preFetchedSheetData || await getSheetDataFromMongo(OL_SHEET);
+  if (!rows.length) return { data: [], count: 0 };
+
+  const gate = await _offLeaseAccessGate(user);
+  const finalData = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row[0] || String(row[0]).trim() === '') continue;
+    if (gate && !gate(safeStr(row[5]))) continue;
+
+    const apprStatus = safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim();
+    if (apprStatus !== 'Approved') continue;
+    const fcStatus = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
+    if (fcStatus !== '' && fcStatus !== 'Sent Back') continue; // 'Confirmed' — fully done, drop from both tabs
+
+    finalData.push({
+      container: safeStr(row[0]),
+      clientName: safeStr(row[5]),
+      leaseId: safeStr(row[1]),
+      _rowNum: i + 2,
+      status: fcStatus,
+      remark: safeStr(row[OL_FINAL_CONFIRMATION_REMARK_COL]).trim(),
+      user: safeStr(row[OL_FINAL_CONFIRMATION_USER_COL]).trim(),
+      timestamp: safeStr(row[OL_FINAL_CONFIRMATION_TIMESTAMP_COL]).trim()
+    });
+  }
+
+  return { data: finalData, count: finalData.length };
+}
+
+/** Stage 4.5 decision — explicit request 2026-12-03. Internal team member
+ *  confirms with the client themselves (phone/email/WhatsApp, outside this
+ *  app — confirmed explicitly, no client-facing link) and records the
+ *  outcome here. Reject reopens Stage 4A (same "Reject reopens the stage
+ *  before it" shape Stage 4A itself uses for Stage 4) — Akash re-approving
+ *  clears this stage's own "Sent Back" marker (see the clear block in
+ *  saveOffLeaseInspectionApprovalAction(Fast) above), moving the row back
+ *  into "Final Confirmation" fresh rather than leaving it stuck. */
+export async function saveOffLeaseFinalConfirmationAction(containerNo, status, userEmail, remarks, knownRow) {
+  await checkActionPermission('offleasefinalconfirmation', userEmail);
+  const decision = String(status || '').trim();
+  if (decision !== 'Approved' && decision !== 'Rejected') throw new AppError('Status must be Approved or Rejected');
+
+  return withSheetLock(OL_SHEET, async () => {
+    const { rows } = await getSheetData(OL_SHEET);
+    const rn = _resolveOlRow(rows, containerNo, knownRow);
+    if (rn === -1) throw new AppError(`Not found: ${containerNo}`);
+    const row = rows[rn - 2] || [];
+    if (safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
+
+    const stamp = dmyTime(new Date());
+    const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Confirmed';
+    const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
+    const cellUpdates = [
+      { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_TIMESTAMP_COL)}${rn}`, values: [[stamp]] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_USER_COL)}${rn}`, values: [[userEmail || '']] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_STATUS_COL)}${rn}`, values: [[finalStatus]] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_REMARK_COL)}${rn}`, values: [[finalRemark]] }
+    ];
+    if (decision === 'Rejected') {
+      // Reopen Stage 4A — Akash reviews/corrects again before this reaches Final Confirmation a second time.
+      cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_STATUS_COL)}${rn}`, values: [['']] });
+    }
+    await batchUpdateValues(cellUpdates);
+
+    const mirrorPatch = {
+      [`row.${OL_FINAL_CONFIRMATION_TIMESTAMP_COL}`]: stamp,
+      [`row.${OL_FINAL_CONFIRMATION_USER_COL}`]: userEmail || '',
+      [`row.${OL_FINAL_CONFIRMATION_STATUS_COL}`]: finalStatus,
+      [`row.${OL_FINAL_CONFIRMATION_REMARK_COL}`]: finalRemark
+    };
+    if (decision === 'Rejected') mirrorPatch[`row.${OL_INSPECTION_APPROVAL_STATUS_COL}`] = '';
+    await getCollection(OL_SHEET).updateOne({ key: `row_${rn - 2}` }, { $set: { ...mirrorPatch, updatedAt: new Date() } }).catch((e) => {
+      console.error('[OL-4.5] mirror patch failed (reconcile will correct):', e?.message || e);
+    });
+    cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
+
+    return 'OK';
+  });
+}
+
+/** Mongo-first fast path for Stage 4.5 — same trade-off as every other Fast
+ *  path in this file. */
+export async function saveOffLeaseFinalConfirmationActionFast(containerNo, status, userEmail, remarks, knownRow) {
+  if (isCentral()) return saveOffLeaseFinalConfirmationAction(containerNo, status, userEmail, remarks, knownRow);
+  await checkActionPermission('offleasefinalconfirmation', userEmail);
+  const decision = String(status || '').trim();
+  if (decision !== 'Approved' && decision !== 'Rejected') throw new AppError('Status must be Approved or Rejected');
+
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+  if (safeStr(found.row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
+
+  const stamp = dmyTime(new Date());
+  const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Confirmed';
+  const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
+  const patch = {
+    [`row.${OL_FINAL_CONFIRMATION_TIMESTAMP_COL}`]: stamp,
+    [`row.${OL_FINAL_CONFIRMATION_USER_COL}`]: userEmail || '',
+    [`row.${OL_FINAL_CONFIRMATION_STATUS_COL}`]: finalStatus,
+    [`row.${OL_FINAL_CONFIRMATION_REMARK_COL}`]: finalRemark
+  };
+  if (decision === 'Rejected') patch[`row.${OL_INSPECTION_APPROVAL_STATUS_COL}`] = '';
+
+  await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationAction', [containerNo, status, userEmail, remarks, resolvedRow], { actor: userEmail });
+  return 'OK';
+}
+
+/** "Damage Estimate Report" — explicit request 2026-12-02 ("estimate jo bhi
+ *  container ka hai client name container location type and total estimate
+ *  kon konse damge hai filed with image"): every container whose Inspection
+ *  Checklist is Completed AND has at least one recorded damage (a fault
+ *  status OR a non-zero estimate on any point — a clean "all Good" checklist
+ *  is left out entirely, same as the ask only wants containers that
+ *  actually have damage), with Client Name/Container/Location/Size/Type,
+ *  the total estimate (sum across every damaged point), and the damaged
+ *  points themselves (item, status, estimate, photo URL) so the report can
+ *  show the actual damage photo inline. Covers every container on file, not
+ *  just ones currently pending anywhere — a full historical report. */
+function _numEstimate(v) {
+  const n = Number(String(fmtNumCell(v) || '').replace(/,/g, ''));
+  return Number.isFinite(n) ? n : 0;
+}
+
+export async function getOffLeaseDamageEstimateReport(user) {
+  await _ensureOffLeaseSheet();
+  const { rows } = await getSheetDataFromMongo(OL_SHEET);
+  const gate = await _offLeaseAccessGate(user);
+  const inspInfo = OL_STAGE_INFO[OL_INSPECTION_INTERNAL];
+
+  const out = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row[0] || String(row[0]).trim() === '') continue;
+    if (gate && !gate(safeStr(row[5]))) continue;
+
+    const inspStatus = safeStr(row[inspInfo.statusCol]).trim().toLowerCase();
+    if (inspStatus !== 'completed') continue;
+
+    const items = [];
+    let total = 0;
+    for (const [points, section] of [[OL_INSPECTION_POINTS, 'Inspection'], [OL_MACHINE_POINTS, 'Machine Check']]) {
+      for (const p of points) {
+        const status = safeStr(row[p.status]).trim();
+        const estimate = _numEstimate(row[p.estimate]);
+        if (!_olIsFaultStatus(status) && estimate <= 0) continue; // no damage on this point — skip
+        items.push({ section, item: p.item, status, estimate, photo: safeStr(row[p.photo]).trim() });
+        total += estimate;
+      }
+    }
+    /* Technician Cost — explicit follow-up 2026-12-02 ("yah table mai
+       techinicl cost bhi add hai kya"), same gap/fix as
+       _seedInspectionApprovalItems' own identical addition just above (see
+       its doc comment for the full "counts on its own" reasoning this
+       mirrors from _olInspectionEstimateTotal). */
+    const techHours = Number(safeStr(row[OL_TECHNICIAN_HOURS_COL]).trim());
+    const techCost = Number(safeStr(row[OL_TECHNICIAN_COST_COL]).trim().replace(/,/g, ''));
+    if ((Number.isFinite(techHours) && techHours > 0) || (Number.isFinite(techCost) && techCost > 0)) {
+      const costVal = Number.isFinite(techCost) ? techCost : 0;
+      items.push({
+        section: 'Labour',
+        item: `Technician (${fmtNumCell(row[OL_TECHNICIAN_HOURS_COL])} hr @ ₹${OL_TECHNICIAN_RATE_PER_HOUR}/hr)`,
+        status: '',
+        estimate: costVal,
+        photo: ''
+      });
+      total += costVal;
+    }
+    if (!items.length) continue; // nothing damaged on this container at all — leave it out of the report
+
+    out.push({
+      container: safeStr(row[0]),
+      leaseId: safeStr(row[1]),
+      clientName: safeStr(row[5]),
+      location: safeStr(row[6]),
+      size: safeStr(row[2]),
+      type: safeStr(row[3]),
+      totalEstimate: total,
+      items,
+      _rowNum: i + 2
+    });
+  }
+
+  out.sort((a, b) => b.totalEstimate - a.totalEstimate);
+  return { data: out, count: out.length, grandTotal: out.reduce((s, r) => s + r.totalEstimate, 0) };
 }
 
 /* REMOVED 2026-09-18 (explicit request): getOffLeaseStage11InvoiceData and

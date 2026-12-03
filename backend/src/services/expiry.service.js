@@ -1374,8 +1374,13 @@ const APPROVAL_STATUS_COL = 40;     // AO — '' | 'Pending' | 'Approved' | 'Sen
 const APPROVAL_REMARKS_COL = 41;    // AP
 const APPROVAL_DATE_COL = 42;       // AQ
 const APPROVER_COL = 43;            // AR
+/** Signed Agreement copy column — exported 2026-12-03 so
+ *  pendingUpload.service.js's attachTo targeting (see queuePendingUpload's
+ *  own doc comment) can patch this exact cell once a background-retried
+ *  Drive upload finally succeeds, without duplicating the literal. */
+export const SIGNED_COPY_COL = 28;  // AC
 const DRAFT_PO_NO_COL = 44;         // AS
-const DRAFT_PO_FILE_COL = 45;       // AT
+export const DRAFT_PO_FILE_COL = 45; // AT — exported 2026-12-03, same reason as SIGNED_COPY_COL above.
 const DRAFT_BILLING_CYCLE_COL = 46; // AU
 const DRAFT_PO_VALIDITY_COL = 47;   // AV
 const SUBMITTED_BY_COL = 48;        // AW — who clicked Submit, read back by decideRenewalApproval for the Renewal Log's "Updated By"
@@ -1399,7 +1404,7 @@ const DRAFT_PO_RENEW_DATE_COL = 52; // BA
 // other file upload"): a third, generic attachment alongside Signed Copy
 // (Agreement basis) and PO File (PO basis) — for a renewal document that's
 // neither of those (e.g. a covering letter, an addendum).
-const DRAFT_OTHER_FILE_COL = 53; // BB
+export const DRAFT_OTHER_FILE_COL = 53; // BB — exported 2026-12-03, same reason as SIGNED_COPY_COL above.
 
 const APPROVAL_COL_HEADERS = {
   [APPROVAL_STATUS_COL]: 'Approval Status',

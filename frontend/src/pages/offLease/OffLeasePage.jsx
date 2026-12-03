@@ -23,6 +23,8 @@ import { PipelineDashboard } from './PipelineDashboard.jsx';
 import { SalePersonTab } from './SalePersonTab.jsx';
 import { StagePageBase } from '../stages/StagePageBase.jsx';
 import { SdRefundApprovalTab } from './SdRefundApprovalTab.jsx';
+import { InspectionApprovalQueue } from './InspectionApprovalQueue.jsx';
+import { FinalConfirmationQueue } from './FinalConfirmationQueue.jsx';
 import { STAGES } from '../../constants/stages.js';
 import styles from './OffLeasePage.module.css';
 
@@ -50,6 +52,17 @@ const SD_REFUNDS_HOD_TAB = { key: 'sdRefundsHod', label: 'Stage 6A (HOD)', count
 const SD_REFUNDS_ACCOUNTS_TAB = { key: 'sdRefundsAccounts', label: 'Stage 6B (Accounts)', countKey: 'sdRefundsAccounts' };
 const SD_REFUNDS_CEO_TAB = { key: 'sdRefundsCeo', label: 'Stage 6C (CEO)', countKey: 'sdRefundsCeo' };
 
+/* Stage 4A (Inspection Approval) — explicit request 2026-12-02, same
+   "synthetic tab sitting between two real stages" shape as APPROVAL_TAB
+   above: sits between Stage 4 (Inspection Checklist, internal 3) and Stage
+   5 (Final Billing), not a hard gate on either. */
+const INSPECTION_APPROVAL_TAB = { key: 'inspectionApproval', label: 'Stage 4A (Akash)', countKey: 'inspectionApproval' };
+/* Stage 4.5 — Final Confirmation, explicit request 2026-12-03. Same
+   "synthetic tab sitting after a real stage" shape as INSPECTION_APPROVAL_TAB
+   just above, one slot further along — after Stage 4A, still before Stage 5
+   (Final Billing). */
+const FINAL_CONFIRMATION_TAB = { key: 'finalConfirmation', label: 'Stage 4.5 (Final Confirmation)', countKey: 'finalConfirmation' };
+
 const TABS = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'lookup', label: 'Container Lookup' },
@@ -67,6 +80,9 @@ const TABS = [
       label: s.owner ? `Stage ${s.display} (${s.owner})` : `Stage ${s.display}`
     };
     if (s.display === 1) return [tab, APPROVAL_TAB];
+    // Internal 3 is Inspection Checklist, display 4 — 4A slots in right
+    // after it, before internal 5 (Final Billing, display 5).
+    if (s.number === 3) return [tab, INSPECTION_APPROVAL_TAB, FINAL_CONFIRMATION_TAB];
     // Internal 11 is SD Refunds, display 6 — 6A/6B slot in right after it,
     // before internal 8 (Payment Status, display 7) which follows next in
     // STAGES' own order (WORKFLOW = [1, 6, 7, 3, 5, 11, 8]).
@@ -97,7 +113,8 @@ export function OffLeasePage() {
        on one. */
     if (/^stage\d+$/.test(t.key)) return false;
     // Explicit request 2026-10-05: 1A / 6A / 6B / 6C are hidden from the strip too.
-    if (t.key === 'approval' || t.key === 'sdRefundsHod' || t.key === 'sdRefundsAccounts' || t.key === 'sdRefundsCeo') return false;
+    // 4A joins the same hidden-from-strip set (explicit request 2026-12-02).
+    if (t.key === 'approval' || t.key === 'sdRefundsHod' || t.key === 'sdRefundsAccounts' || t.key === 'sdRefundsCeo' || t.key === 'inspectionApproval' || t.key === 'finalConfirmation') return false;
     if (t.key === 'dashboard') return canAct('offleasedashboard');
     if (t.key === 'lookup') return canAct('offleaselookup');
     // Same gate as Dashboard — it's built from the same underlying data.
@@ -176,6 +193,8 @@ export function OffLeasePage() {
       {tab === 'dashboard' && canAct('offleasedashboard') && <PipelineDashboard onOpenTab={setTab} />}
       {tab === 'salePerson' && canAct('offleasedashboard') && <SalePersonTab onOpenTab={setTab} />}
       {tab === 'approval' && <ApprovalQueue />}
+      {tab === 'inspectionApproval' && <InspectionApprovalQueue />}
+      {tab === 'finalConfirmation' && <FinalConfirmationQueue />}
       {tab === 'lookup' && canAct('offleaselookup') && <ContainerLookup />}
       {stageMatch && <StagePageBase stageNumber={Number(stageMatch[1])} embedded />}
       {/* Both mounted whenever the caller can act on them (not just the

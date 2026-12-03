@@ -13,11 +13,22 @@ function getDriveClient() {
 }
 
 /** Same quota-error shape check as errorHandler.js / memoryCache.js —
- *  duplicated here to keep this service independent of the middlewares layer. */
+ *  duplicated here to keep this service independent of the middlewares layer.
+ *  BUG FOUND AND FIXED 2026-12-03 ("this issue I am facing again and again",
+ *  live on Lease Expiry's bulk "Update Agreement" form): missing the
+ *  "already locked out" match errorHandler.js's own isGoogleQuotaError
+ *  already has — withQuotaRetry throws THAT exact message (not a real 429,
+ *  no "quota exceeded" text) the instant the in-process circuit breaker is
+ *  already tripped by some OTHER concurrent call, which is the common case
+ *  during a burst. Without this, that specific error fell through the
+ *  catch below to `throw e` instead of returning null, so the one upload
+ *  call in this whole flow that was supposed to let the form submit
+ *  anyway without the file instead failed the entire Submit and surfaced
+ *  the raw quota error straight to the user. */
 function isQuotaError(err) {
   const status = err?.code || err?.response?.status;
   const message = String(err?.message || err?.response?.data?.error?.message || '');
-  return status === 429 || /quota exceeded/i.test(message);
+  return status === 429 || /quota exceeded/i.test(message) || /already locked out/i.test(message);
 }
 
 /**

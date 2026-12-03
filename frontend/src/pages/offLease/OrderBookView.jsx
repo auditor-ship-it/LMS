@@ -150,6 +150,23 @@ export function buildChips(item, refundEntry, tatRecord) {
           : refundEntry?.currentStage === 'ceo' ? 'current' : 'future'
   };
 
+  /* Stage 4A (Inspection Approval) — explicit request 2026-12-02 ("stage
+     1a idhar open ho raha hai aise hi hona chahiye hai... add the stage 4A
+     yah bhi"): same hand-built gate-chip shape as 1A above, slotted right
+     after Stage 4's own chip (internal 3). item.pendingInspectionApproval
+     is the dashboard's own per-row signal (getOffLeaseDashboardData) —
+     this component doesn't have the full Inspection Approval status/remark
+     the record detail page shows, just "still pending or not", which is
+     enough to pick done/current/future here. */
+  const stage4 = stageOf(3);
+  const inspApproval = {
+    key: 'inspApproval',
+    label: '4A',
+    title: `Stage 4A · Inspection Approval — ${item.pendingInspectionApproval ? 'pending (Akash)' : stage4?.done ? 'reviewed' : 'not reached yet'}`,
+    tab: 'inspectionApproval',
+    tone: item.pendingInspectionApproval ? 'current' : (stage4?.done ? 'done' : 'future')
+  };
+
   const chips = [chip(first), gate];
   for (const stage of rest) {
     /* Stage 8 (Payment Done, internal 12) excluded from this per-record chip
@@ -159,6 +176,7 @@ export function buildChips(item, refundEntry, tatRecord) {
        just not a chip here. */
     if (stage.number === 12) continue;
     chips.push(chip(stage));
+    if (stage.number === 3) chips.push(inspApproval);
     if (stage.number === 11) chips.push(sdHod, sdAccounts, sdCeo);
   }
   return chips;
@@ -326,6 +344,15 @@ export function ChipStrip({ item, refundEntry, tatRecord }) {
  *  item.currentStageNum/refundEntry; trust that single source instead of a
  *  second, divergent one. */
 export function statusOf(item, refundEntry) {
+  /* Stage 4A (Inspection Approval) — explicit request 2026-12-02. Checked
+     first, independent of stageClass/currentStageNum: unlike Stage 1A this
+     isn't a hard gate, so a container can already be sitting at Stage 5+ in
+     the main pipeline while Stage 4A is still unreviewed in parallel — the
+     status pill needs to say so regardless of where stageClass currently
+     points. */
+  if (item.pendingInspectionApproval) {
+    return { label: 'Stage 4A · Inspection approval pending', tone: 'warn', tab: 'inspectionApproval', tatKey: '4A' };
+  }
   /* The off-lease row alone cannot say whether the SD Refund has been signed
      off — that lives in the refunds sheet. So a record the pipeline calls done
      (or has moved on to Payment Status) while its refund still waits on HOD or
@@ -338,9 +365,18 @@ export function statusOf(item, refundEntry) {
       const which = hod === 'rejected' ? 'HOD' : accounts === 'rejected' ? 'Accounts' : 'CEO';
       return { label: `SD refund rejected (${which})`, tone: 'danger', tab: null, tatKey: null };
     }
-    if (hod !== 'approved') return { label: 'Stage 6A · HOD approval pending', tone: 'warn', tab: 'sdRefundsHod', tatKey: '6A' };
-    if (accounts !== 'approved') return { label: 'Stage 6B · Accounts approval pending', tone: 'warn', tab: 'sdRefundsAccounts', tatKey: '6B' };
-    if (refundEntry.ceoRequired && ceo !== 'approved') return { label: 'Stage 6C · CEO approval pending', tone: 'warn', tab: 'sdRefundsCeo', tatKey: '6C' };
+    // 'skipped' settles a stage too — explicit request 2026-12-02 ("SD
+    // Amount to be Refunded its 0 then all stge skipped"): a ₹0 refund has
+    // HOD/Accounts/CEO all written literally 'Skipped' at submit time
+    // (refunds.service.js's addRefundEntryFast), which isn't 'approved' —
+    // without this, every one of those rows showed stuck "HOD approval
+    // pending" forever despite having nothing left to decide. Same fix as
+    // refunds.service.js's own _mapRow isDone / ContainerDetailPage.jsx's
+    // refundStageDone.
+    const refundDone = (s) => s === 'approved' || s === 'skipped';
+    if (!refundDone(hod)) return { label: 'Stage 6A · HOD approval pending', tone: 'warn', tab: 'sdRefundsHod', tatKey: '6A' };
+    if (!refundDone(accounts)) return { label: 'Stage 6B · Accounts approval pending', tone: 'warn', tab: 'sdRefundsAccounts', tatKey: '6B' };
+    if (refundEntry.ceoRequired && !refundDone(ceo)) return { label: 'Stage 6C · CEO approval pending', tone: 'warn', tab: 'sdRefundsCeo', tatKey: '6C' };
   }
   switch (item.stageClass) {
     case 'approval': return { label: 'Pending approval', tone: 'warn', tab: 'approval', tatKey: '1A' };

@@ -6,6 +6,27 @@ import { apiClient } from '../shared/auth/index.js';
 export const getOffLeaseApprovalData = (filter) =>
   apiClient.get('/offlease/approval', filter ? { params: { filter } } : undefined).then((r) => r.data);
 
+/** Stage 4A (Inspection Approval) queue — explicit request 2026-12-02. */
+export const getInspectionApprovalData = () =>
+  apiClient.get('/offlease/inspection-approval').then((r) => r.data);
+
+/** POST /api/offlease/:containerNo/inspection-approval — status:
+ *  'Approved' | 'Rejected'. `items` is Akash's own edited/added line-item
+ *  array; Rejected reopens Stage 4 for correction (no separate send-back
+ *  route, Reject IS the send-back here). */
+export const saveInspectionApprovalAction = (containerNo, status, remarks, items, rowNum) =>
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/inspection-approval`, { status, remarks, items, rowNum }).then((r) => r.data.message);
+
+/** Stage 4.5 (Final Confirmation) queue — explicit request 2026-12-03. */
+export const getFinalConfirmationData = () =>
+  apiClient.get('/offlease/final-confirmation').then((r) => r.data);
+
+/** POST /api/offlease/:containerNo/final-confirmation — status:
+ *  'Approved' | 'Rejected'. Rejected reopens Stage 4A for Akash (no separate
+ *  send-back route, Reject IS the send-back here). */
+export const saveFinalConfirmationAction = (containerNo, status, remarks, rowNum) =>
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/final-confirmation`, { status, remarks, rowNum }).then((r) => r.data.message);
+
 /** POST /api/offlease/:containerNo/approval — status: 'Approved' | 'Rejected'.
  *  `remarks` (RejectModal) is only ever meaningful when status is 'Rejected'.
  *  `rowNum` (item._rowNum from the approval queue list) — Container No is

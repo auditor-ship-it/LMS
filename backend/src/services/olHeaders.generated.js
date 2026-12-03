@@ -307,4 +307,19 @@ export const OL_HEADERS = [
      startCol..endCol read. Keep these 4 entries if this file is ever
      regenerated from the live header row. */
   "Payment Done Remark", "Payment Done Timestamp", "Payment Done User", "Payment Done Status",
+  /* Indices 404-408 — same hand-added-exception convention as 399/400-403
+     above: added 2026-12-02 for Stage 4A (Inspection Approval, internal
+     stage 3's own approval gate — see OL_INSPECTION_APPROVAL_STATUS_COL in
+     offlease.service.js), explicit request "stage 4 ke baad stage 4A
+     inspection approval stage add". Remark/Timestamp/User/Status in the
+     SAME column ORDER as every other real stage block (e.g. Stage 1's own
+     14-17, Payment Done's own 400-403 just above) — this exact order is
+     what lets the generic `remarkCol = info.statusCol - 3` + header-text
+     guard correctly find this stage's remark too. One extra JSON-blob
+     column holding Akash's own edited/added line items follows (there is
+     no fixed per-item column scheme for these — see that constant's own
+     doc comment for why). Keep these 5 entries if this file is ever
+     regenerated from the live header row. */
+  "Inspection Approval Remark", "Inspection Approval Timestamp", "Inspection Approval User", "Inspection Approval Status", "Inspection Approval Items",
+  "Final Confirmation Remark", "Final Confirmation Timestamp", "Final Confirmation User", "Final Confirmation Status",
 ];

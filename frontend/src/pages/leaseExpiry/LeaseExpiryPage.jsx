@@ -459,10 +459,16 @@ export function LeaseExpiryPage() {
     if (statusResult !== 'OK' && statusResult !== 'ALREADY_PROCESSED') {
       throw new Error('Could not mark this container for renewal — try again.');
     }
+    /* attach/field/rowNum — explicit request 2026-12-03: if Drive's quota
+       is exhausted right now, the upload already degrades to "submit
+       without this file" (no thrown error) rather than failing the whole
+       Save/Submit — this just also means the file isn't lost: it's
+       retried in the background and the real URL lands on this exact row
+       once Drive accepts it (see upload.controller.js's ATTACH_TARGETS). */
     const [signedCopyUrl, poFileUrl, otherFileUrl] = await Promise.all([
-      payload.signedCopy ? uploadStageFile(payload.signedCopy) : '',
-      payload.poFile ? uploadStageFile(payload.poFile) : '',
-      payload.otherFile ? uploadStageFile(payload.otherFile) : ''
+      payload.signedCopy ? uploadStageFile(payload.signedCopy, { attach: 'leaseExpiryDraft', field: 'signedCopy', rowNum }) : '',
+      payload.poFile ? uploadStageFile(payload.poFile, { attach: 'leaseExpiryDraft', field: 'poFile', rowNum }) : '',
+      payload.otherFile ? uploadStageFile(payload.otherFile, { attach: 'leaseExpiryDraft', field: 'otherFile', rowNum }) : ''
     ]);
     return {
       containerNo,
@@ -542,10 +548,16 @@ export function LeaseExpiryPage() {
     setRenewBulkBusy(true);
     setRenewBulkError('');
     try {
+      // rowNums — explicit request 2026-12-03: ONE shared file applies to
+      // every selected container here, so a background-retried upload
+      // needs to patch ALL of their rows, not just one (see
+      // upload.controller.js's resolveAttachTo for the rowNum-vs-rowNums
+      // shape this feeds into).
+      const bulkRowNums = selectedItems.map((it) => it._rowNum);
       const [signedCopyUrl, poFileUrl, otherFileUrl] = await Promise.all([
-        payload.signedCopy ? uploadStageFile(payload.signedCopy) : '',
-        payload.poFile ? uploadStageFile(payload.poFile) : '',
-        payload.otherFile ? uploadStageFile(payload.otherFile) : ''
+        payload.signedCopy ? uploadStageFile(payload.signedCopy, { attach: 'leaseExpiryDraft', field: 'signedCopy', rowNums: bulkRowNums }) : '',
+        payload.poFile ? uploadStageFile(payload.poFile, { attach: 'leaseExpiryDraft', field: 'poFile', rowNums: bulkRowNums }) : '',
+        payload.otherFile ? uploadStageFile(payload.otherFile, { attach: 'leaseExpiryDraft', field: 'otherFile', rowNums: bulkRowNums }) : ''
       ]);
       const results = await settleSequentially(selectedItems, async (it) => {
         const containerNo = it.row?.[0];
@@ -599,10 +611,16 @@ export function LeaseExpiryPage() {
     setRenewBulkBusy(true);
     setRenewBulkError('');
     try {
+      // rowNums — explicit request 2026-12-03: ONE shared file applies to
+      // every selected container here, so a background-retried upload
+      // needs to patch ALL of their rows, not just one (see
+      // upload.controller.js's resolveAttachTo for the rowNum-vs-rowNums
+      // shape this feeds into).
+      const bulkRowNums = selectedItems.map((it) => it._rowNum);
       const [signedCopyUrl, poFileUrl, otherFileUrl] = await Promise.all([
-        payload.signedCopy ? uploadStageFile(payload.signedCopy) : '',
-        payload.poFile ? uploadStageFile(payload.poFile) : '',
-        payload.otherFile ? uploadStageFile(payload.otherFile) : ''
+        payload.signedCopy ? uploadStageFile(payload.signedCopy, { attach: 'leaseExpiryDraft', field: 'signedCopy', rowNums: bulkRowNums }) : '',
+        payload.poFile ? uploadStageFile(payload.poFile, { attach: 'leaseExpiryDraft', field: 'poFile', rowNums: bulkRowNums }) : '',
+        payload.otherFile ? uploadStageFile(payload.otherFile, { attach: 'leaseExpiryDraft', field: 'otherFile', rowNums: bulkRowNums }) : ''
       ]);
       const results = await settleSequentially(selectedItems, async (it) => {
         const containerNo = it.row?.[0];

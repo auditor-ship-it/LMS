@@ -2,7 +2,9 @@ import {
   getOffLeaseApprovalData, saveOffLeaseApprovalAction, sendRejectedToStage1, sendBackFromApproval, saveApprovalClientToClient, getOffLeaseContainerDetail,
   addToOffLeaseTracking, getOffLeaseDashboardData,
   getMovementSourceContainers, getMovementSourceContainer, getStage9Movements, saveStage9Movement,
-  getRemarkThread, addRemark, updateRemark, deleteRemark
+  getRemarkThread, addRemark, updateRemark, deleteRemark,
+  getInspectionApprovalData, saveInspectionApprovalAction,
+  getFinalConfirmationData, saveFinalConfirmationAction
 } from '../api/offlease.api.js';
 import { invalidate } from '../shared/dataBus.js';
 
@@ -35,6 +37,26 @@ export async function sendBackToStage1FromApproval(containerNo, remarks, rowNum)
 }
 export async function decideClientToClient(containerNo, clientName, remarks, rowNum) {
   const res = await saveApprovalClientToClient(containerNo, clientName, remarks, rowNum);
+  invalidate('off-lease');
+  return res;
+}
+
+/** Stage 4A (Inspection Approval) — explicit request 2026-12-02. */
+export async function fetchInspectionApprovalQueue() {
+  return getInspectionApprovalData();
+}
+export async function decideInspectionApproval(containerNo, status, remarks, items, rowNum) {
+  const res = await saveInspectionApprovalAction(containerNo, status, remarks, items, rowNum);
+  invalidate('off-lease');
+  return res;
+}
+
+/** Stage 4.5 (Final Confirmation) — explicit request 2026-12-03. */
+export async function fetchFinalConfirmationQueue() {
+  return getFinalConfirmationData();
+}
+export async function decideFinalConfirmation(containerNo, status, remarks, rowNum) {
+  const res = await saveFinalConfirmationAction(containerNo, status, remarks, rowNum);
   invalidate('off-lease');
   return res;
 }

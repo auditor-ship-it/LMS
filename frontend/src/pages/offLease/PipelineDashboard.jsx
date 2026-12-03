@@ -353,6 +353,13 @@ export function PipelineDashboard({ onOpenTab }) {
   }, [items]);
   const matchesStageKey = (it, key) => {
     if (key === 'approval') return it.stageClass === 'approval';
+    // Stage 4A — explicit request 2026-12-02 ("stage 1a idhar open ho raha
+    // hai aise hi hona chahiye hai"): same "filter THIS list in place"
+    // behavior as Stage 1A above, not a hard gate so it's its own flag
+    // rather than folded into stageClass (see getOffLeaseDashboardData's
+    // own pendingInspectionApproval doc comment).
+    if (key === 'inspectionApproval') return !!it.pendingInspectionApproval;
+    if (key === 'finalConfirmation') return !!it.pendingFinalConfirmation || !!it.finalConfirmationSentBack;
     if (key === 'done') return it.stageClass === 'done';
     if (key === 'hold') return !!it.onHold;
     // "Stage 4.5 · Billing Send Back" — see that StatCard's own doc comment.
@@ -617,6 +624,34 @@ export function PipelineDashboard({ onOpenTab }) {
           icon={STAGE_ICONS[3]} label="Stage 4 · Inspection Checklist" value={kpis.byStage?.[3] ?? '—'} loading={loading} tint="info"
           footnote={STAGES.find((s) => s.number === 3)?.owner}
           active={stageFilter === 3} onClick={() => toggleFilter(3)}
+        />
+        {/* Stage 4A — Inspection Approval, explicit request 2026-12-02,
+            corrected same day ("stage 1a idhar open ho raha hai aise hi
+            hona chahiye hai" — Stage 1A filters THIS list in place, not a
+            separate screen): same toggleFilter shape as Stage 1A's own
+            tile just above, not onOpenTab. The per-row Review/Approve
+            action (below, in the table) is what actually navigates to the
+            Stage 4A queue tab — same split Stage 1A's own "Approve" button
+            already uses. */}
+        <StatCard size="sm"
+          icon="clock" label="Stage 4A · Inspection Approval" value={kpis.inspectionApproval ?? '—'} loading={loading} tint="approval"
+          footnote="Akash"
+          active={stageFilter === 'inspectionApproval'} onClick={() => toggleFilter('inspectionApproval')}
+        />
+        {/* Stage 4.5 — Final Confirmation, explicit request 2026-12-03
+            ("stage 4A approval then stage 4.5 for tab for final conformation
+            for client"). Same single-tile shape as Stage 4A just above:
+            counts BOTH "needs confirming" and "was sent back" rows (see
+            matchesStageKey's own 'finalConfirmation' case) so one click
+            surfaces everything needing attention at this stage; the queue
+            page itself (opened via the per-row Review button) is what
+            splits these into its own two tabs. NOT the same thing as the
+            "Stage 4.5 · Billing Send Back" card below, despite the shared
+            "4.5" label — confirmed explicitly, kept as asked even though
+            another unrelated card already uses that number. */}
+        <StatCard size="sm"
+          icon="check-circle" label="Stage 4.5 · Final Confirmation" value={(kpis.finalConfirmation ?? 0) + (kpis.finalConfirmationSentBack ?? 0)} loading={loading} tint="approval"
+          active={stageFilter === 'finalConfirmation'} onClick={() => toggleFilter('finalConfirmation')}
         />
         {/* Explicit request 2026-11-18 ("yah dono ek bich mai ek stage add
             karo 4.5 billing send back... stage 1 ke form ka edit kar ke waps
@@ -897,7 +932,11 @@ export function PipelineDashboard({ onOpenTab }) {
                     <td className={styles.holdUp} title={holdUpFor(it, status)}>{holdUpFor(it, status)}</td>
                     <td>{owner}</td>
                     <td className={styles.actionCell}>
-                      {it.stageClass === 'approval' ? (
+                      {it.pendingInspectionApproval ? (
+                        <Button size="sm" variant="primary" onClick={(e) => { e.stopPropagation(); onOpenTab?.('inspectionApproval'); }}>Review</Button>
+                      ) : (it.pendingFinalConfirmation || it.finalConfirmationSentBack) ? (
+                        <Button size="sm" variant="primary" onClick={(e) => { e.stopPropagation(); onOpenTab?.('finalConfirmation'); }}>Review</Button>
+                      ) : it.stageClass === 'approval' ? (
                         <Button size="sm" variant="primary" onClick={(e) => { e.stopPropagation(); onOpenTab?.('approval'); }}>Approve</Button>
                       ) : it.stageClass === 'done' ? (
                         <span className={styles.doneTag}>Released</span>

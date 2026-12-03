@@ -98,6 +98,25 @@ router.post('/:containerNo/approval/client-to-client', asyncHandler(offLeaseCont
    stage-column save). */
 router.post('/:containerNo/billing/send-back', asyncHandler(offLeaseController.sendBackFromBilling));
 
+/* Stage 4A (Inspection Approval) queue — explicit request 2026-12-02. See
+   getOffLeaseInspectionApprovalData/saveOffLeaseInspectionApprovalAction(Fast)'s
+   own doc comments in offlease.service.js. Reject IS the send-back here (no
+   separate endpoint, unlike Stage 1A's own two-route shape above) — one
+   decision call handles both outcomes. */
+router.get('/inspection-approval', asyncHandler(offLeaseController.getInspectionApprovalData));
+router.post('/:containerNo/inspection-approval', asyncHandler(offLeaseController.saveInspectionApprovalAction));
+
+/* Stage 4.5 (Final Confirmation) queue — explicit request 2026-12-03. See
+   getOffLeaseFinalConfirmationData/saveOffLeaseFinalConfirmationAction(Fast)'s
+   own doc comments in offlease.service.js. Same single-decision shape as
+   Stage 4A's own route pair just above. */
+router.get('/final-confirmation', asyncHandler(offLeaseController.getFinalConfirmationData));
+router.post('/:containerNo/final-confirmation', asyncHandler(offLeaseController.saveFinalConfirmationAction));
+
+/* Damage Estimate Report — explicit request 2026-12-02. See
+   getOffLeaseDamageEstimateReport's own doc comment. */
+router.get('/damage-estimate-report', asyncHandler(offLeaseController.getDamageEstimateReport));
+
 /* Dashboard: pipeline overview (all containers) + single-container lookup */
 router.get('/dashboard', asyncHandler(offLeaseController.getDashboardData));
 router.get('/efficiency', asyncHandler(offLeaseController.getEfficiencyData));

@@ -3,7 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { LoadingState, ErrorState, Button } from '../../components/ui/index.js';
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
 import { useAsync } from '../../hooks/useAsync.js';
-import { lookupContainer, fetchRemarkThread } from '../../services/offLease.service.js';
+import { lookupContainer, fetchRemarkThread, decideInspectionApproval } from '../../services/offLease.service.js';
+import { apiErrorMessage } from '../../shared/auth/index.js';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
 import { exportLookupToExcel, exportLookupToPdf } from './lookupExport.js';
 import {
@@ -263,11 +264,19 @@ export function ContainerDetailPage({ isActive }) {
      — see refunds.service.js's _mapRow isTerminal for the matching backend
      logic this must stay in step with. */
   const isRefundTerminal = (s) => s === 'Rejected' || s === 'Sent Back';
+  /* 'Skipped' settles HOD/Accounts too, not just CEO — explicit request
+     2026-12-02 ("SD Amount to be Refunded its 0 then all stge skipped and
+     direct stage 8"): a ₹0 refund has addRefundEntryFast write 'Skipped'
+     into all three stages at submit time (nothing for anyone to review),
+     same backend fix as refunds.service.js's _mapRow isDone — this must
+     recognize it the same way or 6A/6B show "current"/awaiting-decision
+     forever despite there being nothing to decide. */
+  const refundStageDone = (s) => s === 'Approved' || s === 'Skipped';
   const approvalCurrent = !(sdDone && refund) ? null
     : (isRefundTerminal(refund.hodStatus) || isRefundTerminal(refund.accountsStatus) || (refund.ceoRequired && isRefundTerminal(refund.ceoStatus))) ? null
-      : refund.hodStatus !== 'Approved' ? '6a'
-        : refund.accountsStatus !== 'Approved' ? '6b'
-          : (refund.ceoRequired && refund.ceoStatus !== 'Approved') ? '6c' : null;
+      : !refundStageDone(refund.hodStatus) ? '6a'
+        : !refundStageDone(refund.accountsStatus) ? '6b'
+          : (refund.ceoRequired && !refundStageDone(refund.ceoStatus)) ? '6c' : null;
   /* BUG FOUND AND FIXED 2026-11-04 (explicit spec: "Never skip CEO approval
      before Accounts approval is completed"): `ceoRequired` is known the
      moment a refund is submitted (it's just a threshold check on Amount to
@@ -338,7 +347,7 @@ export function ContainerDetailPage({ isActive }) {
       const status = key === 'hod' ? refund?.hodStatus : key === 'accounts' ? refund?.accountsStatus : refund?.ceoStatus;
       const date = key === 'hod' ? refund?.hodDate : key === 'accounts' ? refund?.accountsDate : refund?.ceoDate;
       const curKey = key === 'hod' ? '6a' : key === 'accounts' ? '6b' : '6c';
-      const tone = status === 'Approved' ? 'done' : (status === 'Rejected' || status === 'Sent Back') ? 'rejected' : approvalCurrent === curKey ? 'current' : 'future';
+      const tone = refundStageDone(status) ? 'done' : (status === 'Rejected' || status === 'Sent Back') ? 'rejected' : approvalCurrent === curKey ? 'current' : 'future';
       const caption = tone === 'done' || tone === 'rejected' ? status : tone === 'current' ? 'Awaiting decision' : 'Pending';
       return { short, name, tone, caption, date: tone === 'done' || tone === 'rejected' ? date : null };
     }
@@ -375,11 +384,11 @@ export function ContainerDetailPage({ isActive }) {
     if (key === 'hod' || key === 'accounts' || key === 'ceo') {
       if (!sdDone) return [];
       if (key === 'hod') return [<ApprovalCard key="6a" onOpen={() => openRefund('hod')} current={approvalCurrent === '6a'} id="stage-card-6a" label="Stage 6A" title="HOD approval" status={refund?.hodStatus} by={refund?.hodApprover} on={refund?.hodDate} remarks={refund?.hodRemarks} submitted={!!refund} />];
-      if (key === 'accounts') return [<ApprovalCard key="6b" onOpen={() => openRefund('accounts')} current={approvalCurrent === '6b'} id="stage-card-6b" label="Stage 6B" title="Accounts approval" status={refund?.accountsStatus} by={refund?.accountsApprover} on={refund?.accountsDate} remarks={refund?.accountsRemarks} submitted={!!refund} waiting={refund && refund.hodStatus !== 'Approved' ? 'Waiting for HOD approval first.' : null} />];
+      if (key === 'accounts') return [<ApprovalCard key="6b" onOpen={() => openRefund('accounts')} current={approvalCurrent === '6b'} id="stage-card-6b" label="Stage 6B" title="Accounts approval" status={refund?.accountsStatus} by={refund?.accountsApprover} on={refund?.accountsDate} remarks={refund?.accountsRemarks} submitted={!!refund} waiting={refund && !refundStageDone(refund.hodStatus) ? 'Waiting for HOD approval first.' : null} />];
       const ceoDone = ceoResolved(refund);
       const ceoStatus = ceoDone ? 'Skipped' : refund?.ceoStatus;
       const ceoRemarks = ceoDone ? (refund?.ceoRemarks || 'Amount to Pay is ₹1,00,000 or below — CEO approval not required.') : refund?.ceoRemarks;
-      return [<ApprovalCard key="6c" onOpen={() => openRefund('ceo')} current={approvalCurrent === '6c'} id="stage-card-6c" label="Stage 6C" title="CEO approval" status={ceoStatus} by={refund?.ceoApprover} on={refund?.ceoDate} remarks={ceoRemarks} submitted={!!refund} waiting={!ceoDone && refund && refund.accountsStatus !== 'Approved' ? 'Waiting for Accounts approval first.' : null} />];
+      return [<ApprovalCard key="6c" onOpen={() => openRefund('ceo')} current={approvalCurrent === '6c'} id="stage-card-6c" label="Stage 6C" title="CEO approval" status={ceoStatus} by={refund?.ceoApprover} on={refund?.ceoDate} remarks={ceoRemarks} submitted={!!refund} waiting={!ceoDone && refund && !refundStageDone(refund.accountsStatus) ? 'Waiting for Accounts approval first.' : null} />];
     }
     const s = stages.find((x) => x.stage === key);
     if (!s) return [];
@@ -466,7 +475,23 @@ export function ContainerDetailPage({ isActive }) {
                 </span>
                 <span className={styles.bannerTitle}>{stageForm.label}</span>
               </div>
-              {stageForm.refund ? (
+              {stageForm.inspectionApproval ? (
+                /* Stage 4A — explicit follow-up 2026-12-02 ("yah open nahi
+                   ho raha hai" then "option do deo ki mai one col rahega
+                   image bhi rahega ... na ceo col bhi rahega ki yah apna
+                   amount type kar sakte"): editable right here too, not
+                   just a read-only summary — same Section/Item/Photo/
+                   Akash's Amount/Remark shape as the dashboard's own Stage
+                   4A queue (InspectionApprovalQueue.jsx), so Akash doesn't
+                   have to leave the record page to review this container. */
+                <InspectionApprovalRecordPanel
+                  stageForm={stageForm}
+                  container={container}
+                  rowNum={data._rowNum || row}
+                  estimateTotals={estimateTotals}
+                  onDone={() => { setStageForm(null); reload(); }}
+                />
+              ) : stageForm.refund ? (
                 <RefundDecisionPanel
                   which={stageForm.refund}
                   entry={refund}
@@ -625,8 +650,8 @@ export function ContainerDetailPage({ isActive }) {
                         return [
                           card,
                           <ApprovalCard key="6a" onOpen={() => openRefund('hod')} current={approvalCurrent === '6a'} id="stage-card-6a" label="Stage 6A" title="HOD approval" status={refund?.hodStatus} by={refund?.hodApprover} on={refund?.hodDate} remarks={refund?.hodRemarks} submitted={!!refund} />,
-                          <ApprovalCard key="6b" onOpen={() => openRefund('accounts')} current={approvalCurrent === '6b'} id="stage-card-6b" label="Stage 6B" title="Accounts approval" status={refund?.accountsStatus} by={refund?.accountsApprover} on={refund?.accountsDate} remarks={refund?.accountsRemarks} submitted={!!refund} waiting={refund && refund.hodStatus !== 'Approved' ? 'Waiting for HOD approval first.' : null} />,
-                          <ApprovalCard key="6c" onOpen={() => openRefund('ceo')} current={approvalCurrent === '6c'} id="stage-card-6c" label="Stage 6C" title="CEO approval" status={ceoStatus} by={refund?.ceoApprover} on={refund?.ceoDate} remarks={ceoRemarks} submitted={!!refund} waiting={!ceoDone && refund && refund.accountsStatus !== 'Approved' ? 'Waiting for Accounts approval first.' : null} />
+                          <ApprovalCard key="6b" onOpen={() => openRefund('accounts')} current={approvalCurrent === '6b'} id="stage-card-6b" label="Stage 6B" title="Accounts approval" status={refund?.accountsStatus} by={refund?.accountsApprover} on={refund?.accountsDate} remarks={refund?.accountsRemarks} submitted={!!refund} waiting={refund && !refundStageDone(refund.hodStatus) ? 'Waiting for HOD approval first.' : null} />,
+                          <ApprovalCard key="6c" onOpen={() => openRefund('ceo')} current={approvalCurrent === '6c'} id="stage-card-6c" label="Stage 6C" title="CEO approval" status={ceoStatus} by={refund?.ceoApprover} on={refund?.ceoDate} remarks={ceoRemarks} submitted={!!refund} waiting={!ceoDone && refund && !refundStageDone(refund.accountsStatus) ? 'Waiting for Accounts approval first.' : null} />
                         ];
                       })}
                       {/* Same "hide until reached" rule as every other stage
@@ -732,6 +757,42 @@ export function ContainerDetailPage({ isActive }) {
                the rail — explicit request 2026-10-07 ("stage remove mat
                karo"): a bill whose amount doesn't call for CEO shows 'Skipped'
                there instead of disappearing. */
+            /* Stage 4A (Inspection Approval) — explicit request 2026-12-02
+               ("add the stage 4A yah bhi samjhe"), same "dot right after its
+               own stage, reads that stage's own attached sub-object" shape
+               as 6A/6B/6C below. s.inspectionApproval is attached directly
+               to Stage 4's own entry by getOffLeaseContainerDetail (not a
+               separate fetch) — {status, remark, user, timestamp}, status
+               blank until Akash decides. Not a hard gate, so "current" here
+               just means "Stage 4 itself is done and this is still
+               unreviewed", not "nothing after this can proceed". */
+            if (s.stage === 3) {
+              const inspStatus = s.inspectionApproval?.status || '';
+              const inspTone = inspStatus === 'Approved' ? styles.railDone
+                : inspStatus === 'Sent Back' ? styles.railRejected
+                  : (s.done && !inspStatus) ? styles.railCurrent : '';
+              const inspDot = (
+                <button
+                  key="inspApproval"
+                  type="button"
+                  title={`Stage 4A (Inspection Approval, Akash) — ${inspStatus || 'Pending'}`}
+                  className={`${styles.railDot} ${inspTone}`}
+                  onClick={() => setStageForm({
+                    inspectionApproval: true,
+                    label: 'Inspection Approval',
+                    display: '4A',
+                    status: inspStatus || 'Pending',
+                    remark: s.inspectionApproval?.remark || '',
+                    user: s.inspectionApproval?.user || '',
+                    timestamp: s.inspectionApproval?.timestamp || '',
+                    items: s.inspectionApproval?.items || []
+                  })}
+                >
+                  4A
+                </button>
+              );
+              return [dot, inspDot];
+            }
             if (s.stage === SD_REFUNDS_INTERNAL) {
               const dotDefs = [
                 ['6A', 'hod', 'HOD', refund?.hodStatus],
@@ -895,6 +956,137 @@ function ApprovalCard({ id, label, title, status, by, on, remarks, submitted, wa
           <span className={styles.rowValue}>{remarks}</span>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Stage 4A, editable directly on the record page — explicit follow-up
+ * 2026-12-02 ("option do deo ki mai one col rahega image bhi rahega woh
+ * image and na ceo col bhi rahega ki yah apna amount type kar sakte"):
+ * Akash needs the Photo column AND a typeable amount column here too, not
+ * just a read-only view pointing him at the dashboard's own Stage 4A queue
+ * (InspectionApprovalQueue.jsx). Same editable table + Approve/Reject
+ * shape as that queue, just scoped to this one container; `key={container}`
+ * on the caller's side isn't needed since this component owns its own
+ * local `items` state seeded once from `stageForm.items` via useState's
+ * lazy initializer (stageForm is a fresh object every time the 4A dot is
+ * clicked, so remounting isn't required — React only reuses this instance
+ * across stageForm reference changes if the parent doesn't change `key`,
+ * which it doesn't here, but a fresh stageForm comes from a NEW dot click
+ * while the previous instance closes first, so this is safe).
+ */
+function InspectionApprovalRecordPanel({ stageForm, container, rowNum, estimateTotals, onDone }) {
+  const [items, setItems] = useState(() => (stageForm.items || []).map((it) => ({ ...it })));
+  const [remarks, setRemarks] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const seededCount = (stageForm.items || []).length;
+  const setItemField = (i, field, value) => setItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, [field]: value } : it)));
+  const addItem = () => setItems((prev) => [...prev, { section: 'Additional', item: '', status: '', originalEstimate: '', photo: '', akashAmount: '', remark: '' }]);
+  const removeItem = (i) => setItems((prev) => prev.filter((_, idx) => idx !== i));
+
+  const decide = async (status) => {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await decideInspectionApproval(container, status, remarks, items, rowNum);
+      if (result === 'ALREADY_PROCESSED') { setError('This one was already decided.'); setBusy(false); return; }
+      onDone();
+    } catch (e) {
+      setError(apiErrorMessage(e));
+      setBusy(false);
+    }
+  };
+
+  if (items.length === 0) {
+    return (
+      <div className={styles.panel}>
+        <p>
+          <strong>Status:</strong> {stageForm.status}
+          {stageForm.user ? ` · ${stageForm.user}` : ''}
+          {stageForm.timestamp ? ` · ${stageForm.timestamp}` : ''}
+        </p>
+        {stageForm.remark && <p><strong>Remark:</strong> {stageForm.remark}</p>}
+        {estimateTotals && <EstimateSummaryTable totals={estimateTotals} />}
+        <p className={styles.hintText}>Nothing to review yet — Stage 4's checklist has no priced items.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.panel}>
+      <p>
+        <strong>Status:</strong> {stageForm.status}
+        {stageForm.user ? ` · ${stageForm.user}` : ''}
+        {stageForm.timestamp ? ` · ${stageForm.timestamp}` : ''}
+      </p>
+      {stageForm.remark && <p><strong>Remark:</strong> {stageForm.remark}</p>}
+
+      <div className={styles.tableWrap}>
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th>Section</th>
+              <th>Item</th>
+              <th>Status</th>
+              <th>Original Estimate</th>
+              <th>Photo</th>
+              <th>Akash's Amount</th>
+              <th>Remark</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((it, i) => (
+              <tr key={i}>
+                <td>{it.section || '—'}</td>
+                <td>
+                  {i < seededCount
+                    ? it.item
+                    : <input type="text" value={it.item} onChange={(e) => setItemField(i, 'item', e.target.value)} placeholder="New item name" />}
+                </td>
+                <td>
+                  {i < seededCount
+                    ? (() => {
+                        const st = String(it.status).toLowerCase();
+                        const tone = st === 'damage' ? styles.statusDamage : st === 'good' ? styles.statusGood : null;
+                        return tone ? <span className={`${styles.statusPill} ${tone}`}>{it.status}</span> : (it.status || '—');
+                      })()
+                    : '—'}
+                </td>
+                <td>{it.originalEstimate || '—'}</td>
+                <td>{it.photo ? renderCellValue(it.photo) : '—'}</td>
+                <td>
+                  <input type="number" step="0.01" value={it.akashAmount} onChange={(e) => setItemField(i, 'akashAmount', e.target.value)} />
+                </td>
+                <td>
+                  <input type="text" value={it.remark} onChange={(e) => setItemField(i, 'remark', e.target.value)} />
+                </td>
+                <td>
+                  {i >= seededCount && (
+                    <button type="button" className={styles.removeBtn} onClick={() => removeItem(i)} aria-label="Remove item">✕</button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Button size="sm" variant="secondary" onClick={addItem}>+ Add item</Button>
+
+      <label className={styles.field}>
+        <span className={styles.label}>Remarks (optional)</span>
+        <textarea rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} />
+      </label>
+
+      {error && <p className={styles.error}>{error}</p>}
+
+      <div className={styles.actions}>
+        <Button variant="secondary" disabled={busy} onClick={() => decide('Rejected')}>Send Back</Button>
+        <Button variant="primary" loading={busy} onClick={() => decide('Approved')}>Approve</Button>
+      </div>
     </div>
   );
 }

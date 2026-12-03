@@ -228,11 +228,20 @@ function _mapRow(r, rowNum) {
    * closed; Sent Back: Stage 6 resets to pending for a corrected
    * resubmission), not in whether this particular entry has more steps. */
   const isTerminal = (s) => s === 'Rejected' || s === 'Sent Back';
+  // 'Skipped' counts as done for HOD/Accounts too, not just CEO — explicit
+  // request 2026-12-02 ("SD Amount to be Refunded its 0 then all stge
+  // skipped and direct stage 8"): addRefundEntryFast writes 'Skipped' into
+  // all three stages at submit time for a ₹0 refund (nothing for anyone to
+  // actually review), so this must recognize that as settled the same way
+  // it already recognized CEO's own existing 'Skipped' case (the
+  // below-threshold-amount bypass, via ceoRequired) — otherwise such a row
+  // showed stuck "waiting on HOD" forever despite having nothing pending.
+  const isDone = (s) => s === 'Approved' || s === 'Skipped';
   let currentStage = 'done';
   if (isTerminal(hodStatus) || isTerminal(accountsStatus) || (ceoRequired && isTerminal(ceoStatus))) currentStage = 'rejected';
-  else if (hodStatus !== 'Approved') currentStage = 'hod';
-  else if (accountsStatus !== 'Approved') currentStage = 'accounts';
-  else if (ceoRequired && ceoStatus !== 'Approved') currentStage = 'ceo';
+  else if (!isDone(hodStatus)) currentStage = 'hod';
+  else if (!isDone(accountsStatus)) currentStage = 'accounts';
+  else if (ceoRequired && !isDone(ceoStatus)) currentStage = 'ceo';
 
   return {
     _rowNum: rowNum,
@@ -469,6 +478,35 @@ export async function addRefundEntryFast(payload, userEmail) {
   if (!department) throw new AppError('Department is required');
   if (!containerNo) throw new AppError('Container No is required');
 
+  /* Explicit request 2026-12-02 ("stage 6 fill and SD Amount to be Refunded
+   * its 0 then all stge skipped and direct stage 8 and done mai rahega
+   * samjhe"): a ₹0 refund has nothing for HOD, Accounts or CEO to actually
+   * review — every stage starts 'Skipped' instead of the normal
+   * 'Pending'/blank, and the Off-Lease Stage 6 stamp below (see
+   * addRefundEntrySheetWrite) goes straight to 'Completed' rather than the
+   * usual 'Submitted' interim state, so the container lands directly in
+   * Stage 7/8's own queue. Evaluated on the actual numeric amount (same
+   * safe-parse _isCeoRequired already uses), not text comparison — "0.00"/
+   * "0" both count, a blank or unparseable amount does NOT (caught by the
+   * `!amountToPay` required check just above, never reaches here as 0). */
+  const amountToPayNum = Number(amountToPay.replace(/,/g, ''));
+  const isZeroRefund = Number.isFinite(amountToPayNum) && amountToPayNum === 0;
+  const autoSkipStamp = dmyTime(new Date());
+  const autoSkipNote = 'Auto-skipped — SD Amount to be Refunded is ₹0';
+  const approvalCols = isZeroRefund
+    ? [
+      'Skipped', autoSkipNote, autoSkipStamp, 'System', // HOD
+      'Skipped', autoSkipNote, autoSkipStamp, 'System', // CEO
+      'Skipped', autoSkipNote, autoSkipStamp, 'System'  // Accounts
+    ]
+    : [
+      // HOD starts 'Pending' the moment this is submitted; CEO/Accounts
+      // stay blank until HOD approves.
+      'Pending', '', '', '',
+      '', '', '', '',
+      '', '', '', ''
+    ];
+
   const row = [
     dmyTime(new Date()),
     userEmail || '',
@@ -492,14 +530,14 @@ export async function addRefundEntryFast(payload, userEmail) {
     safeStr(payload.clientEmailConfirmationUrl).trim(),
     safeStr(payload.clientLedgerUrl).trim(),
     safeStr(payload.attachmentsUrl).trim(),
-    // Approval columns — HOD starts 'Pending' the moment this is submitted;
-    // CEO/Accounts stay blank until HOD approves.
-    'Pending', '', '', '',
-    '', '', '', '',
-    '', '', '', '',
+    // Approval columns (HOD/CEO/Accounts status, remarks, date, approver) —
+    // see approvalCols above.
+    ...approvalCols,
     // Review Link columns (HOD/CEO/Accounts) — filled in later by
     // addRefundEntrySheetWrite once a real rowNum exists; a synthetic Mongo
     // mirror key isn't a real sheet row, so the link can't be minted yet.
+    // Left blank for a zero-refund row too — nothing to review, so no link
+    // is ever minted for it (see addRefundEntrySheetWrite's own guard).
     '', '', '',
     containerNo,
     safeStr(payload.clientName).trim(),
@@ -526,6 +564,12 @@ export async function addRefundEntryFast(payload, userEmail) {
 export async function addRefundEntrySheetWrite(row, submittedContainers, submittedLeaseIds) {
   await _ensureRefundsHeaderWidth();
 
+  // Recomputed from the row itself (not threaded in as an extra argument) so
+  // this replay stays self-sufficient — see addRefundEntryFast's own
+  // isZeroRefund doc comment for the full reasoning; HOD's status is the
+  // tell, already decided durably at submit time.
+  const isZeroRefund = safeStr(row[STAGES.hod.statusCol]).trim() === 'Skipped';
+
   await withSheetLock(REFUNDS_SHEET, async () => {
     /* Append first, create only on failure — same reasoning as every other
        append-only log in this codebase: creating eagerly costs a full
@@ -539,18 +583,22 @@ export async function addRefundEntrySheetWrite(row, submittedContainers, submitt
       ({ rowNum } = await appendRow(REFUNDS_SHEET, row));
     }
 
-    // Mint + write the HOD review link now that the row number is known —
-    // explicit request 2026-10-01 ("without any login the link should be
-    // there"), written directly into the sheet, not just emailed.
-    const hodLink = _mintRefundReviewLink(rowNum, 'hod');
-    if (hodLink) {
-      await updateRange(REFUNDS_SHEET, `${colLetter(STAGES.hod.reviewLinkCol)}${rowNum}:${colLetter(STAGES.hod.reviewLinkCol)}${rowNum}`, [[hodLink]]);
-      row[STAGES.hod.reviewLinkCol] = hodLink;
-    }
+    // A zero-refund row has nothing for HOD to review — no review link, no
+    // "pending" notification email (see isZeroRefund's own doc comment).
+    if (!isZeroRefund) {
+      // Mint + write the HOD review link now that the row number is known —
+      // explicit request 2026-10-01 ("without any login the link should be
+      // there"), written directly into the sheet, not just emailed.
+      const hodLink = _mintRefundReviewLink(rowNum, 'hod');
+      if (hodLink) {
+        await updateRange(REFUNDS_SHEET, `${colLetter(STAGES.hod.reviewLinkCol)}${rowNum}:${colLetter(STAGES.hod.reviewLinkCol)}${rowNum}`, [[hodLink]]);
+        row[STAGES.hod.reviewLinkCol] = hodLink;
+      }
 
-    try {
-      await _sendRefundStageEmail('pending', 'hod', row, rowNum, { reviewLink: hodLink });
-    } catch (e) { console.error('[REFUND-APPROVAL-EMAIL]', e.message); }
+      try {
+        await _sendRefundStageEmail('pending', 'hod', row, rowNum, { reviewLink: hodLink });
+      } catch (e) { console.error('[REFUND-APPROVAL-EMAIL]', e.message); }
+    }
   });
 
   // Off-Lease Stage 6 (SD Refunds) own queue — explicit request 2026-10-05:
@@ -577,9 +625,18 @@ export async function addRefundEntrySheetWrite(row, submittedContainers, submitt
   // call once per container, position-matched to its own lease ID — a
   // single-container bill is unaffected (splitting a string with no
   // separator just returns that same string, at index 0).
+  // A zero-refund row has nothing to approve — it goes straight to
+  // 'Completed' (markOffLeaseSdRefundApproved) instead of the normal
+  // 'Submitted' interim stamp, so the container lands directly in Stage
+  // 7/8's own queue rather than sitting in 6A/6B/6C. See isZeroRefund's own
+  // doc comment above.
+  const markStage11 = isZeroRefund
+    ? (container, leaseId) => markOffLeaseSdRefundApproved(container, 'SD Refund auto-completed — Amount to Pay is ₹0', leaseId)
+    : (container, leaseId) => markOffLeaseSdRefundSubmitted(container, leaseId);
+
   for (let i = 0; i < submittedContainers.length; i++) {
     try {
-      await markOffLeaseSdRefundSubmitted(submittedContainers[i], submittedLeaseIds[i] || '');
+      await markStage11(submittedContainers[i], submittedLeaseIds[i] || '');
     } catch (e) { console.error('[REFUND-SUBMIT-OL-MARK]', submittedContainers[i], e?.message || e); }
   }
 }
