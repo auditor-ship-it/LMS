@@ -14,36 +14,36 @@ export async function saveAction(req, res) {
 
 export async function saveFollowUp(req, res) {
   const { timestamp, remarks, issue, rowNum } = req.body;
-  const message = await verifyService.saveVerifyFollowUp(req.params.containerNo, timestamp, remarks, req.user.email, issue, rowNum);
+  const message = await verifyService.saveVerifyFollowUpFast(req.params.containerNo, timestamp, remarks, req.user.email, issue, rowNum);
   res.json({ message });
 }
 
 export async function editLease(req, res) {
   const { updates, rowNum } = req.body;
-  const message = await verifyService.updateVerifyLeaseFields(req.params.containerNo, updates, req.user.email, rowNum);
+  const message = await verifyService.updateVerifyLeaseFieldsFast(req.params.containerNo, updates, req.user.email, rowNum);
   res.json({ message });
 }
 
 export async function saveDocument(req, res) {
   const { containerNo, docType, url, rowNum } = req.body;
-  const message = await verifyService.saveVerifyDocument(containerNo, docType, url, req.user.email, rowNum);
+  const message = await verifyService.saveVerifyDocumentFast(containerNo, docType, url, req.user.email, rowNum);
   res.json({ message });
 }
 
 export async function uploadDocument(req, res) {
   const { base64Data, mimeType, fileName, containerNo, docType, rowNum } = req.body;
-  const result = await verifyService.uploadAndSaveVerifyDocument(base64Data, mimeType, fileName, containerNo, docType, req.user.email, rowNum);
+  const result = await verifyService.uploadAndSaveVerifyDocumentFast(base64Data, mimeType, fileName, containerNo, docType, req.user.email, rowNum);
   res.json(result);
 }
 
 export async function updateLeasePeriod(req, res) {
   const { containerNo, newDateString, rowNum } = req.body;
-  const message = await verifyService.updateLeasePeriod(containerNo, newDateString, req.user.email, rowNum);
+  const message = await verifyService.updateLeasePeriodFast(containerNo, newDateString, req.user.email, rowNum);
   res.json({ message });
 }
 
 export async function renewWithAgreement(req, res) {
   const { containerNo, newDateString, agreementUrl, rowNum } = req.body;
-  const message = await verifyService.renewLeaseWithAgreement(containerNo, newDateString, agreementUrl, req.user.email, rowNum);
+  const message = await verifyService.renewLeaseWithAgreementFast(containerNo, newDateString, agreementUrl, req.user.email, rowNum);
   res.json({ message });
 }

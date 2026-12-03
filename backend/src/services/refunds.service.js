@@ -1000,7 +1000,7 @@ export async function decideRefundApprovalViaLink(rowNum, stage, decision, remar
   const cfg = STAGES[stage];
   if (!cfg) throw new AppError(`stage must be one of: ${Object.keys(STAGES).join(', ')}`);
   _verifyRefundReviewToken(token, rowNum, stage);
-  return decideRefundApproval(rowNum, stage, decision, remarks, `${cfg.label} (via review link)`, { skipPermissionCheck: true });
+  return decideRefundApprovalFast(rowNum, stage, decision, remarks, `${cfg.label} (via review link)`, { skipPermissionCheck: true });
 }
 
 // Points at the dedicated approval page (RefundsApprovalPage.jsx), not the

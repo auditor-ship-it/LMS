@@ -11,14 +11,19 @@ import {
   saveOffLeaseStage, saveOffLeaseApprovalAction, saveOffLeaseMoveToStage, saveOffLeaseSendBack,
   saveOffLeaseHold, saveOffLeaseSendBackToStage1, saveOffLeaseSendRejectedToStage1, saveOffLeaseVoucherRaised,
   saveOffLeaseSendBackFromApproval, addToOffLeaseTrackingSheetWrite, saveOffLeasePaymentDone,
-  saveOffLeaseInspectionApprovalAction, saveOffLeaseFinalConfirmationAction
+  saveOffLeaseInspectionApprovalAction, saveOffLeaseFinalConfirmationAction, saveOffLeaseSendBackFromBilling,
+  saveOffLeaseMoveToStageClientToClientPending, saveOffLeaseApprovalClientToClient
 } from '../services/offlease.service.js';
 import { saveExpiryAction, completeDocumentStage, saveExpiryRemark, sendExpiryToPending, saveRenewalDraft, completeDocStage, decideRenewalApproval } from '../services/expiry.service.js';
 import { writeHistoryRowToSheet } from '../services/poAgreementHistory.service.js';
 import { addOffLeaseRemarkSheetWrite, updateOffLeaseRemarkSheetWrite, deleteOffLeaseRemarkSheetWrite } from '../services/offleaseRemarks.service.js';
 import { decideRefundApproval, decideRefundSendBack, addRefundEntrySheetWrite } from '../services/refunds.service.js';
-import { saveVerifyAction } from '../services/verify.service.js';
+import {
+  saveVerifyAction, saveVerifyFollowUp, updateVerifyLeaseFields, updateLeasePeriod,
+  renewLeaseWithAgreement, uploadAndSaveVerifyDocument, saveVerifyDocument
+} from '../services/verify.service.js';
 import { completeNewLeaseEntrySheetWrite } from '../services/newLeaseQueue.service.js';
+import { saveApproveLeaseByContainer } from '../services/approve.service.js';
 
 export const OUTBOX_REGISTRY = {
   'offlease.saveOffLeaseStage': saveOffLeaseStage,
@@ -34,6 +39,9 @@ export const OUTBOX_REGISTRY = {
   'offlease.saveOffLeasePaymentDone': saveOffLeasePaymentDone,
   'offlease.saveOffLeaseInspectionApprovalAction': saveOffLeaseInspectionApprovalAction,
   'offlease.saveOffLeaseFinalConfirmationAction': saveOffLeaseFinalConfirmationAction,
+  'offlease.saveOffLeaseSendBackFromBilling': saveOffLeaseSendBackFromBilling,
+  'offlease.saveOffLeaseMoveToStageClientToClientPending': saveOffLeaseMoveToStageClientToClientPending,
+  'offlease.saveOffLeaseApprovalClientToClient': saveOffLeaseApprovalClientToClient,
   'expiry.saveExpiryAction': saveExpiryAction,
   'expiry.completeDocumentStage': completeDocumentStage,
   'expiry.saveExpiryRemark': saveExpiryRemark,
@@ -49,7 +57,14 @@ export const OUTBOX_REGISTRY = {
   'refunds.decideRefundSendBack': decideRefundSendBack,
   'refunds.addRefundEntrySheetWrite': addRefundEntrySheetWrite,
   'verify.saveVerifyAction': saveVerifyAction,
-  'newLeaseQueue.completeNewLeaseEntrySheetWrite': completeNewLeaseEntrySheetWrite
+  'verify.saveVerifyFollowUp': saveVerifyFollowUp,
+  'verify.updateVerifyLeaseFields': updateVerifyLeaseFields,
+  'verify.updateLeasePeriod': updateLeasePeriod,
+  'verify.renewLeaseWithAgreement': renewLeaseWithAgreement,
+  'verify.uploadAndSaveVerifyDocument': uploadAndSaveVerifyDocument,
+  'verify.saveVerifyDocument': saveVerifyDocument,
+  'newLeaseQueue.completeNewLeaseEntrySheetWrite': completeNewLeaseEntrySheetWrite,
+  'approve.saveApproveLeaseByContainer': saveApproveLeaseByContainer
 };
 
 export function resolveReplay(kind) {

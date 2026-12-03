@@ -27,6 +27,6 @@ export async function saveAction(req, res) {
 
 export async function saveByRow(req, res) {
   const { timestamp, status } = req.body;
-  const message = await approveService.saveApproveLeaseByContainer(req.params.containerNo, timestamp, status, req.user.email);
+  const message = await approveService.saveApproveLeaseByContainerFast(req.params.containerNo, timestamp, status, req.user.email);
   res.json({ message });
 }

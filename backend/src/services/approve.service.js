@@ -31,8 +31,11 @@ import { withSheetLock } from '../utils/sheetMutex.js';
 import { AppError } from '../utils/AppError.js';
 import { cacheGetOrLoad, cacheRemove } from '../utils/memoryCache.js';
 import { _findOlColumnMulti } from './offlease.service.js';
-import { getSheetDataFromMongo } from './mongoSheetData.service.js';
+import { getSheetDataFromMongo, getMongoRowsWithKeys } from './mongoSheetData.service.js';
 import { parseStamp } from './offleaseSla.service.js';
+import { isCentral } from './centralSheets.service.js';
+import { getCollection } from './mongo.service.js';
+import { enqueueSheetReplay } from './outbox.service.js';
 
 function pad2(n) { return String(n).padStart(2, '0'); }
 function dmyTime(d) {
@@ -512,6 +515,38 @@ export async function saveApproveLeaseByContainer(containerNo, timestamp, status
     cacheRemove(`mongo_raw_v1:${SHEETS.OPERATION}`); // see bulk auto-approve's own comment above
     return 'OK';
   });
+}
+
+/** Mongo-first twin of saveApproveLeaseByContainer — same "scan past
+ * already-approved duplicate rows" lookup, done against the Mongo mirror
+ * instead of a live sheet read, so a Sheets quota hiccup never aborts this
+ * form submission. Patches the mirror instantly and queues the real sheet
+ * write for the outbox worker to replay via the ORIGINAL function above. */
+export async function saveApproveLeaseByContainerFast(containerNo, timestamp, status, userEmail) {
+  if (isCentral()) return saveApproveLeaseByContainer(containerNo, timestamp, status, userEmail);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+
+  const docs = await getMongoRowsWithKeys(SHEETS.OPERATION);
+  let found = null;
+  let foundAny = false;
+  for (const doc of docs) {
+    if (String(doc.row[0]) != containerNo) continue; // eslint-disable-line eqeqeq
+    foundAny = true;
+    const st = String(doc.row[29] || '').trim().toLowerCase(); // AD, 0-based index 29
+    if (st !== 'approved') { found = doc; break; }
+  }
+  if (!foundAny) throw new AppError(`Not found: ${containerNo}`);
+  if (!found) return 'ALREADY_PROCESSED';
+
+  const stamp = dmyTime(new Date(timestamp));
+  const patch = { 'row.28': stamp, 'row.29': status || '', 'row.30': userEmail || '' }; // AC/AD/AE, 0-based 28/29/30
+  await getCollection(SHEETS.OPERATION).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  cacheRemove(APPROVE_DATA_CACHE_KEY);
+  cacheRemove(`mongo_raw_v1:${SHEETS.OPERATION}`);
+
+  await enqueueSheetReplay('approve.saveApproveLeaseByContainer', [containerNo, timestamp, status, userEmail], { actor: userEmail });
+
+  return 'OK';
 }
 
 /* ===================== CONTAINER -> ORDER NO MAP ===================== */

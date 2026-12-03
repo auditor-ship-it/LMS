@@ -7,7 +7,7 @@ import { StatusBadge } from '../../components/ui/StatusBadge.jsx';
 import { LoadingState } from '../../components/ui/LoadingState.jsx';
 import { ErrorState } from '../../components/ui/ErrorState.jsx';
 import { RichTextEditor } from '../../components/ui/RichTextEditor.jsx';
-import { apiErrorMessage } from '../../shared/auth/index.js';
+import { apiErrorMessage, apiQuotaRetrySeconds } from '../../shared/auth/index.js';
 import { fetchStageDetail, fetchCardEnrichment, fetchAgreementPoPdf, fetchNextLeaseId, fetchSdRefundsForContainer, submitStage, submitMoveToStage, submitMoveToStageClientToClientPending, submitSendBack, submitSendBackFromBilling, submitVoucherRaised, submitPaymentDone, submitHold } from '../../services/stage.service.js';
 import { lookupContainer, fetchRemarkThread, postRemark, editRemark, removeRemark } from '../../services/offLease.service.js';
 import { RejectModal } from '../offLease/RejectModal.jsx';
@@ -557,19 +557,35 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
     const fileKeys = Object.keys(pendingFiles);
     if (fileKeys.length) {
       setUploading(true);
-      try {
-        const uploaded = {};
-        for (const key of fileKeys) uploaded[key] = await uploadStageFile(pendingFiles[key]);
-        finalValues = { ...values, ...uploaded };
-        setValues(finalValues);
-        setPendingFiles({});
-      } catch (err) {
-        // Surface the server's reason — swallowing it turned a one-line Drive
-        // misconfiguration into an unattributable "upload failed".
-        setSaveError(`File upload failed — save aborted. ${apiErrorMessage(err)}`);
-        setUploading(false);
-        return;
+      const uploaded = {};
+      for (const key of fileKeys) {
+        try {
+          uploaded[key] = await uploadStageFile(pendingFiles[key]);
+        } catch (err) {
+          /* BUG FOUND AND FIXED 2026-12-03 ("this issue I am facing again
+             and again... send back bhi kar raha hu tho aa raha hai" — same
+             report also flagged this exact Stage 5 Ledger-upload screen):
+             a Drive/Sheets quota hiccup used to abort the WHOLE save, even
+             though the file itself is still queued server-side for
+             background retry regardless (pendingUpload.service.js, backend
+             uploadFile controller) — the user should never see this error
+             and should be able to submit and move on. Only a genuine,
+             non-quota failure (bad folder config, network error) still
+             surfaces and aborts, same as before — see apiQuotaRetrySeconds
+             (shared/auth/client.js), which is non-null exactly when the
+             backend classified this as a Sheets/Drive quota error (429). */
+          if (apiQuotaRetrySeconds(err) != null) {
+            uploaded[key] = '';
+            continue;
+          }
+          setSaveError(`File upload failed — save aborted. ${apiErrorMessage(err)}`);
+          setUploading(false);
+          return;
+        }
       }
+      finalValues = { ...values, ...uploaded };
+      setValues(finalValues);
+      setPendingFiles({});
       setUploading(false);
     }
 

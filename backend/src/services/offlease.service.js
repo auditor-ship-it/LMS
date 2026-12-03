@@ -4923,6 +4923,39 @@ export async function saveOffLeaseMoveToStageClientToClientPending(containerNo, 
   });
 }
 
+/** Mongo-first twin of saveOffLeaseMoveToStageClientToClientPending — patches
+ * the mirror instantly and queues the real sheet write, so a live Sheets
+ * quota hiccup never aborts this form submission. */
+export async function saveOffLeaseMoveToStageClientToClientPendingFast(containerNo, payload = {}, userEmail, knownRow) {
+  await checkActionPermission(`offlease${OL_STAGE2_INTERNAL}`, userEmail);
+  const shaped = _prepareCtcPending(payload);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+  if (_isMovedOut(found.row)) return 'ALREADY_PROCESSED';
+
+  const stamp = dmyTime(new Date());
+  const values = {
+    [OL_CTC_PENDING_DO_COL]: shaped.doNo,
+    [OL_CTC_PENDING_NEW_CLIENT_COL]: shaped.clientName,
+    [OL_CTC_PENDING_REMARKS_COL]: shaped.remarks,
+    [OL_CTC_PENDING_DATE_COL]: shaped.date,
+    [OL_CTC_PENDING_TARGET_COL]: String(shaped.jumpTargetInternal),
+    [OL_CTC_PENDING_BY_COL]: userEmail || '',
+    [OL_CTC_PENDING_TIMESTAMP_COL]: stamp
+  };
+  const patch = {};
+  for (const [col, val] of Object.entries(values)) patch[`row.${col}`] = val;
+
+  await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('offlease.saveOffLeaseMoveToStageClientToClientPending', [containerNo, payload, userEmail, resolvedRow], { actor: userEmail });
+
+  return 'OK';
+}
+
 /**
  * Background check for Transportation's "Client to Client" pending drafts —
  * explicit request 2026-09-24. Scans every Off-Lease Tracking row with a
@@ -8053,6 +8086,57 @@ export async function saveOffLeaseApprovalClientToClient(containerNo, clientName
   });
 }
 
+/** Mongo-first twin of saveOffLeaseApprovalClientToClient — patches the
+ * mirror instantly and queues the real sheet write, so a live Sheets quota
+ * hiccup never aborts this form submission. */
+export async function saveOffLeaseApprovalClientToClientFast(containerNo, clientName, remarks, userEmail, knownRow) {
+  await checkActionPermission('offleaseapproval', userEmail);
+  const name = safeStr(clientName).trim();
+  if (!name) throw new AppError('Client Name is required');
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+
+  const { headers } = await getSheetDataFromMongo(OL_SHEET);
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+
+  const statusCol = _findOlColumnMulti(headers, ['intimation approval status', 'intimation appt status', 'approval status']);
+  const timestampCol = _findOlColumnMulti(headers, ['intimation approval timestamp', 'intimation appt timestamp']);
+  const userCol = _findOlColumnMulti(headers, ['intimation approval user', 'intimation appt user']);
+  const remarkCol = _findOlColumnMulti(headers, ['intimation approval remark', 'intimation appt remark', 'approval remark']);
+
+  if (statusCol < 0 || timestampCol < 0 || userCol < 0) {
+    console.error(`[OL-APPROVAL] ERROR: statusCol=${statusCol} timestampCol=${timestampCol} userCol=${userCol}`);
+    throw new AppError('Approval columns not found in sheet. Please check headers.');
+  }
+
+  const curStatus = found.row[statusCol];
+  if (curStatus && String(curStatus).trim() !== '') return 'ALREADY_PROCESSED';
+
+  const rmk = safeStr(remarks).trim();
+  const patch = {
+    [`row.${statusCol}`]: 'Client to Client',
+    [`row.${timestampCol}`]: dmyTime(new Date()),
+    [`row.${userCol}`]: userEmail || '',
+    [`row.${OL_CLIENT_TO_CLIENT_NAME_COL}`]: name
+  };
+  if (rmk && remarkCol >= 0) patch[`row.${remarkCol}`] = rmk;
+
+  await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('offlease.saveOffLeaseApprovalClientToClient', [containerNo, clientName, remarks, userEmail, resolvedRow], { actor: userEmail });
+  console.log(`[OL-APPROVAL] Client to Client (fast): rn=${resolvedRow} newClient=${name} user=${userEmail}`);
+
+  try {
+    const syncRes = await _syncOffLeaseRowToMaster(resolvedRow, 'Client to Client');
+    console.log(`[OL-APPROVAL] Client to Client instant sync result: ${syncRes}`);
+  } catch (e) {
+    console.error('[OL-APPROVAL] Client to Client instant sync FAIL:', e?.message || e);
+  }
+
+  return 'OK';
+}
+
 /**
  * Reverses a Rejected decision from Stage 1's own Reject tab: clears the
  * Intimation Approval Status/Timestamp/User/Remark columns AND Stage 1's
@@ -8429,6 +8513,41 @@ export async function saveOffLeaseSendBackFromBilling(containerNo, userEmail, re
 
     return 'OK';
   });
+}
+
+/** Mongo-first fast path for Send Back from Billing — explicit report
+ *  2026-12-03 ("yah stage mai send back bhi kar raha hu tho aa raha hai",
+ *  live on Stage 5/Billing Reconciliation's Ledger upload form): this was
+ *  the one remaining Off-Lease action still doing a synchronous live
+ *  Sheets read+write, so Send Back failed outright with the raw quota
+ *  error instead of queuing, same bug class as every other Fast-path
+ *  conversion in this file — see saveOffLeaseSendBackFromApprovalFast just
+ *  above, whose shape this mirrors line for line. Writes the same columns
+ *  saveOffLeaseSendBackFromBilling does, straight to the Mongo mirror,
+ *  then queues the real function above to replay onto the live Sheet. */
+export async function saveOffLeaseSendBackFromBillingFast(containerNo, userEmail, remarks = '', knownRow) {
+  await checkActionPermission('offlease5', userEmail);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+
+  const stage1StatusCol = OL_STAGE_INFO[1].statusCol;
+  const stage5StatusCol = OL_STAGE_INFO[5].statusCol;
+  const stage5RemarkCol = OL_STAGE5_EXTRA_COLS[11]; // col_316 — Stage 5's own "Remark" form field
+
+  const rmk = safeStr(remarks).trim() || `Sent back to Stage 1 on ${fmtDMYHM(new Date())} by ${userEmail || 'unknown'}`;
+  const patch = {
+    [`row.${stage1StatusCol}`]: '', 'row.14': rmk,
+    [`row.${stage5StatusCol}`]: '', [`row.${stage5RemarkCol}`]: rmk
+  };
+
+  await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('offlease.saveOffLeaseSendBackFromBilling', [containerNo, userEmail, remarks, resolvedRow], { actor: userEmail });
+
+  return 'OK';
 }
 
 /** INSTANT single-row sync: one OL Tracking row -> Master Sheet (a SEPARATE

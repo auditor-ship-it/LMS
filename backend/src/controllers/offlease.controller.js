@@ -218,7 +218,7 @@ export async function saveMoveToStage(req, res) {
  *  here matches a real STAGE-8 movement. */
 export async function saveMoveToStageClientToClientPending(req, res) {
   const { doNumber, newClientName, remarks, date, moveToStage, rowNum } = req.body || {};
-  const message = await offLeaseService.saveOffLeaseMoveToStageClientToClientPending(
+  const message = await offLeaseService.saveOffLeaseMoveToStageClientToClientPendingFast(
     req.params.containerNo, { doNumber, newClientName, remarks, date, moveToStage }, req.user.email, rowNum
   );
   res.json({ message });
@@ -304,7 +304,7 @@ export async function saveApprovalAction(req, res) {
  *  saveOffLeaseApprovalClientToClient's own doc comment. */
 export async function saveApprovalClientToClient(req, res) {
   const { clientName, remarks, rowNum } = req.body;
-  const message = await offLeaseService.saveOffLeaseApprovalClientToClient(req.params.containerNo, clientName, remarks, req.user.email, rowNum);
+  const message = await offLeaseService.saveOffLeaseApprovalClientToClientFast(req.params.containerNo, clientName, remarks, req.user.email, rowNum);
   res.json({ message });
 }
 
@@ -359,7 +359,7 @@ export async function sendBackFromApproval(req, res) {
  *  Permission ('offlease5') is checked inside the service. */
 export async function sendBackFromBilling(req, res) {
   const { remarks, rowNum } = req.body;
-  const message = await offLeaseService.saveOffLeaseSendBackFromBilling(req.params.containerNo, req.user.email, remarks, rowNum);
+  const message = await offLeaseService.saveOffLeaseSendBackFromBillingFast(req.params.containerNo, req.user.email, remarks, rowNum);
   res.json({ message });
 }
 
