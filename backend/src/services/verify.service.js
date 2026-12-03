@@ -918,6 +918,29 @@ export async function saveVerifyDocument(containerNo, docType, url, userEmail, k
   });
 }
 
+/** Mongo-first twin of saveVerifyDocument — used by the "paste a URL
+ * directly" document-save path (distinct from uploadAndSaveVerifyDocument's
+ * own file-upload path). Patches the mirror instantly and queues the real
+ * sheet write so a live Sheets quota hiccup never aborts this save. */
+export async function saveVerifyDocumentFast(containerNo, docType, url, userEmail, knownRow) {
+  if (isCentral()) return saveVerifyDocument(containerNo, docType, url, userEmail, knownRow);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+
+  const docs = await getMongoRowsWithKeys(SHEETS.NEW_LEASE);
+  const found = _resolveNewLeaseMongoDoc(containerNo, docs, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+
+  const col0 = docType === 'po' ? 31 : 32; // AF=31, AG=32 (0-based)
+  await getCollection(SHEETS.NEW_LEASE).updateOne({ key: found.key }, { $set: { [`row.${col0}`]: url || '', updatedAt: new Date() } });
+  cacheRemove(VERIFY_CACHE_KEY);
+  cacheRemove(`mongo_raw_v1:${SHEETS.NEW_LEASE}`);
+
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('verify.saveVerifyDocument', [containerNo, docType, url, userEmail, resolvedRow], { actor: userEmail });
+
+  return 'OK';
+}
+
 /* MONGO-FIRST fast path for uploadAndSaveVerifyDocument — uploads the file
  * (uploadToDrive now returns null instead of throwing on quota, so the form
  * never fails), patches the Mongo mirror instantly, and queues the real
