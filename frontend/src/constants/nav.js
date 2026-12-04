@@ -61,6 +61,13 @@ export const NAV_TREE = {
     // approval pending") — same getMyTasks source the page's own "Approval
     // Pending" tile reads, see tasks.service.js.
     { key: 'approvalPending', label: 'Renew Approval Pending', path: ROUTES.APPROVAL_PENDING, icon: 'clock', section: 'Agreements', sidebarKey: 'approvalPending', taskKey: 'renewApprovalPending' },
+    // Added 2026-12-03, explicit request — append-only log of every renewal
+    // Submit, alongside (not instead of) the single-slot page just above, so
+    // a submission superseded before it was decided (the SMPP case: Nov's
+    // Submit silently overwritten by Dec's resubmission) stays visible and
+    // independently approvable. See expiry.service.js's
+    // getPendingRenewalSubmissionLog/decideRenewalSubmissionLog.
+    { key: 'renewalSubmissionLog', label: 'Renewal Submission Log', path: ROUTES.RENEWAL_SUBMISSION_LOG, icon: 'clock', section: 'Agreements', sidebarKey: 'renewalSubmissionLog' },
     { key: 'leaseExpiry', label: 'Lease Expiry', path: ROUTES.LEASE_EXPIRY, icon: 'clock', sidebarKey: 'expiry', section: 'Lease', taskKey: 'expired' },
     // MOVED 2026-11-24 (explicit request, "yah mujhe hai na lease expiry ke
     // yaha tab de do"): "New Lease" (added 2026-11-16 — containers queued

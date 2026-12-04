@@ -71,3 +71,15 @@ export const updateRenewRemark = (remarkId, html) =>
 
 export const deleteRenewRemark = (remarkId) =>
   apiClient.delete(`/expiry/renewal/remarks/${encodeURIComponent(remarkId)}`).then((r) => r.data);
+
+/* Renewal Submission Log — explicit request 2026-12-03, see
+ * expiry.service.js's getPendingRenewalSubmissionLog/decideRenewalSubmissionLog. */
+
+/** GET /api/expiry/renewal-submission-log/pending — every still-undecided
+ *  entry, alongside (not instead of) getApprovalPendingData above. */
+export const getRenewalSubmissionLogPending = () =>
+  apiClient.get('/expiry/renewal-submission-log/pending').then((r) => r.data);
+
+/** POST /api/expiry/renewal-submission-log/:id/decide */
+export const decideRenewalSubmissionLog = (id, decision, remarks) =>
+  apiClient.post(`/expiry/renewal-submission-log/${encodeURIComponent(id)}/decide`, { decision, remarks }).then((r) => r.data.result);

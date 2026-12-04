@@ -322,4 +322,29 @@ export const OL_HEADERS = [
      regenerated from the live header row. */
   "Inspection Approval Remark", "Inspection Approval Timestamp", "Inspection Approval User", "Inspection Approval Status", "Inspection Approval Items",
   "Final Confirmation Remark", "Final Confirmation Timestamp", "Final Confirmation User", "Final Confirmation Status",
+  /* Index 413 — added 2026-12-04, explicit request ("stage 4.5 jo new
+     satge hai ek hai na from create karna hai", table screenshot showing
+     Repair Estimate (Inspection) / Transport Bill / SD Amount / Outstanding
+     Amount rows, each with Amount / Client Emails Send / Client Approval /
+     File Upload / Invoice columns). One JSON-blob column, same convention
+     as Inspection Approval Items above — a fixed 4-row table per
+     container, not a per-row sheet column scheme. Keep this entry if this
+     file is ever regenerated from the live header row. */
+  "Final Confirmation Table",
+  /* Indices 414-415 — added 2026-12-04, explicit request ("jo pending hai
+     woh pending stauts dikhaye and an link bhi ek col mai deo"): the real
+     OL_INSPECTION_APPROVAL_STATUS_COL (col 412 above) MUST stay blank while
+     a row is pending — every read of this sheet (getOffLeaseInspectionApprovalData,
+     the dashboard KPI, saveOffLeaseStage's own clear-on-resubmit check) keys
+     off "blank = still pending", so writing a literal "Pending" into THAT
+     column would silently drop every pending row out of Stage 4A's queue.
+     These two are purely a sheet-reading-staff convenience instead: a
+     literal "Pending" label (so a human scanning the raw sheet doesn't read
+     a blank cell as "nothing to do here") and the no-login review link
+     (_mintInspectionApprovalReviewLink) for that same row, both written the
+     moment Stage 3 completes WITHOUT auto-approving (see autoApproveNoEstimate
+     in saveOffLeaseStage) and both cleared the moment Akash actually decides
+     (saveOffLeaseInspectionApprovalAction(Fast)). Keep these 2 entries if
+     this file is ever regenerated from the live header row. */
+  "Inspection Approval Pending Status", "Inspection Approval Review Link",
 ];

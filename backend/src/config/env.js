@@ -130,6 +130,18 @@ export const env = {
      token — see renewalReminderLink.service.js's mintRenewalReminderLink. */
   renewalReminderLinkSecret: process.env.RENEWAL_REMINDER_LINK_SECRET || '',
 
+  /* Stage 4A (Inspection Approval, Akash)'s no-login review link — explicit
+     request 2026-12-04 ("link kiya tho bina login password ke dirct woh
+     open hoye and approval and edit kar skte hai"), same signed-token
+     mechanism and same "own dedicated secret" reasoning as refundReviewSecret
+     above. Defaults to refundReviewSecret when its own dedicated env var
+     isn't set — unlike the other three, this one degrades to an ALREADY
+     working secret (confirmed configured — the refund review feature is
+     live) rather than to "feature disabled", so the link works immediately
+     without a new deploy step; set INSPECTION_APPROVAL_LINK_SECRET later to
+     give it its own, as every other link flow here already has. */
+  inspectionApprovalLinkSecret: process.env.INSPECTION_APPROVAL_LINK_SECRET || process.env.REFUND_REVIEW_SECRET || '',
+
   mongoUri: process.env.MONGODB_URI,
   mongoDbName: process.env.MONGO_DB_NAME,
   enableSheetsSync: String(process.env.ENABLE_SHEETS_SYNC || '').toLowerCase() === 'true',

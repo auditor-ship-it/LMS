@@ -270,6 +270,7 @@ export function RenewDocumentPage() {
       if (result === 'INVALID_STATE') setDocError('Container is not in the document-upload stage.');
       else if (result === 'MISSING_PO') setDocError('A PO number/file URL is required first.');
       else if (result === 'MISSING_AGR') setDocError('A signed agreement copy URL is required first.');
+      else if (result === 'ALREADY_PENDING_APPROVAL') setDocError(`${docItem.containerNo} already has a submission awaiting Pushpa's approval — decide that one first before submitting again.`);
       else {
         setDocItem(null); setSelectedContainer(null);
         setToast({ type: 'success', text: `${docItem.containerNo} submitted — now awaiting Pushpa's approval (Renew Approval Pending). Agreement/PO PDF will show here once she approves.` });
@@ -295,6 +296,7 @@ export function RenewDocumentPage() {
       const body = await buildDocPayload(docItem.containerNo, docItem.rowNum, payload);
       const result = await saveDocumentDraft(body);
       if (result === 'INVALID_STATE') setDocError('Container is not in the document-upload stage.');
+      else if (result === 'ALREADY_PENDING_APPROVAL') setDocError(`${docItem.containerNo} already has a submission awaiting Pushpa's approval — decide that one first before saving a new draft.`);
       else {
         setDocItem(null); setSelectedContainer(null);
         setToast({ type: 'success', text: `${docItem.containerNo} saved as a draft — it stays in this list unchanged until you Submit it and Pushpa approves.` });
@@ -369,7 +371,7 @@ export function RenewDocumentPage() {
           otherFileUrl,
           rowNum: it._rowNum
         });
-        if (result === 'INVALID_STATE' || result === 'MISSING_PO' || result === 'MISSING_AGR') {
+        if (result === 'INVALID_STATE' || result === 'MISSING_PO' || result === 'MISSING_AGR' || result === 'ALREADY_PENDING_APPROVAL') {
           throw new Error(result);
         }
       });
@@ -421,7 +423,7 @@ export function RenewDocumentPage() {
           otherFileUrl,
           rowNum: it._rowNum
         });
-        if (result === 'INVALID_STATE') throw new Error(result);
+        if (result === 'INVALID_STATE' || result === 'ALREADY_PENDING_APPROVAL') throw new Error(result);
       });
       const failureText = describeBulkFailures(results, selectedItems, 'saved', apiErrorMessage);
       if (failureText) {

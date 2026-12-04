@@ -167,6 +167,20 @@ export function buildChips(item, refundEntry, tatRecord) {
     tone: item.pendingInspectionApproval ? 'current' : (stage4?.done ? 'done' : 'future')
   };
 
+  /* Stage 4.5 (Final Confirmation) — explicit follow-up 2026-12-04 ("stage
+     4.5 bhi yah satge add kardo"): same hand-built gate-chip shape as 4A
+     just above, slotted right after it. item.pendingFinalConfirmation /
+     .finalConfirmationSentBack are the dashboard's own per-row signals
+     (getOffLeaseDashboardData), same "done or not reached yet" fallback
+     4A's own chip uses when neither applies. */
+  const finalConfirmation = {
+    key: 'finalConfirmation',
+    label: '4.5',
+    title: `Stage 4.5 · Final Confirmation — ${item.finalConfirmationSentBack ? 'sent back' : item.pendingFinalConfirmation ? 'pending' : inspApproval.tone === 'done' ? 'confirmed' : 'not reached yet'}`,
+    tab: 'finalConfirmation',
+    tone: item.finalConfirmationSentBack ? 'rejected' : item.pendingFinalConfirmation ? 'current' : (inspApproval.tone === 'done' ? 'done' : 'future')
+  };
+
   const chips = [chip(first), gate];
   for (const stage of rest) {
     /* Stage 8 (Payment Done, internal 12) excluded from this per-record chip
@@ -176,7 +190,7 @@ export function buildChips(item, refundEntry, tatRecord) {
        just not a chip here. */
     if (stage.number === 12) continue;
     chips.push(chip(stage));
-    if (stage.number === 3) chips.push(inspApproval);
+    if (stage.number === 3) chips.push(inspApproval, finalConfirmation);
     if (stage.number === 11) chips.push(sdHod, sdAccounts, sdCeo);
   }
   return chips;

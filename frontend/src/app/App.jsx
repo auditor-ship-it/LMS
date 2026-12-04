@@ -8,6 +8,7 @@ import { SsoLeaseExpiryPage } from '../pages/sso/SsoLeaseExpiryPage.jsx';
 import { SsoRenewDocumentPage } from '../pages/sso/SsoRenewDocumentPage.jsx';
 import { SsoApprovalPendingPage } from '../pages/sso/SsoApprovalPendingPage.jsx';
 import { RefundReviewPage } from '../pages/refundReview/RefundReviewPage.jsx';
+import { InspectionApprovalReviewPage } from '../pages/inspectionApprovalReview/InspectionApprovalReviewPage.jsx';
 import { RenewalReminderLinkPage } from '../pages/renewalReminderLink/RenewalReminderLinkPage.jsx';
 import { IconSprite } from '../components/ui/IconSprite.jsx';
 import { ROUTES } from '../constants/routes.js';
@@ -44,6 +45,12 @@ export default function App() {
             is created here; the token itself authorizes the one row/stage it
             names. See pages/refundReview/RefundReviewPage.jsx. */}
         <Route path="/refund-review" element={<RefundReviewPage />} />
+        {/* No-login Stage 4A (Inspection Approval) review — explicit request
+            2026-12-04. Reached only via the signed ?rowNum=&containerNo=&token=
+            link minted from the real InspectionApprovalQueue page's own "Copy
+            Review Link" button. See
+            pages/inspectionApprovalReview/InspectionApprovalReviewPage.jsx. */}
+        <Route path="/inspection-approval-review" element={<InspectionApprovalReviewPage />} />
         {/* No-login renewal reminder action (explicit request 2026-10-30) —
             reached only via the signed ?token= link minted into the renewal
             reminder digest email. Unlike /refund-review, this one SSOs the

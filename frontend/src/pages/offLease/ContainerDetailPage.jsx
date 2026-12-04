@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { LoadingState, ErrorState, Button } from '../../components/ui/index.js';
+import { LoadingState, ErrorState, Button, FileUpload } from '../../components/ui/index.js';
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
 import { useAsync } from '../../hooks/useAsync.js';
-import { lookupContainer, fetchRemarkThread, decideInspectionApproval } from '../../services/offLease.service.js';
+import { lookupContainer, fetchRemarkThread, decideInspectionApproval, decideFinalConfirmation, saveFinalConfirmationTableData } from '../../services/offLease.service.js';
+import { uploadStageFile } from '../../services/upload.service.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
 import { exportLookupToExcel, exportLookupToPdf } from './lookupExport.js';
@@ -491,6 +492,17 @@ export function ContainerDetailPage({ isActive }) {
                   estimateTotals={estimateTotals}
                   onDone={() => { setStageForm(null); reload(); }}
                 />
+              ) : stageForm.finalConfirmation ? (
+                /* Stage 4.5 — explicit follow-up 2026-12-04 ("same open this
+                   insdie the stge 4.5"): same editable table + Save Table +
+                   Confirm/Send Back as the dashboard's FinalConfirmationQueue,
+                   scoped to this one container, directly on the record page. */
+                <FinalConfirmationRecordPanel
+                  stageForm={stageForm}
+                  container={container}
+                  rowNum={data._rowNum || row}
+                  onDone={() => { setStageForm(null); reload(); }}
+                />
               ) : stageForm.refund ? (
                 <RefundDecisionPanel
                   which={stageForm.refund}
@@ -791,7 +803,45 @@ export function ContainerDetailPage({ isActive }) {
                   4A
                 </button>
               );
-              return [dot, inspDot];
+              /* Stage 4.5 (Final Confirmation) — explicit request 2026-12-04
+                 ("stage 4.5 bhi yah satge add kardo ... mai ne craete table
+                 bola tha woh dikh na chhaiye hai na"): a dot right after 4A,
+                 read-only here (table itself is only editable from the
+                 dashboard's FinalConfirmationQueue, per the earlier "Manual
+                 tracking" decision), reading s.finalConfirmation attached by
+                 getOffLeaseContainerDetail the same way s.inspectionApproval
+                 is. */
+              const fc = s.finalConfirmation || {};
+              // Explicit follow-up 2026-12-04 ("jo autoapproed hua hai yah
+              // jiska estimate nahi hai woh stsus autoapproval dikhao"):
+              // Stage 4A's own "Auto — No Estimate/Technician Cost" outcome
+              // has nothing for a human to have reviewed, so label it
+              // "Auto Approval" here instead of a literal "Pending".
+              const fcDisplayStatus = fc.status || (fc.autoApproved ? 'Auto Approval' : 'Pending');
+              const fcTone = fc.status === 'Confirmed' ? styles.railDone
+                : fc.status === 'Sent Back' ? styles.railRejected
+                  : (inspStatus === 'Approved') ? styles.railCurrent : '';
+              const fcDot = (
+                <button
+                  key="finalConfirmation"
+                  type="button"
+                  title={`Stage 4.5 (Final Confirmation) — ${fcDisplayStatus}`}
+                  className={`${styles.railDot} ${fcTone}`}
+                  onClick={() => setStageForm({
+                    finalConfirmation: true,
+                    label: 'Final Confirmation',
+                    display: '4.5',
+                    status: fcDisplayStatus,
+                    remark: fc.remark || '',
+                    user: fc.user || '',
+                    timestamp: fc.timestamp || '',
+                    table: fc.table || []
+                  })}
+                >
+                  4.5
+                </button>
+              );
+              return [dot, inspDot, fcDot];
             }
             if (s.stage === SD_REFUNDS_INTERNAL) {
               const dotDefs = [
@@ -955,6 +1005,169 @@ function ApprovalCard({ id, label, title, status, by, on, remarks, submitted, wa
           <span className={styles.rowLabel}>Remarks</span>
           <span className={styles.rowValue}>{remarks}</span>
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Stage 4.5 (Final Confirmation), editable directly on the record page —
+ * explicit follow-up 2026-12-04 ("same open this insdie the stge 4.5"):
+ * mirrors FinalConfirmationQueue.jsx's own FinalConfirmationRow body
+ * (same table shape, Save Table action, Confirm/Send Back), just scoped to
+ * this one container and fed by the stage-rail dot instead of a queue list.
+ * `status !== ''` (already decided) renders read-only, same as that queue's
+ * "Send Back Pending" tab.
+ */
+function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) {
+  // 'Pending' and 'Auto Approval' (the no-estimate Stage 4A outcome, which
+  // still needs a human Confirm/Send Back decision here) are both actionable;
+  // only a real decided outcome ('Confirmed'/'Sent Back') is read-only.
+  const readOnly = stageForm.status === 'Confirmed' || stageForm.status === 'Sent Back';
+  const [table, setTable] = useState(() => (stageForm.table || []).map((row) => ({ ...row })));
+  const [remarks, setRemarks] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [tableBusy, setTableBusy] = useState(false);
+  const [tableSaved, setTableSaved] = useState(false);
+  const [error, setError] = useState('');
+
+  const setTableField = (i, field, value) => {
+    setTableSaved(false);
+    setTable((prev) => prev.map((row, idx) => (idx === i ? { ...row, [field]: value } : row)));
+  };
+
+  const uploadFileFor = async (i, file) => {
+    try {
+      const url = await uploadStageFile(file);
+      setTableField(i, 'fileUrl', url);
+    } catch (e) {
+      setError(apiErrorMessage(e));
+    }
+  };
+
+  const saveTable = async () => {
+    setTableBusy(true);
+    setError('');
+    try {
+      await saveFinalConfirmationTableData(container, table, rowNum);
+      setTableSaved(true);
+    } catch (e) {
+      setError(apiErrorMessage(e));
+    } finally {
+      setTableBusy(false);
+    }
+  };
+
+  const decide = async (status) => {
+    setBusy(true);
+    setError('');
+    try {
+      const result = await decideFinalConfirmation(container, status, remarks, rowNum);
+      if (result === 'ALREADY_PROCESSED') { setError('This one was already decided.'); setBusy(false); return; }
+      onDone();
+    } catch (e) {
+      setError(apiErrorMessage(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={styles.panel}>
+      <p>
+        <strong>Status:</strong> {stageForm.status}
+        {stageForm.user ? ` · ${stageForm.user}` : ''}
+        {stageForm.timestamp ? ` · ${stageForm.timestamp}` : ''}
+      </p>
+      {stageForm.remark && <p><strong>Remark:</strong> {stageForm.remark}</p>}
+
+      {table.length === 0 ? (
+        <p className={styles.hintText}>Nothing here yet — reached once Stage 4A (Akash) approves.</p>
+      ) : (
+        <>
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>All</th>
+                  <th>Amount</th>
+                  <th>Client Emails Send</th>
+                  <th>Client Approval</th>
+                  <th>File Upload</th>
+                  <th>Invoice</th>
+                </tr>
+              </thead>
+              <tbody>
+                {table.map((row, i) => (
+                  <tr key={row.key}>
+                    <td>{row.label}</td>
+                    <td>
+                      {readOnly
+                        ? (row.amount || '—')
+                        : <input type="number" step="0.01" value={row.amount} onChange={(e) => setTableField(i, 'amount', e.target.value)} />}
+                    </td>
+                    <td>
+                      {readOnly
+                        ? (row.clientEmailSent || '—')
+                        : (
+                          <select value={row.clientEmailSent} onChange={(e) => setTableField(i, 'clientEmailSent', e.target.value)}>
+                            <option value="">—</option>
+                            <option value="Yes">Yes</option>
+                            <option value="No">No</option>
+                          </select>
+                        )}
+                    </td>
+                    <td>
+                      {readOnly
+                        ? (row.clientApproval || '—')
+                        : (
+                          <select value={row.clientApproval} onChange={(e) => setTableField(i, 'clientApproval', e.target.value)}>
+                            <option value="">—</option>
+                            <option value="Yes">Yes</option>
+                            <option value="No">No</option>
+                          </select>
+                        )}
+                    </td>
+                    <td>
+                      {row.fileUrl && <div>{renderCellValue(row.fileUrl)}</div>}
+                      {!readOnly && (
+                        <FileUpload
+                          label={row.fileUrl ? 'Replace file' : 'Upload file'}
+                          onSelected={(file) => uploadFileFor(i, file)}
+                        />
+                      )}
+                    </td>
+                    <td className={styles.label} style={{ textTransform: 'none', letterSpacing: 0 }}>{row.invoiceNote || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {!readOnly && (
+            <div className={styles.actions} style={{ justifyContent: 'flex-start' }}>
+              <Button size="sm" variant="secondary" loading={tableBusy} onClick={saveTable}>
+                {tableSaved ? 'Saved' : 'Save Table'}
+              </Button>
+            </div>
+          )}
+
+          {!readOnly && (
+            <>
+              <label className={styles.field}>
+                <span className={styles.label}>Remarks (optional)</span>
+                <textarea rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} />
+              </label>
+
+              {error && <p className={styles.error}>{error}</p>}
+
+              <div className={styles.actions}>
+                <Button variant="secondary" disabled={busy} onClick={() => decide('Rejected')}>Send Back</Button>
+                <Button variant="primary" loading={busy} onClick={() => decide('Approved')}>Confirm</Button>
+              </div>
+            </>
+          )}
+          {readOnly && error && <p className={styles.error}>{error}</p>}
+        </>
       )}
     </div>
   );

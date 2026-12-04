@@ -21,6 +21,7 @@ import publicRoutes from './routes/public.routes.js';
 import ssoRoutes from './routes/sso.routes.js';
 import refundsRoutes from './routes/refunds.routes.js';
 import refundReviewRoutes from './routes/refundReview.routes.js';
+import inspectionApprovalReviewRoutes from './routes/inspectionApprovalReview.routes.js';
 import renewalReminderLinkRoutes from './routes/renewalReminderLink.routes.js';
 import whatsappReportRoutes from './routes/whatsappReport.routes.js';
 
@@ -103,6 +104,9 @@ export function createApp() {
   // No-login, signed-link review (see refundReview.routes.js's own comment) —
   // same "must stay reachable with no session" posture as /api/sso below.
   app.use('/api/refund-review', refundReviewRoutes);
+  // No-login, signed-link Stage 4A (Inspection Approval) review — same
+  // posture as /api/refund-review above. See inspectionApprovalReview.routes.js.
+  app.use('/api/inspection-approval-review', inspectionApprovalReviewRoutes);
   // No-login, signed-link renewal reminder action (Renew/Off-Lease) — same
   // posture as /api/refund-review above. See renewalReminderLink.routes.js.
   app.use('/api/renewal-reminder-link', renewalReminderLinkRoutes);

@@ -3,7 +3,7 @@ import { Card, Button, EmptyState, ErrorState } from '../../components/ui/index.
 import { SkeletonTable } from '../../components/ui/Skeleton.jsx';
 import { useAsync } from '../../hooks/useAsync.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
-import { fetchInspectionApprovalQueue, decideInspectionApproval } from '../../services/offLease.service.js';
+import { fetchInspectionApprovalQueue, decideInspectionApproval, fetchInspectionApprovalReviewLink } from '../../services/offLease.service.js';
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
 import { EstimateSummaryTable } from './LookupResult.jsx';
 import styles from './InspectionApprovalQueue.module.css';
@@ -55,10 +55,31 @@ function InspectionApprovalRow({ row: r, open, onToggle, onDone }) {
   const [remarks, setRemarks] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
 
   const setItemField = (i, field, value) => setItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, [field]: value } : it)));
   const addItem = () => setItems((prev) => [...prev, { section: 'Additional', item: '', status: '', originalEstimate: '', akashAmount: '', remark: '' }]);
   const removeItem = (i) => setItems((prev) => prev.filter((_, idx) => idx !== i));
+
+  /* "Copy Review Link" — explicit request 2026-12-04 ("link kiya tho bina
+     login password ke dirct woh open hoye and approval and edit kar skte
+     hai"): a no-login link to this exact row's InspectionApprovalReviewPage,
+     so Akash can act on it without an LMS session at all. */
+  const copyReviewLink = async () => {
+    setLinkBusy(true);
+    setError('');
+    setLinkCopied(false);
+    try {
+      const link = await fetchInspectionApprovalReviewLink(r.container, r._rowNum);
+      await navigator.clipboard.writeText(link);
+      setLinkCopied(true);
+    } catch (e) {
+      setError(apiErrorMessage(e));
+    } finally {
+      setLinkBusy(false);
+    }
+  };
 
   const decide = async (status) => {
     setBusy(true);
@@ -154,7 +175,12 @@ function InspectionApprovalRow({ row: r, open, onToggle, onDone }) {
               </tbody>
             </table>
           </div>
-          <Button size="sm" variant="secondary" onClick={addItem}>+ Add item</Button>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <Button size="sm" variant="secondary" onClick={addItem}>+ Add item</Button>
+            <Button size="sm" variant="secondary" loading={linkBusy} onClick={copyReviewLink}>
+              {linkCopied ? 'Link copied!' : 'Copy Review Link (no login)'}
+            </Button>
+          </div>
 
           <label className={styles.field}>
             <span className={styles.label}>Remarks (optional)</span>

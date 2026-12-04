@@ -12,7 +12,8 @@
 export const RESULT_CODE_TEXT = {
   INVALID_STATE: 'not in the document-upload stage',
   MISSING_PO: 'PO number/file required',
-  MISSING_AGR: 'signed agreement copy required'
+  MISSING_AGR: 'signed agreement copy required',
+  ALREADY_PENDING_APPROVAL: 'already awaiting Pushpa\'s approval from an earlier submission'
 };
 
 /**

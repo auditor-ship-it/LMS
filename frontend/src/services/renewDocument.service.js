@@ -1,6 +1,7 @@
 import {
   getRenewDocumentData, completeRenewalDocStage, saveRenewalDraft, getApprovalPendingData, decideRenewalApproval, sendBackToPending,
-  getRenewRemarkThread, addRenewRemark, updateRenewRemark, deleteRenewRemark
+  getRenewRemarkThread, addRenewRemark, updateRenewRemark, deleteRenewRemark,
+  getRenewalSubmissionLogPending, decideRenewalSubmissionLog
 } from '../api/renewDocument.api.js';
 
 export async function fetchDocumentList() {
@@ -32,4 +33,10 @@ export async function editRenewRemark(remarkId, html) {
 }
 export async function removeRenewRemark(remarkId) {
   return deleteRenewRemark(remarkId);
+}
+export async function fetchRenewalSubmissionLogPending() {
+  return getRenewalSubmissionLogPending();
+}
+export async function submitRenewalSubmissionLogDecision(id, decision, remarks) {
+  return decideRenewalSubmissionLog(id, decision, remarks);
 }
