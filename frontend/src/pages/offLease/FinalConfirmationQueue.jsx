@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Card, Button, EmptyState, ErrorState } from '../../components/ui/index.js';
+import { Card, Button, FileUpload, EmptyState, ErrorState } from '../../components/ui/index.js';
 import { SkeletonTable } from '../../components/ui/Skeleton.jsx';
 import { useAsync } from '../../hooks/useAsync.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
-import { fetchFinalConfirmationQueue, decideFinalConfirmation } from '../../services/offLease.service.js';
+import { uploadStageFile } from '../../services/upload.service.js';
+import { renderCellValue } from '../../components/ui/CellValue.jsx';
+import { fetchFinalConfirmationQueue, decideFinalConfirmation, saveFinalConfirmationTableData } from '../../services/offLease.service.js';
 import styles from './InspectionApprovalQueue.module.css';
 
 /**
@@ -19,6 +21,14 @@ import styles from './InspectionApprovalQueue.module.css';
  * — a read-only tracking view, since the actual correction happens on the
  * Stage 4A queue, not here; it moves itself back to Final Confirmation once
  * Akash re-approves).
+ *
+ * Explicit follow-up 2026-12-04 (table screenshot: Repair Estimate
+ * (Inspection) / Transport Bill / SD Amount / Outstanding Amount rows, each
+ * with Amount / Client Emails Send / Client Approval / File Upload /
+ * Invoice columns) — this same stage also carries that 4-row cost table,
+ * saved on its own (see saveOffLeaseFinalConfirmationTable's own doc
+ * comment in offlease.service.js for why it's a separate save from
+ * Confirm/Send Back below).
  */
 export function FinalConfirmationQueue() {
   const { data, loading, error, reload } = useAsync(fetchFinalConfirmationQueue, []);
@@ -72,9 +82,39 @@ export function FinalConfirmationQueue() {
 }
 
 function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
+  const [table, setTable] = useState(() => r.table.map((row) => ({ ...row })));
   const [remarks, setRemarks] = useState('');
   const [busy, setBusy] = useState(false);
+  const [tableBusy, setTableBusy] = useState(false);
+  const [tableSaved, setTableSaved] = useState(false);
   const [error, setError] = useState('');
+
+  const setTableField = (i, field, value) => {
+    setTableSaved(false);
+    setTable((prev) => prev.map((row, idx) => (idx === i ? { ...row, [field]: value } : row)));
+  };
+
+  const uploadFileFor = async (i, file) => {
+    try {
+      const url = await uploadStageFile(file);
+      setTableField(i, 'fileUrl', url);
+    } catch (e) {
+      setError(apiErrorMessage(e));
+    }
+  };
+
+  const saveTable = async () => {
+    setTableBusy(true);
+    setError('');
+    try {
+      await saveFinalConfirmationTableData(r.container, table, r._rowNum);
+      setTableSaved(true);
+    } catch (e) {
+      setError(apiErrorMessage(e));
+    } finally {
+      setTableBusy(false);
+    }
+  };
 
   const decide = async (status) => {
     setBusy(true);
@@ -105,6 +145,73 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
             <p className={styles.label}>{[r.timestamp, r.user].filter(Boolean).join(' · ')}</p>
           )}
 
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  <th>All</th>
+                  <th>Amount</th>
+                  <th>Client Emails Send</th>
+                  <th>Client Approval</th>
+                  <th>File Upload</th>
+                  <th>Invoice</th>
+                </tr>
+              </thead>
+              <tbody>
+                {table.map((row, i) => (
+                  <tr key={row.key}>
+                    <td>{row.label}</td>
+                    <td>
+                      {readOnly
+                        ? (row.amount || '—')
+                        : <input type="number" step="0.01" value={row.amount} onChange={(e) => setTableField(i, 'amount', e.target.value)} />}
+                    </td>
+                    <td>
+                      {readOnly
+                        ? (row.clientEmailSent || '—')
+                        : (
+                          <select value={row.clientEmailSent} onChange={(e) => setTableField(i, 'clientEmailSent', e.target.value)}>
+                            <option value="">—</option>
+                            <option value="Yes">Yes</option>
+                            <option value="No">No</option>
+                          </select>
+                        )}
+                    </td>
+                    <td>
+                      {readOnly
+                        ? (row.clientApproval || '—')
+                        : (
+                          <select value={row.clientApproval} onChange={(e) => setTableField(i, 'clientApproval', e.target.value)}>
+                            <option value="">—</option>
+                            <option value="Yes">Yes</option>
+                            <option value="No">No</option>
+                          </select>
+                        )}
+                    </td>
+                    <td>
+                      {row.fileUrl && <div>{renderCellValue(row.fileUrl)}</div>}
+                      {!readOnly && (
+                        <FileUpload
+                          label={row.fileUrl ? 'Replace file' : 'Upload file'}
+                          onSelected={(file) => uploadFileFor(i, file)}
+                        />
+                      )}
+                    </td>
+                    <td className={styles.label} style={{ textTransform: 'none', letterSpacing: 0 }}>{row.invoiceNote || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {!readOnly && (
+            <div className={styles.actions} style={{ justifyContent: 'flex-start' }}>
+              <Button size="sm" variant="secondary" loading={tableBusy} onClick={saveTable}>
+                {tableSaved ? 'Saved' : 'Save Table'}
+              </Button>
+            </div>
+          )}
+
           {!readOnly && (
             <>
               <label className={styles.field}>
@@ -120,6 +227,7 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
               </div>
             </>
           )}
+          {readOnly && error && <p className={styles.error}>{error}</p>}
         </div>
       )}
     </div>

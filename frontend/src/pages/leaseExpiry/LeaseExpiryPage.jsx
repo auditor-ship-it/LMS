@@ -497,6 +497,7 @@ export function LeaseExpiryPage() {
       const body = await buildRenewPayload(renewItem.containerNo, renewItem.rowNum, payload);
       const result = await saveDocumentDraft(body);
       if (result === 'INVALID_STATE') setRenewError('Could not save — try again.');
+      else if (result === 'ALREADY_PENDING_APPROVAL') setRenewError('This container already has a submission awaiting Pushpa\'s approval — decide that one first before saving a new draft.');
       else {
         await reload();
         invalidate('deployed-sheet');
@@ -522,6 +523,7 @@ export function LeaseExpiryPage() {
       if (result === 'INVALID_STATE') setRenewError('Could not submit — try again.');
       else if (result === 'MISSING_PO') setRenewError('A PO number/file URL is required first.');
       else if (result === 'MISSING_AGR') setRenewError('A signed agreement copy URL is required first.');
+      else if (result === 'ALREADY_PENDING_APPROVAL') setRenewError('This container already has a submission awaiting Pushpa\'s approval — decide that one first before submitting again.');
       else {
         await reload();
         invalidate('deployed-sheet');
@@ -582,7 +584,7 @@ export function LeaseExpiryPage() {
           otherFileUrl,
           rowNum: it._rowNum
         });
-        if (result === 'INVALID_STATE' || result === 'MISSING_PO' || result === 'MISSING_AGR') {
+        if (result === 'INVALID_STATE' || result === 'MISSING_PO' || result === 'MISSING_AGR' || result === 'ALREADY_PENDING_APPROVAL') {
           throw new Error(result);
         }
       });
@@ -644,7 +646,7 @@ export function LeaseExpiryPage() {
           otherFileUrl,
           rowNum: it._rowNum
         });
-        if (result === 'INVALID_STATE') throw new Error(result);
+        if (result === 'INVALID_STATE' || result === 'ALREADY_PENDING_APPROVAL') throw new Error(result);
       });
       const failureText = describeBulkFailures(results, selectedItems, 'saved', apiErrorMessage);
       if (failureText) {

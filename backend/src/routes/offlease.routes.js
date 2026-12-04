@@ -105,6 +105,7 @@ router.post('/:containerNo/billing/send-back', asyncHandler(offLeaseController.s
    decision call handles both outcomes. */
 router.get('/inspection-approval', asyncHandler(offLeaseController.getInspectionApprovalData));
 router.post('/:containerNo/inspection-approval', asyncHandler(offLeaseController.saveInspectionApprovalAction));
+router.get('/:containerNo/inspection-approval-link', asyncHandler(offLeaseController.getInspectionApprovalReviewLink));
 
 /* Stage 4.5 (Final Confirmation) queue — explicit request 2026-12-03. See
    getOffLeaseFinalConfirmationData/saveOffLeaseFinalConfirmationAction(Fast)'s
@@ -112,6 +113,7 @@ router.post('/:containerNo/inspection-approval', asyncHandler(offLeaseController
    Stage 4A's own route pair just above. */
 router.get('/final-confirmation', asyncHandler(offLeaseController.getFinalConfirmationData));
 router.post('/:containerNo/final-confirmation', asyncHandler(offLeaseController.saveFinalConfirmationAction));
+router.post('/:containerNo/final-confirmation-table', asyncHandler(offLeaseController.saveFinalConfirmationTable));
 
 /* Damage Estimate Report — explicit request 2026-12-02. See
    getOffLeaseDamageEstimateReport's own doc comment. */

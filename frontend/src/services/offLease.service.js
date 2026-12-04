@@ -3,8 +3,9 @@ import {
   addToOffLeaseTracking, getOffLeaseDashboardData,
   getMovementSourceContainers, getMovementSourceContainer, getStage9Movements, saveStage9Movement,
   getRemarkThread, addRemark, updateRemark, deleteRemark,
-  getInspectionApprovalData, saveInspectionApprovalAction,
-  getFinalConfirmationData, saveFinalConfirmationAction
+  getInspectionApprovalData, saveInspectionApprovalAction, getInspectionApprovalReviewLink,
+  getInspectionApprovalReviewEntry, decideInspectionApprovalReview,
+  getFinalConfirmationData, saveFinalConfirmationAction, saveFinalConfirmationTable
 } from '../api/offlease.api.js';
 import { invalidate } from '../shared/dataBus.js';
 
@@ -50,6 +51,17 @@ export async function decideInspectionApproval(containerNo, status, remarks, ite
   invalidate('off-lease');
   return res;
 }
+export async function fetchInspectionApprovalReviewLink(containerNo, rowNum) {
+  return getInspectionApprovalReviewLink(containerNo, rowNum);
+}
+export async function fetchInspectionApprovalReviewEntry(payload) {
+  return getInspectionApprovalReviewEntry(payload);
+}
+export async function decideInspectionApprovalViaReview(payload) {
+  const res = await decideInspectionApprovalReview(payload);
+  invalidate('off-lease');
+  return res;
+}
 
 /** Stage 4.5 (Final Confirmation) — explicit request 2026-12-03. */
 export async function fetchFinalConfirmationQueue() {
@@ -59,6 +71,9 @@ export async function decideFinalConfirmation(containerNo, status, remarks, rowN
   const res = await saveFinalConfirmationAction(containerNo, status, remarks, rowNum);
   invalidate('off-lease');
   return res;
+}
+export async function saveFinalConfirmationTableData(containerNo, table, rowNum) {
+  return saveFinalConfirmationTable(containerNo, table, rowNum);
 }
 export async function lookupContainer(containerNo, leaseId, row) {
   return getOffLeaseContainerDetail(containerNo, leaseId, row);

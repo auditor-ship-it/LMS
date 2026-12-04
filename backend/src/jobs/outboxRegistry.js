@@ -12,7 +12,7 @@ import {
   saveOffLeaseHold, saveOffLeaseSendBackToStage1, saveOffLeaseSendRejectedToStage1, saveOffLeaseVoucherRaised,
   saveOffLeaseSendBackFromApproval, addToOffLeaseTrackingSheetWrite, saveOffLeasePaymentDone,
   saveOffLeaseInspectionApprovalAction, saveOffLeaseFinalConfirmationAction, saveOffLeaseSendBackFromBilling,
-  saveOffLeaseMoveToStageClientToClientPending, saveOffLeaseApprovalClientToClient
+  saveOffLeaseMoveToStageClientToClientPending, saveOffLeaseApprovalClientToClient, saveOffLeaseFinalConfirmationTable
 } from '../services/offlease.service.js';
 import { saveExpiryAction, completeDocumentStage, saveExpiryRemark, sendExpiryToPending, saveRenewalDraft, completeDocStage, decideRenewalApproval } from '../services/expiry.service.js';
 import { writeHistoryRowToSheet } from '../services/poAgreementHistory.service.js';
@@ -39,6 +39,7 @@ export const OUTBOX_REGISTRY = {
   'offlease.saveOffLeasePaymentDone': saveOffLeasePaymentDone,
   'offlease.saveOffLeaseInspectionApprovalAction': saveOffLeaseInspectionApprovalAction,
   'offlease.saveOffLeaseFinalConfirmationAction': saveOffLeaseFinalConfirmationAction,
+  'offlease.saveOffLeaseFinalConfirmationTable': saveOffLeaseFinalConfirmationTable,
   'offlease.saveOffLeaseSendBackFromBilling': saveOffLeaseSendBackFromBilling,
   'offlease.saveOffLeaseMoveToStageClientToClientPending': saveOffLeaseMoveToStageClientToClientPending,
   'offlease.saveOffLeaseApprovalClientToClient': saveOffLeaseApprovalClientToClient,

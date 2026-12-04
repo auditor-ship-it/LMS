@@ -38,7 +38,7 @@
 .tableWrap { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .table th, .table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; }
-.table input { width: 100%; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
+.table input, .table select { width: 100%; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); font: inherit; }
 .table input[type="number"] { max-width: 110px; }
 .table input[type="number"]::-webkit-outer-spin-button,
 .table input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }

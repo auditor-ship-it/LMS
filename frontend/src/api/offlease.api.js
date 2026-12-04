@@ -17,6 +17,25 @@ export const getInspectionApprovalData = () =>
 export const saveInspectionApprovalAction = (containerNo, status, remarks, items, rowNum) =>
   apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/inspection-approval`, { status, remarks, items, rowNum }).then((r) => r.data.message);
 
+/** GET /api/offlease/:containerNo/inspection-approval-link — mints the
+ *  no-login review link for this row (explicit request 2026-12-04). */
+export const getInspectionApprovalReviewLink = (containerNo, rowNum) =>
+  apiClient.get(`/offlease/${encodeURIComponent(containerNo)}/inspection-approval-link`, { params: { rowNum } }).then((r) => r.data.link);
+
+/* -- No-login review link (explicit request 2026-12-04) ------------------
+   Reached only via the signed ?rowNum=&containerNo=&token= link above — no
+   Authorization header needed, same posture as refunds.api.js's own pair. */
+
+/** GET /api/inspection-approval-review — fetch the one entry this link
+ *  points at. */
+export const getInspectionApprovalReviewEntry = ({ rowNum, containerNo, token }) =>
+  apiClient.get('/inspection-approval-review', { params: { rowNum, containerNo, token } }).then((r) => r.data);
+
+/** POST /api/inspection-approval-review/decide — approve/send back via the
+ *  signed link. `items` is the (possibly edited) line-item list. */
+export const decideInspectionApprovalReview = ({ rowNum, containerNo, token, status, remarks, items }) =>
+  apiClient.post('/inspection-approval-review/decide', { rowNum, containerNo, token, status, remarks, items }).then((r) => r.data.result);
+
 /** Stage 4.5 (Final Confirmation) queue — explicit request 2026-12-03. */
 export const getFinalConfirmationData = () =>
   apiClient.get('/offlease/final-confirmation').then((r) => r.data);
@@ -26,6 +45,13 @@ export const getFinalConfirmationData = () =>
  *  send-back route, Reject IS the send-back here). */
 export const saveFinalConfirmationAction = (containerNo, status, remarks, rowNum) =>
   apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/final-confirmation`, { status, remarks, rowNum }).then((r) => r.data.message);
+
+/** POST /api/offlease/:containerNo/final-confirmation-table — saves Stage
+ *  4.5's own 4-row cost table (Repair Estimate/Transport Bill/SD Amount/
+ *  Outstanding Amount), independent of the Confirm/Send Back decision above
+ *  — explicit request 2026-12-04. */
+export const saveFinalConfirmationTable = (containerNo, table, rowNum) =>
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/final-confirmation-table`, { table, rowNum }).then((r) => r.data.message);
 
 /** POST /api/offlease/:containerNo/approval — status: 'Approved' | 'Rejected'.
  *  `remarks` (RejectModal) is only ever meaningful when status is 'Rejected'.

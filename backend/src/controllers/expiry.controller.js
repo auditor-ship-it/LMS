@@ -172,6 +172,24 @@ export async function decideRenewalApproval(req, res) {
   res.json({ result });
 }
 
+/* ---- Renewal Submission Log (explicit request 2026-12-03) ----
+ * Append-only log of every renewal Submit, alongside (not instead of) the
+ * ordinary single-slot Approval Pending above — see
+ * getPendingRenewalSubmissionLog/decideRenewalSubmissionLog's own doc
+ * comments on the backend for why this exists. */
+
+/** GET /api/expiry/renewal-submission-log/pending */
+export async function renewalSubmissionLogPending(req, res) {
+  res.json(await expiryService.getPendingRenewalSubmissionLog());
+}
+
+/** POST /api/expiry/renewal-submission-log/:id/decide */
+export async function decideRenewalSubmissionLog(req, res) {
+  const { decision, remarks } = req.body;
+  const result = await expiryService.decideRenewalSubmissionLog(req.params.id, decision, remarks, req.user.email);
+  res.json({ result });
+}
+
 /* ---- Renew Approval Pending live remarks (explicit request 2026-10-05) ---- */
 
 export async function getRenewRemarkThread(req, res) {

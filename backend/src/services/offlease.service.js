@@ -78,7 +78,8 @@ import { env } from '../config/env.js';
 import { safeStr, safeAmt, toNum, formatDateVal, parseDate } from '../utils/format.js';
 import { normKey, splitContainers } from '../utils/normalize.js';
 import { withSheetLock } from '../utils/sheetMutex.js';
-import { AppError } from '../utils/AppError.js';
+import { AppError, accessDenied, notFound } from '../utils/AppError.js';
+import { signJwt, verifyJwt } from '../utils/jwtLite.js';
 import { checkActionPermission, userHasAction } from './permissions.service.js';
 import { sendMail } from './email.service.js';
 import { extractFileId, downloadFromDrive } from './googleDrive.service.js';
@@ -369,6 +370,33 @@ function _olInspectionEstimateTotal(row) {
   return has ? total : null;
 }
 
+/** Akash's own APPROVED total across Stage 4A's item list — explicit
+ *  request 2026-12-04 ("akash sir ne kuch amount kiska kiya ki yah stage 4
+ *  799 se and stage 4A mai 900 bola, srif yah, baki kuch bhi change nahi
+ *  kiya tho na baki stage 4 ka hi amount pick karna hai"): his own
+ *  akashAmount where he actually typed one on a line, Stage 4's own
+ *  originalEstimate for every line he left untouched — never silently
+ *  zero just because he only edited one line out of several. Used to
+ *  prefill Stage 4.5's "Repair Estimate (Inspection)" amount (see
+ *  getOffLeaseFinalConfirmationData) rather than leaving it blank for the
+ *  team to re-type a number this app already has. */
+function _olApprovedInspectionTotal(items) {
+  if (!Array.isArray(items) || !items.length) return 0;
+  let total = 0;
+  for (const it of items) {
+    const akashRaw = safeStr(it?.akashAmount).trim();
+    if (akashRaw !== '') {
+      const n = Number(akashRaw.replace(/,/g, ''));
+      if (Number.isFinite(n)) { total += n; continue; }
+    }
+    const origRaw = safeStr(it?.originalEstimate).trim();
+    if (origRaw === '') continue;
+    const n = Number(origRaw.replace(/,/g, ''));
+    if (Number.isFinite(n)) total += n;
+  }
+  return total;
+}
+
 /** Indian-grouped money, e.g. 1234567 -> "12,34,567" — same convention
  *  lookupModel.js's own `money()` uses for this exact report. */
 function _olMoney(v) {
@@ -604,6 +632,44 @@ const OL_FINAL_CONFIRMATION_REMARK_COL = 409;
 const OL_FINAL_CONFIRMATION_TIMESTAMP_COL = 410;
 const OL_FINAL_CONFIRMATION_USER_COL = 411;
 const OL_FINAL_CONFIRMATION_STATUS_COL = 412;
+
+/** Stage 4.5's own 4-row cost table — explicit request 2026-12-04, screenshot
+ *  of a sheet with rows Repair Estimate (Inspection) / Transport Bill / SD
+ *  Amount / Outstanding Amount, each carrying Amount / Client Emails Send
+ *  (Yes-No) / Client Approval (Yes-No) / File Upload (a Drive link) /
+ *  Invoice (free text note — confirmed explicitly: label only, no actual
+ *  invoice-generation action lives here). Manual tracking throughout
+ *  (confirmed explicitly — no auto-email, no auto-approval): the internal
+ *  team member fills this in themselves after talking to the client outside
+ *  the app, same as the rest of Stage 4.5. One JSON-blob column (index 413,
+ *  "Final Confirmation Table") rather than 20 fixed columns — same
+ *  "repeating items don't get a fixed per-row column scheme" convention as
+ *  OL_INSPECTION_APPROVAL_ITEMS_COL above. _seedFinalConfirmationTable below
+ *  gives every row its first-load default shape so the frontend never has
+ *  to special-case "no data yet". */
+const OL_FINAL_CONFIRMATION_TABLE_COL = 413;
+
+const OL_FINAL_CONFIRMATION_TABLE_ROWS = [
+  { key: 'repairEstimate', label: 'Repair Estimate (Inspection)', invoiceNote: "If Client Approval = No, create PI (Proforma Invoice)" },
+  { key: 'transportBill', label: 'Transport Bill', invoiceNote: 'If Client Approval = Yes, create Tax Invoice' },
+  { key: 'sdAmount', label: 'SD Amount', invoiceNote: '' },
+  { key: 'outstandingAmount', label: 'Outstanding Amount', invoiceNote: '' }
+];
+
+function _seedFinalConfirmationTable() {
+  return OL_FINAL_CONFIRMATION_TABLE_ROWS.map((r) => ({
+    key: r.key, label: r.label, invoiceNote: r.invoiceNote,
+    amount: '', clientEmailSent: '', clientApproval: '', fileUrl: ''
+  }));
+}
+
+/** Sheet-reading-staff convenience columns for Stage 4A — explicit request
+ *  2026-12-04 ("jo pending hai woh pending stauts dikhaye and an link bhi
+ *  ek col mai deo"). See olHeaders.generated.js's own doc comment at these
+ *  indices for why these are separate from the real
+ *  OL_INSPECTION_APPROVAL_STATUS_COL rather than writing into it. */
+const OL_INSPECTION_APPROVAL_PENDING_LABEL_COL = 414;
+const OL_INSPECTION_APPROVAL_REVIEW_LINK_COL = 415;
 
 /** Columns 40/41 ("VR NO"/"UTR") on the Refunds sheet ("Offlease Bills") —
  *  hand-added by Accounts directly in the live sheet, matching the exact
@@ -3701,6 +3767,27 @@ async function _peekNextLeaseIdNum() {
   return maxN + 1;
 }
 
+/** Mongo-first Lease ID counter — explicit request 2026-12-04 ("alag abhi
+ *  bhi koi phele sheet pe jta hai woh bhi mongo karo"): Stage 1 used to be
+ *  the one save in this whole file that still hit live Sheets synchronously
+ *  (via _peekNextLeaseIdNum, a live getRange call) and so was the one save
+ *  that could still throw the raw "Google Sheets API rate limit" error
+ *  straight at the user. This atomic Mongo counter removes that live Sheets
+ *  dependency from the request path entirely — $inc is atomic across
+ *  concurrent callers, same guarantee _peekNextLeaseIdNum gave by reading
+ *  the live column fresh every time, with no risk of two submissions ever
+ *  racing to the same number. Seeded once (see the one-off backfill this
+ *  shipped with) from the live sheet's own max at the time; every
+ *  allocation after that is Mongo-only. */
+async function _allocateLeaseIdNumMongo() {
+  const doc = await getCollection('counters').findOneAndUpdate(
+    { _id: 'offLeaseLeaseId' },
+    { $inc: { seq: 1 } },
+    { upsert: true, returnDocument: 'after' }
+  );
+  return doc.seq;
+}
+
 export async function getNextLeaseId() {
   try {
     await _ensureOffLeaseSheet();
@@ -3934,7 +4021,7 @@ export async function markOffLeaseSdRefundRejected(containerNo, offLeaseId) {
   }
 }
 
-export async function saveOffLeaseStage(containerNo, stage, data, userEmail, knownRow) {
+export async function saveOffLeaseStage(containerNo, stage, data, userEmail, knownRow, preAssignedLeaseId) {
   const stageNum = parseInt(stage, 10);
   // AUTO_VR_UTR_ACTOR bypasses the normal per-user check — see its own doc
   // comment: this is a system-initiated write (the VR/UTR auto-fetch
@@ -3987,6 +4074,13 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
       const curLid = safeStr(row[1]).trim(); // B
       if (curLid && /^\s*(?:lease|of)\s*[-_ ]?\s*0*\d+\s*$/i.test(curLid)) {
         assignedLeaseId = curLid;
+      } else if (preAssignedLeaseId) {
+        // Mongo-first Fast path already allocated this via the atomic Mongo
+        // counter and returned it to the user instantly — this live replay
+        // just has to stamp the SAME id onto the sheet, never re-derive one
+        // (re-deriving here would risk a second, different ID on retry).
+        assignedLeaseId = preAssignedLeaseId;
+        await updateCell(OL_SHEET, rn, 1, assignedLeaseId); // col B
       } else {
         assignedLeaseId = _formatLeaseId(await _peekNextLeaseIdNum());
         await updateCell(OL_SHEET, rn, 1, assignedLeaseId); // col B
@@ -4003,6 +4097,32 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
       payload[`col_${OL_TECHNICIAN_COST_COL}`] = (hoursRaw != null && String(hoursRaw).trim() !== '' && !Number.isNaN(hours))
         ? hours * OL_TECHNICIAN_RATE_PER_HOUR
         : '';
+    }
+
+    /* Auto-approve Stage 4A (Inspection Approval) when Stage 3 completes
+       with NOTHING for Akash to actually review — explicit request
+       2026-12-04 ("jo inspection mai ek bhi inspection estimate nahi hai
+       woh sab auto approval hona chahiye... technical cost bhi yah bhi na
+       approval lagega uska"), tightened the same day ("abhi bhi dikhe rahe
+       hai jiska estimate nahi hai woh bhi" — a container with every point
+       marked e.g. "Good" but zero rupee estimate anywhere was still
+       showing up, because _seedInspectionApprovalItems lists a line for
+       ANY point with a status at all, not just a costed one). Reuses
+       _olInspectionEstimateTotal — the SAME "Repair Estimate" total this
+       app already shows everywhere else (Stage 5 Cost Reference, the
+       Off-Lease Lookup report) — null means no faulted point has a rupee
+       figure AND no technician cost either, i.e. genuinely nothing to
+       approve. Computed off the MERGED row (pre-save `row` + this
+       submission's own payload) — the columns it reads are all part of
+       THIS submission, not yet reflected in `row`. */
+    let autoApproveNoEstimate = false;
+    if (stageNum === 3) {
+      const mergedRowForSeed = [...row];
+      for (const key of Object.keys(payload)) {
+        if (key.indexOf('col_') !== 0) continue;
+        mergedRowForSeed[parseInt(key.replace('col_', ''), 10)] = payload[key];
+      }
+      autoApproveNoEstimate = _olInspectionEstimateTotal(mergedRowForSeed) == null;
     }
 
     // Write stage data
@@ -4074,6 +4194,37 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
         cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(c)}${rn}`, values: [['']] });
       }
     }
+    /* Auto-approve Stage 4A — see autoApproveNoEstimate's own doc comment
+       above. Pushed AFTER the Sent-Back-clear block just above (same
+       column range) so this is the value that actually lands when both
+       apply (a resubmission after rejection that still has no estimate). */
+    const autoApprovalStamp = dmyTime(new Date());
+    if (stageNum === 3 && autoApproveNoEstimate) {
+      cellUpdates.push(
+        { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_STATUS_COL)}${rn}`, values: [['Approved']] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_TIMESTAMP_COL)}${rn}`, values: [[autoApprovalStamp]] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_USER_COL)}${rn}`, values: [['Auto — No Estimate/Technician Cost']] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REMARK_COL)}${rn}`, values: [['Auto-approved: no inspection estimate or technician cost recorded.']] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_ITEMS_COL)}${rn}`, values: [['[]']] },
+        // Never was genuinely pending, but explicit request 2026-12-04 ("jo
+        // approval hua hai woh bhi approved dikhne chhaiye hai") wants this
+        // status column to always show the real outcome, not go blank — so
+        // 'Approved' lands here instead of ''. The link clears since there's
+        // nothing left to review via it.
+        { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_PENDING_LABEL_COL)}${rn}`, values: [['Approved']] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REVIEW_LINK_COL)}${rn}`, values: [['']] }
+      );
+    } else if (stageNum === 3) {
+      // Genuinely pending Akash's review — explicit request 2026-12-04:
+      // literal "Pending" label + the no-login review link, both written
+      // right into the sheet for staff scanning it directly (see
+      // olHeaders.generated.js's own doc comment at these 2 indices).
+      const reviewLink = _mintInspectionApprovalReviewLink(rn, containerNo) || '';
+      cellUpdates.push(
+        { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_PENDING_LABEL_COL)}${rn}`, values: [['Pending']] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REVIEW_LINK_COL)}${rn}`, values: [[reviewLink]] }
+      );
+    }
     await batchUpdateValues(cellUpdates);
 
     /* Mirror the same cells into Mongo immediately.
@@ -4101,6 +4252,18 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
       if (assignedLeaseId) mirrored['row.1'] = assignedLeaseId;
       for (const c of [apStatusCol, apTimestampCol, apUserCol, apRemarkCol]) {
         if (c >= 0) mirrored[`row.${c}`] = '';
+      }
+      if (stageNum === 3 && autoApproveNoEstimate) {
+        mirrored[`row.${OL_INSPECTION_APPROVAL_STATUS_COL}`] = 'Approved';
+        mirrored[`row.${OL_INSPECTION_APPROVAL_TIMESTAMP_COL}`] = autoApprovalStamp;
+        mirrored[`row.${OL_INSPECTION_APPROVAL_USER_COL}`] = 'Auto — No Estimate/Technician Cost';
+        mirrored[`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`] = 'Auto-approved: no inspection estimate or technician cost recorded.';
+        mirrored[`row.${OL_INSPECTION_APPROVAL_ITEMS_COL}`] = '[]';
+        mirrored[`row.${OL_INSPECTION_APPROVAL_PENDING_LABEL_COL}`] = 'Approved';
+        mirrored[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = '';
+      } else if (stageNum === 3) {
+        mirrored[`row.${OL_INSPECTION_APPROVAL_PENDING_LABEL_COL}`] = 'Pending';
+        mirrored[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = _mintInspectionApprovalReviewLink(rn, containerNo) || '';
       }
 
       /* Keyed by POSITION, not container number. This sheet's mirror is
@@ -4204,21 +4367,21 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
  * outbox.service.js's header comment for the full design and the trade-off
  * this was an explicit, informed choice to accept.
  *
- * Stage 1 is the one exception and stays fully live/synchronous: it assigns
- * the Lease ID from a live Sheets counter (_peekNextLeaseIdNum) to guarantee
- * no duplicate is ever handed out, and the frontend needs that real ID back
- * in the response (`OK:LEASE00xx`), not a placeholder. Stage 1 is also a
- * one-time action per container, not something clicked rapidly in sequence
- * the way Stages 2 onward are — so it's the one case where the ~1-2s live
- * round trip is the right trade, not a cost worth avoiding.
+ * Stage 1 used to be the one exception that stayed fully live/synchronous,
+ * because it assigns the Lease ID from a live Sheets counter
+ * (_peekNextLeaseIdNum) — explicit follow-up 2026-12-04 ("alag abhi bhi koi
+ * phele sheet pe jta hai woh bhi mongo karo", after a Stage 1 submission hit
+ * a raw "Google Sheets API rate limit" error): now allocates the Lease ID
+ * from the atomic Mongo counter (_allocateLeaseIdNumMongo) instead, so this
+ * is Mongo-first like every other stage — the frontend still gets the real
+ * ID back in the response (`OK:LEASE00xx`), just without any live Sheets
+ * call in the request path at all.
  */
 export async function saveOffLeaseStageFast(containerNo, stage, data, userEmail, knownRow) {
   // DATA_SOURCE=central: no mirror/outbox split — run the authoritative write directly.
   if (isCentral()) return saveOffLeaseStage(containerNo, stage, data, userEmail, knownRow);
   const stageNum = parseInt(stage, 10);
   await checkActionPermission(`offlease${stageNum}`, userEmail);
-
-  if (stageNum === 1) return saveOffLeaseStage(containerNo, stage, data, userEmail, knownRow);
 
   if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
   const info = OL_STAGE_INFO[stage];
@@ -4230,6 +4393,18 @@ export async function saveOffLeaseStageFast(containerNo, stage, data, userEmail,
 
   const curStatus = found.row[info.statusCol];
   if (curStatus && String(curStatus).trim() !== '') return 'ALREADY_PROCESSED';
+
+  /* STAGE 1 -> assign the Lease ID here, Mongo-only (see this function's own
+     doc comment above) — same "keep it if already valid" idempotency as the
+     live function's identical block, so a retried/duplicate submission never
+     burns a second number. */
+  let assignedLeaseId = '';
+  if (stageNum === 1) {
+    const curLid = safeStr(found.row[1]).trim(); // B
+    assignedLeaseId = (curLid && /^\s*(?:lease|of)\s*[-_ ]?\s*0*\d+\s*$/i.test(curLid))
+      ? curLid
+      : _formatLeaseId(await _allocateLeaseIdNumMongo());
+  }
 
   // Same Stage 6 (SD Refunds) + VR block as the live saveOffLeaseStage above
   // — see that function's identical guard for the full doc comment.
@@ -4246,12 +4421,27 @@ export async function saveOffLeaseStageFast(containerNo, stage, data, userEmail,
   // the caller's own payload, not a Sheets call, so duplicating it here
   // carries none of the drift risk the rest of this design avoids.
   const payload = { ...(data || {}) };
+  // col_1 sent by the form is always ignored for Stage 1 — same guard as
+  // the live function's identical block, so nobody can force a wrong ID.
+  if (stageNum === 1 && Object.prototype.hasOwnProperty.call(payload, 'col_1')) delete payload.col_1;
   if (stageNum === 3) {
     const hoursRaw = payload[`col_${OL_TECHNICIAN_HOURS_COL}`];
     const hours = Number(String(hoursRaw ?? '').trim());
     payload[`col_${OL_TECHNICIAN_COST_COL}`] = (hoursRaw != null && String(hoursRaw).trim() !== '' && !Number.isNaN(hours))
       ? hours * OL_TECHNICIAN_RATE_PER_HOUR
       : '';
+  }
+
+  // Same auto-approve-Stage-4A-when-nothing-to-review check as the live
+  // path above — see autoApproveNoEstimate's own doc comment there.
+  let autoApproveNoEstimateFast = false;
+  if (stageNum === 3) {
+    const mergedRowForSeed = [...found.row];
+    for (const key of Object.keys(payload)) {
+      if (key.indexOf('col_') !== 0) continue;
+      mergedRowForSeed[parseInt(key.replace('col_', ''), 10)] = payload[key];
+    }
+    autoApproveNoEstimateFast = _olInspectionEstimateTotal(mergedRowForSeed) == null;
   }
 
   const patch = {};
@@ -4272,6 +4462,7 @@ export async function saveOffLeaseStageFast(containerNo, stage, data, userEmail,
   patch[`row.${info.statusCol}`] = 'Completed';
   patch[`row.${info.statusCol - 2}`] = stamp;
   patch[`row.${info.statusCol - 1}`] = userEmail || '';
+  if (stageNum === 1 && assignedLeaseId) patch['row.1'] = assignedLeaseId;
 
   /* Clear any "Sent Back" marker left on the Inspection Approval columns —
      explicit request 2026-12-02, same shape as saveOffLeaseStage's own
@@ -4287,20 +4478,37 @@ export async function saveOffLeaseStageFast(containerNo, stage, data, userEmail,
     patch[`row.${OL_INSPECTION_APPROVAL_USER_COL}`] = '';
     patch[`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`] = '';
   }
-
-  await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   // knownRow, not the raw caller-supplied one: the replay's own live-Sheets
   // resolution must target the SAME row this Mongo patch just did, not
   // re-derive it by first-match — otherwise the instant Mongo write and the
   // few-seconds-later Sheets write could land on two different rows.
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseStage', [containerNo, stage, data, userEmail, resolvedRow], { actor: userEmail });
+  if (stageNum === 3 && autoApproveNoEstimateFast) {
+    patch[`row.${OL_INSPECTION_APPROVAL_STATUS_COL}`] = 'Approved';
+    patch[`row.${OL_INSPECTION_APPROVAL_TIMESTAMP_COL}`] = stamp;
+    patch[`row.${OL_INSPECTION_APPROVAL_USER_COL}`] = 'Auto — No Estimate/Technician Cost';
+    patch[`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`] = 'Auto-approved: no inspection estimate or technician cost recorded.';
+    patch[`row.${OL_INSPECTION_APPROVAL_ITEMS_COL}`] = '[]';
+    patch[`row.${OL_INSPECTION_APPROVAL_PENDING_LABEL_COL}`] = 'Approved';
+    patch[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = '';
+  } else if (stageNum === 3) {
+    patch[`row.${OL_INSPECTION_APPROVAL_PENDING_LABEL_COL}`] = 'Pending';
+    patch[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = _mintInspectionApprovalReviewLink(resolvedRow, containerNo) || '';
+  }
+
+  await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  // assignedLeaseId passed through as the replay's 6th arg — the live
+  // saveOffLeaseStage must stamp this SAME id onto the sheet, never
+  // re-derive one (see saveOffLeaseStage's own preAssignedLeaseId doc
+  // comment).
+  await enqueueSheetReplay('offlease.saveOffLeaseStage', [containerNo, stage, data, userEmail, resolvedRow, assignedLeaseId || undefined], { actor: userEmail });
 
   // Same UTR -> Refunds sheet sync as the live saveOffLeaseStage above.
   if (stageNum === 8 && String(payload.col_351 || '').trim()) {
     void _writeVrUtrToRefundsSheet(containerNo, found.row[1], { utr: String(payload.col_351).trim() });
   }
 
+  if (assignedLeaseId) return `OK:${assignedLeaseId}`;
   return 'OK';
 }
 
@@ -7273,6 +7481,46 @@ export async function getOffLeaseContainerDetail(containerNo, leaseId, user, kno
           })()
         }
       } : {}),
+      /* Stage 4.5 (Final Confirmation) — explicit follow-up 2026-12-04 ("mai
+         ne create table bola tha woh dikh na chhaiye hai na", then "jo
+         autoapproed hua hai yah jiska estimate nahi hai woh stsus
+         autoapproval dikhao and stge 4.5 open hone do"): read-only snapshot
+         of the SAME 4-row cost table (Repair Estimate/Transport Bill/SD
+         Amount/Outstanding Amount) the Final Confirmation queue itself
+         shows, so the record page doesn't just show the Confirm/Send Back
+         decision without the actual figures behind it. Now DOES reapply
+         _seedFinalConfirmationTable's own prefill (same shape as
+         getOffLeaseFinalConfirmationData) whenever Stage 4A is Approved but
+         nothing's been saved here yet — otherwise the dot showed "Nothing
+         here yet" for every container the Final Confirmation queue itself
+         already considers open and seeded. `autoApproved` flags the
+         "Auto — No Estimate/Technician Cost" Stage 4A outcome so the
+         frontend can label this "Auto Approval" instead of a literal
+         "Pending" (there was never anything for a human to review). */
+      ...(s === OL_INSPECTION_INTERNAL ? {
+        finalConfirmation: {
+          status: safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim(),
+          remark: safeStr(row[OL_FINAL_CONFIRMATION_REMARK_COL]).trim(),
+          user: safeStr(row[OL_FINAL_CONFIRMATION_USER_COL]).trim(),
+          timestamp: safeStr(row[OL_FINAL_CONFIRMATION_TIMESTAMP_COL]).trim(),
+          autoApproved: safeStr(row[OL_INSPECTION_APPROVAL_USER_COL]).trim() === 'Auto — No Estimate/Technician Cost',
+          table: (() => {
+            let table = [];
+            try { table = JSON.parse(safeStr(row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
+            if (!table.length && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved') {
+              table = _seedFinalConfirmationTable();
+              let apprItems = [];
+              try { apprItems = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { apprItems = []; }
+              const approvedTotal = _olApprovedInspectionTotal(apprItems);
+              if (approvedTotal > 0) {
+                const repairRow = table.find((t) => t.key === 'repairEstimate');
+                if (repairRow) repairRow.amount = String(approvedTotal);
+              }
+            }
+            return table;
+          })()
+        }
+      } : {}),
       /* Stage 1's own Remark (col_14) — explicit request 2026-11-16 ("remaks
          send back stage and emails show for inside"): this endpoint never
          exposed col_14 at all before, so the record detail page had nothing
@@ -7567,6 +7815,87 @@ export async function getOffLeaseInspectionApprovalData(user, preFetchedSheetDat
   return { data: finalData, count: finalData.length, tatBudget: budgetLabel(budget) };
 }
 
+/** Stage 4A's own no-login review link — explicit request 2026-12-04 ("link
+ *  kiya tho bina login password ke dirct woh open hoye and approval and
+ *  edit kar skte hai"), same signed-token mechanism as the Refund review
+ *  link (refunds.service.js's _mintRefundReviewLink) — see
+ *  env.inspectionApprovalLinkSecret's own doc comment for why this one
+ *  defaults to the already-working refund secret instead of degrading to
+ *  "disabled". Bound to BOTH rowNum and containerNo (not rowNum alone) —
+ *  this sheet allows duplicate container numbers across rows, so the extra
+ *  check costs nothing and catches a token somehow minted against a stale
+ *  row position. 60 days, same as the refund link: an indefinitely-sitting
+ *  link in an inbox/chat, not a short-lived handoff. */
+const INSPECTION_APPROVAL_REVIEW_BASE_URL = 'https://lease.crystalgrp.xyz/inspection-approval-review';
+const INSPECTION_APPROVAL_REVIEW_TOKEN_TTL_SECS = 60 * 60 * 24 * 60;
+
+function _mintInspectionApprovalReviewLink(rowNum, containerNo) {
+  if (!env.inspectionApprovalLinkSecret) return null;
+  const token = signJwt({ rowNum, containerNo }, env.inspectionApprovalLinkSecret, INSPECTION_APPROVAL_REVIEW_TOKEN_TTL_SECS);
+  return `${INSPECTION_APPROVAL_REVIEW_BASE_URL}?rowNum=${rowNum}&containerNo=${encodeURIComponent(containerNo)}&token=${encodeURIComponent(token)}`;
+}
+
+function _verifyInspectionApprovalReviewToken(token, rowNum, containerNo) {
+  if (!env.inspectionApprovalLinkSecret) throw accessDenied('Review links are not enabled on this server.');
+  let payload;
+  try {
+    payload = verifyJwt(token, env.inspectionApprovalLinkSecret);
+  } catch (e) {
+    throw accessDenied('This review link is invalid or has expired.');
+  }
+  if (Number(payload.rowNum) !== Number(rowNum) || safeStr(payload.containerNo).trim() !== safeStr(containerNo).trim()) {
+    throw accessDenied('This review link does not match the requested entry.');
+  }
+}
+
+/** Mints (or re-mints — tokens are stateless, a fresh one is just as valid)
+ *  the review link for one specific pending Stage 4A row — called from an
+ *  authenticated "Copy Review Link" button on the real queue
+ *  (InspectionApprovalQueue.jsx), so a real LMS permission check still
+ *  applies here even though the resulting link itself needs none. */
+export async function getInspectionApprovalReviewLink(containerNo, knownRow, userEmail) {
+  await checkActionPermission('offleaseinspectionapproval', userEmail);
+  const { rows } = await getSheetDataFromMongo(OL_SHEET);
+  const rn = _resolveOlRow(rows, containerNo, knownRow);
+  if (rn === -1) throw new AppError(`Not found: ${containerNo}`);
+  const link = _mintInspectionApprovalReviewLink(rn, containerNo);
+  if (!link) throw new AppError('Review links are not enabled on this server.', 503);
+  return link;
+}
+
+/** GET for the no-login review page — mirrors getRefundEntryForReview's own
+ *  doc comment: reads the Mongo mirror by exact `row_N` key (never a
+ *  container-number match — this sheet allows duplicates), never a live
+ *  Sheets read on every open. */
+export async function getInspectionApprovalEntryForReview(rowNum, containerNo, token) {
+  _verifyInspectionApprovalReviewToken(token, rowNum, containerNo);
+
+  const wantKey = `row_${rowNum - 2}`;
+  const found = (await getMongoRowsWithKeys(OL_SHEET)).find((r) => r.key === wantKey);
+  if (!found) throw notFound(`Row ${rowNum} not found`);
+  const row = found.row;
+  if (safeStr(row[0]).trim() !== safeStr(containerNo).trim()) {
+    throw accessDenied('This review link does not match the requested entry.');
+  }
+
+  const apprStatus = safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim();
+  let items = [];
+  try { items = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { items = []; }
+  if (!items.length) items = _seedInspectionApprovalItems(row);
+
+  return {
+    container: safeStr(row[0]), clientName: safeStr(row[5]), leaseId: safeStr(row[1]),
+    rowNum, status: apprStatus, items
+  };
+}
+
+/** No-login decision for the review page — the verified token IS the
+ *  authorization, same shape as decideRefundApprovalViaLink. */
+export async function decideInspectionApprovalViaLink(rowNum, containerNo, status, remarks, items, token) {
+  _verifyInspectionApprovalReviewToken(token, rowNum, containerNo);
+  return saveOffLeaseInspectionApprovalActionFast(containerNo, status, 'Akash (via review link)', remarks, items, rowNum, { skipPermissionCheck: true });
+}
+
 /** Stage 4A decision — explicit request 2026-12-02. Akash is the sole
  *  approver (confirmed explicitly — one person, one step, unlike Stage 1A's
  *  separate multi-stage chain elsewhere in this app). `items` is his final
@@ -7578,8 +7907,8 @@ export async function getOffLeaseInspectionApprovalData(user, preFetchedSheetDat
  *  saveOffLeaseSendBackFromApproval, folded into this one call since there
  *  is no separate "send back" action in this simpler flow: Reject IS the
  *  send-back. */
-export async function saveOffLeaseInspectionApprovalAction(containerNo, status, userEmail, remarks, items, knownRow) {
-  await checkActionPermission('offleaseinspectionapproval', userEmail);
+export async function saveOffLeaseInspectionApprovalAction(containerNo, status, userEmail, remarks, items, knownRow, opts = {}) {
+  if (!opts.skipPermissionCheck) await checkActionPermission('offleaseinspectionapproval', userEmail);
   const decision = String(status || '').trim();
   if (decision !== 'Approved' && decision !== 'Rejected') throw new AppError('Status must be Approved or Rejected');
 
@@ -7599,7 +7928,14 @@ export async function saveOffLeaseInspectionApprovalAction(containerNo, status, 
       { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_TIMESTAMP_COL)}${rn}`, values: [[stamp]] },
       { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_USER_COL)}${rn}`, values: [[userEmail || '']] },
       { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_STATUS_COL)}${rn}`, values: [[finalStatus]] },
-      { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REMARK_COL)}${rn}`, values: [[finalRemark]] }
+      { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REMARK_COL)}${rn}`, values: [[finalRemark]] },
+      // No longer pending — the sheet-reading-staff status column now shows
+      // the real outcome ('Approved'/'Sent Back') instead of going blank,
+      // per explicit follow-up 2026-12-04 ("jo approval hua hai woh bhi
+      // approved dikhne chhaiye hai"); the link clears either way since
+      // there's nothing left to review via it.
+      { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_PENDING_LABEL_COL)}${rn}`, values: [[finalStatus]] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REVIEW_LINK_COL)}${rn}`, values: [['']] }
     ];
     if (decision === 'Rejected') {
       // Reopen Stage 4 — same reopen shape as every other send-back in this file.
@@ -7625,7 +7961,9 @@ export async function saveOffLeaseInspectionApprovalAction(containerNo, status, 
       [`row.${OL_INSPECTION_APPROVAL_TIMESTAMP_COL}`]: stamp,
       [`row.${OL_INSPECTION_APPROVAL_USER_COL}`]: userEmail || '',
       [`row.${OL_INSPECTION_APPROVAL_STATUS_COL}`]: finalStatus,
-      [`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`]: finalRemark
+      [`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`]: finalRemark,
+      [`row.${OL_INSPECTION_APPROVAL_PENDING_LABEL_COL}`]: finalStatus,
+      [`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`]: ''
     };
     if (decision === 'Rejected') mirrorPatch[`row.${OL_STAGE_INFO[OL_INSPECTION_INTERNAL].statusCol}`] = '';
     if (decision === 'Approved' && safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() === 'Sent Back') {
@@ -7645,9 +7983,9 @@ export async function saveOffLeaseInspectionApprovalAction(containerNo, status, 
 
 /** Mongo-first fast path for Stage 4A — same trade-off as every other Fast
  *  path in this file. */
-export async function saveOffLeaseInspectionApprovalActionFast(containerNo, status, userEmail, remarks, items, knownRow) {
-  if (isCentral()) return saveOffLeaseInspectionApprovalAction(containerNo, status, userEmail, remarks, items, knownRow);
-  await checkActionPermission('offleaseinspectionapproval', userEmail);
+export async function saveOffLeaseInspectionApprovalActionFast(containerNo, status, userEmail, remarks, items, knownRow, opts = {}) {
+  if (isCentral()) return saveOffLeaseInspectionApprovalAction(containerNo, status, userEmail, remarks, items, knownRow, opts);
+  if (!opts.skipPermissionCheck) await checkActionPermission('offleaseinspectionapproval', userEmail);
   const decision = String(status || '').trim();
   if (decision !== 'Approved' && decision !== 'Rejected') throw new AppError('Status must be Approved or Rejected');
 
@@ -7665,7 +8003,9 @@ export async function saveOffLeaseInspectionApprovalActionFast(containerNo, stat
     [`row.${OL_INSPECTION_APPROVAL_TIMESTAMP_COL}`]: stamp,
     [`row.${OL_INSPECTION_APPROVAL_USER_COL}`]: userEmail || '',
     [`row.${OL_INSPECTION_APPROVAL_STATUS_COL}`]: finalStatus,
-    [`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`]: finalRemark
+    [`row.${OL_INSPECTION_APPROVAL_REMARK_COL}`]: finalRemark,
+    [`row.${OL_INSPECTION_APPROVAL_PENDING_LABEL_COL}`]: finalStatus,
+    [`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`]: ''
   };
   if (decision === 'Rejected') patch[`row.${OL_STAGE_INFO[OL_INSPECTION_INTERNAL].statusCol}`] = '';
   if (decision === 'Approved' && safeStr(found.row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() === 'Sent Back') {
@@ -7677,7 +8017,11 @@ export async function saveOffLeaseInspectionApprovalActionFast(containerNo, stat
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseInspectionApprovalAction', [containerNo, status, userEmail, remarks, items, resolvedRow], { actor: userEmail });
+  // `opts` included — the replay target is the live saveOffLeaseInspectionApprovalAction
+  // itself, which needs skipPermissionCheck too: 'Akash (via review link)' is
+  // a label, not a real checkActionPermission-able user (same reasoning as
+  // refunds.service.js's own decideRefundApprovalFast replay call).
+  await enqueueSheetReplay('offlease.saveOffLeaseInspectionApprovalAction', [containerNo, status, userEmail, remarks, items, resolvedRow, opts], { actor: userEmail });
   return 'OK';
 }
 
@@ -7704,6 +8048,23 @@ export async function getOffLeaseFinalConfirmationData(user, preFetchedSheetData
     const fcStatus = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
     if (fcStatus !== '' && fcStatus !== 'Sent Back') continue; // 'Confirmed' — fully done, drop from both tabs
 
+    let table = [];
+    try { table = JSON.parse(safeStr(row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
+    if (!table.length) {
+      table = _seedFinalConfirmationTable();
+      /* Prefill "Repair Estimate (Inspection)" from Akash's own approved
+         total — explicit request 2026-12-04, see _olApprovedInspectionTotal's
+         own doc comment. Only on first seed (never overwrites a figure the
+         team has since typed/saved themselves). */
+      let apprItems = [];
+      try { apprItems = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { apprItems = []; }
+      const approvedTotal = _olApprovedInspectionTotal(apprItems);
+      if (approvedTotal > 0) {
+        const repairRow = table.find((t) => t.key === 'repairEstimate');
+        if (repairRow) repairRow.amount = String(approvedTotal);
+      }
+    }
+
     finalData.push({
       container: safeStr(row[0]),
       clientName: safeStr(row[5]),
@@ -7712,7 +8073,8 @@ export async function getOffLeaseFinalConfirmationData(user, preFetchedSheetData
       status: fcStatus,
       remark: safeStr(row[OL_FINAL_CONFIRMATION_REMARK_COL]).trim(),
       user: safeStr(row[OL_FINAL_CONFIRMATION_USER_COL]).trim(),
-      timestamp: safeStr(row[OL_FINAL_CONFIRMATION_TIMESTAMP_COL]).trim()
+      timestamp: safeStr(row[OL_FINAL_CONFIRMATION_TIMESTAMP_COL]).trim(),
+      table
     });
   }
 
@@ -7797,6 +8159,51 @@ export async function saveOffLeaseFinalConfirmationActionFast(containerNo, statu
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
   await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationAction', [containerNo, status, userEmail, remarks, resolvedRow], { actor: userEmail });
+  return 'OK';
+}
+
+/** Stage 4.5's table save — explicit request 2026-12-04. Separate from
+ *  saveOffLeaseFinalConfirmationAction(Fast) above on purpose: the team
+ *  member fills this table in progressively (talking to the client over
+ *  several calls/emails isn't one atomic action) and only hits Confirm/
+ *  Send Back once it's done — so this has no decision/ALREADY_PROCESSED
+ *  gate of its own and can be saved any number of times while the row sits
+ *  in "Final Confirmation". */
+export async function saveOffLeaseFinalConfirmationTable(containerNo, table, userEmail, knownRow) {
+  await checkActionPermission('offleasefinalconfirmation', userEmail);
+  const tableJson = JSON.stringify(Array.isArray(table) ? table : []);
+
+  return withSheetLock(OL_SHEET, async () => {
+    const { rows } = await getSheetData(OL_SHEET);
+    const rn = _resolveOlRow(rows, containerNo, knownRow);
+    if (rn === -1) throw new AppError(`Not found: ${containerNo}`);
+
+    await batchUpdateValues([
+      { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_TABLE_COL)}${rn}`, values: [[tableJson]] }
+    ]);
+    await getCollection(OL_SHEET).updateOne({ key: `row_${rn - 2}` }, { $set: { [`row.${OL_FINAL_CONFIRMATION_TABLE_COL}`]: tableJson, updatedAt: new Date() } }).catch((e) => {
+      console.error('[OL-4.5-TABLE] mirror patch failed (reconcile will correct):', e?.message || e);
+    });
+    cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
+
+    return 'OK';
+  });
+}
+
+/** Mongo-first fast path for the Stage 4.5 table — same trade-off as every
+ *  other Fast path in this file. */
+export async function saveOffLeaseFinalConfirmationTableFast(containerNo, table, userEmail, knownRow) {
+  if (isCentral()) return saveOffLeaseFinalConfirmationTable(containerNo, table, userEmail, knownRow);
+  await checkActionPermission('offleasefinalconfirmation', userEmail);
+  const tableJson = JSON.stringify(Array.isArray(table) ? table : []);
+
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+
+  await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { [`row.${OL_FINAL_CONFIRMATION_TABLE_COL}`]: tableJson, updatedAt: new Date() } });
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationTable', [containerNo, table, userEmail, resolvedRow], { actor: userEmail });
   return 'OK';
 }
 

@@ -52,6 +52,14 @@ router.post('/renewal/decide-approval', asyncHandler(expiryController.decideRene
 router.get('/renewal-companies/containers', asyncHandler(expiryController.companyContainers));
 router.post('/renewal-link', requirePermission('renew'), asyncHandler(expiryController.renewalLink));
 
+/* Renewal Submission Log — explicit request 2026-12-03, see
+   expiry.controller.js's own comment. Same "no route-level permission gate"
+   pattern as decide-approval just above: checkActionPermission('renewApproval', ...)
+   is enforced inside decideRenewalSubmissionLog itself; the GET is read-only
+   so it follows the open-read convention the rest of this file's GETs use. */
+router.get('/renewal-submission-log/pending', asyncHandler(expiryController.renewalSubmissionLogPending));
+router.post('/renewal-submission-log/:id/decide', asyncHandler(expiryController.decideRenewalSubmissionLog));
+
 /* Renew Approval Pending's own live-comment thread, explicit request
    2026-10-05 — same "no route-level permission gate" pattern as Off-Lease's
    own remarks (offlease.routes.js): who may post is checked inside the

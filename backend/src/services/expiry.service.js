@@ -30,6 +30,7 @@
  * they're just re-exports of utils/normalize.js's normKey/splitContainers
  * there, so import directly from normalize.js instead.
  */
+import { ObjectId } from 'mongodb';
 import { isCentral } from './centralSheets.service.js';
 import {
   getSheetData,
@@ -1493,6 +1494,13 @@ export async function saveRenewalDraft(containerNo, renewedDate, validTill, sign
     if (targetRow === -1) throw notFound(`Not found: ${containerNo}`);
     const matchedRow = rows[targetRow - 2];
     if (String(matchedRow[22] || '').trim().toLowerCase() !== 'documents pending') return 'INVALID_STATE';
+    // Explicit request 2026-12-03: a container already sitting in Approval
+    // Pending (e.g. Nov's submission awaiting Pushpa) must not be silently
+    // overwritten by a second Save/Submit (e.g. Dec's) before she decides —
+    // there's only one staging slot (AA-AD/DRAFT_*) per container, so a
+    // second write before the first is resolved just destroys it with no
+    // trace. Block it instead of overwriting.
+    if (String(matchedRow[APPROVAL_STATUS_COL] || '').trim() === 'Pending') return 'ALREADY_PENDING_APPROVAL';
 
     await _ensureRenewalSubmittedDateHeader(hdrs0);
     await _ensureApprovalColumnsHeader(hdrs0);
@@ -1521,6 +1529,195 @@ export async function saveRenewalDraft(containerNo, renewedDate, validTill, sign
 }
 
 /**
+ * Append-only log of every renewal Submit — explicit request 2026-12-03 (the
+ * SMPP case: Nov's Submit got silently overwritten by Dec's resubmission
+ * before Pushpa decided, because completeDocStage only ever has ONE staging
+ * slot — AA-AD/DRAFT_* — per container). Nothing about that single-slot
+ * draft/overwrite mechanism changes; this just ALSO keeps every submission's
+ * own values around so a superseded one stays visible and independently
+ * decidable from decideRenewalSubmissionLog below, instead of vanishing with
+ * no trace the moment a newer one overwrites the slot.
+ *
+ * Mongo-only, no Sheets mirror — same convention as newLeaseQueue.service.js's
+ * `_new_lease_queue` (operational queue state, not business data).
+ */
+const RENEWAL_SUBMISSION_LOG_COLLECTION = 'renewal_submission_log';
+
+function _toRenewalSubmissionLogShape(doc) {
+  return {
+    id: String(doc._id),
+    containerNo: doc.containerNo,
+    clientName: doc.clientName,
+    rowNum: doc.rowNum,
+    submittedAt: doc.submittedAt,
+    submittedBy: doc.submittedBy,
+    renewedDate: doc.renewedDate,
+    validTill: doc.validTill,
+    signedCopyUrl: doc.signedCopyUrl,
+    remarks: doc.remarks,
+    poNo: doc.poNo,
+    poFileUrl: doc.poFileUrl,
+    billingCycle: doc.billingCycle,
+    poValidity: doc.poValidity,
+    poValue: doc.poValue,
+    agreementValue: doc.agreementValue,
+    poRenewDate: doc.poRenewDate,
+    otherFileUrl: doc.otherFileUrl
+  };
+}
+
+/** Every still-undecided entry in the append-only Renewal Submission Log —
+ *  see decideRenewalSubmissionLog's own doc comment for why this exists
+ *  alongside (not instead of) the ordinary single-slot Approval Pending
+ *  list. Oldest first, so an easy-to-forget older submission (like Nov's in
+ *  the SMPP case) surfaces above a newer one. */
+export async function getPendingRenewalSubmissionLog() {
+  const docs = await getCollection(RENEWAL_SUBMISSION_LOG_COLLECTION)
+    .find({ status: 'Pending' }).sort({ submittedAt: 1 }).toArray();
+  return docs.map(_toRenewalSubmissionLogShape);
+}
+
+/**
+ * Decide a specific entry from the Renewal Submission Log above — explicit
+ * request 2026-12-03. Decides against the log entry's OWN stored values, not
+ * whatever currently sits in the draft columns (those may already belong to
+ * a different, newer submission) — approving still promotes into the SAME
+ * real Deployed columns decideRenewalApproval always has, so "whichever gets
+ * approved last wins" falls out naturally, no merge logic needed.
+ *
+ * "Is this still the live draft, or has it been superseded?" — decided by
+ * comparing the Deployed row's CURRENT RENEWAL_SUBMITTED_DATE_COL (AN,
+ * stamped fresh by every Submit) against this log entry's own stored
+ * `renewalSubmittedStamp`. If they still match (nobody has resubmitted
+ * since THIS entry was made), approving it ALSO clears Approval Status and
+ * V/W exactly like decideRenewalApproval's Approved branch does, dropping
+ * the container out of Pending/Approval Pending too. If they differ, a
+ * newer submission has since overwritten the slot — its own status is left
+ * completely untouched here; it is a separate, still-pending log entry with
+ * its own decision to make.
+ *
+ * Rejected: touches ONLY this log entry (status -> 'Sent Back'), never the
+ * Deployed sheet — this log is a side record of history, not the single
+ * source of truth decideRenewalApproval itself still reads for the
+ * CURRENT slot's own Approval Status.
+ */
+export async function decideRenewalSubmissionLog(logId, decision, remarks, callerEmail) {
+  await checkActionPermission('renewApproval', callerEmail);
+  if (decision !== 'approved' && decision !== 'rejected') throw new AppError('decision must be "approved" or "rejected"');
+
+  const col = getCollection(RENEWAL_SUBMISSION_LOG_COLLECTION);
+  let logDoc;
+  try {
+    logDoc = await col.findOne({ _id: new ObjectId(logId) });
+  } catch (e) {
+    throw new AppError('Invalid renewal submission log id.');
+  }
+  if (!logDoc) throw notFound('Renewal submission log entry');
+  if (logDoc.status !== 'Pending') return 'ALREADY_DECIDED';
+
+  const stamp = dmyTime(new Date());
+
+  if (decision === 'rejected') {
+    await col.updateOne({ _id: logDoc._id }, { $set: {
+      status: 'Sent Back', approvalRemarks: remarks || '', approvalDate: stamp, approver: callerEmail || ''
+    } });
+    try {
+      await _sendRenewalRejectionEmail({
+        container: logDoc.containerNo, clientName: logDoc.clientName, remarks: remarks || '',
+        submittedBy: logDoc.submittedBy, salePersonName: '',
+        renewedDate: logDoc.renewedDate, validTillDate: logDoc.validTill,
+        signedCopyUrl: logDoc.signedCopyUrl, submissionRemarks: logDoc.remarks,
+        poNo: logDoc.poNo, poFileUrl: logDoc.poFileUrl, poValidity: logDoc.poValidity,
+        poValue: logDoc.poValue, agreementValue: logDoc.agreementValue,
+        poRenewDate: logDoc.poRenewDate, otherFileUrl: logDoc.otherFileUrl, billingCycle: logDoc.billingCycle
+      });
+    } catch (e) { console.error('[RENEWAL-SUBMISSION-LOG-REJECTION-EMAIL]', e.message); }
+    return 'Sent back';
+  }
+
+  // Approved — promote THIS log entry's own values into the real columns,
+  // same shape decideRenewalApproval's Approved branch already uses.
+  return withSheetLock(SHEETS.DEPLOYED, async () => {
+    const { headers, rows } = await getSheetData(SHEETS.DEPLOYED);
+    if (!rows.length) throw new AppError('No data rows');
+    const hdrs0 = headers.slice();
+    const targetRow = _resolveDeployedRow(logDoc.containerNo, rows, logDoc.rowNum);
+    if (targetRow === -1) throw notFound(`Not found: ${logDoc.containerNo}`);
+    const matchedRow = rows[targetRow - 2];
+
+    const { agrCol, poCol, poPdfCol, cycleCol, poValidityCol, poValueCol, agreementValueCol } = _resolveRenewalColumns(hdrs0);
+    const [oldAgrCell, oldPoNoCell, oldPoPdfCell] = await Promise.all([
+      getRange(SHEETS.DEPLOYED, `${colLetter(agrCol)}${targetRow}:${colLetter(agrCol)}${targetRow}`),
+      getRange(SHEETS.DEPLOYED, `${colLetter(poCol)}${targetRow}:${colLetter(poCol)}${targetRow}`),
+      getRange(SHEETS.DEPLOYED, `${colLetter(poPdfCol)}${targetRow}:${colLetter(poPdfCol)}${targetRow}`)
+    ]);
+    const oldAgr = safeStr(oldAgrCell?.[0]?.[0]);
+    const oldPoNo = safeStr(oldPoNoCell?.[0]?.[0]);
+    const oldPoPdf = safeStr(oldPoPdfCell?.[0]?.[0]);
+    const oldPoDate = fmtCellDate(matchedRow[poValidityCol]);
+    const oldValidTill = fmtCellDate(matchedRow[7]);
+
+    const { renewedDate, validTill, signedCopyUrl, poNo, poFileUrl, billingCycle, poValidity, poValue, agreementValue, poRenewDate } = logDoc;
+
+    const updates = [];
+    if (signedCopyUrl) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(agrCol)}${targetRow}`, values: [[signedCopyUrl]] });
+    if (poNo) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(poCol)}${targetRow}`, values: [[poNo]] });
+    if (poFileUrl) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(poPdfCol)}${targetRow}`, values: [[poFileUrl]] });
+    if (billingCycle) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(cycleCol)}${targetRow}`, values: [[billingCycle]] });
+    if (poValidity) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(poValidityCol)}${targetRow}`, values: [[poValidity]] });
+    if (poValue && poValueCol >= 0) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(poValueCol)}${targetRow}`, values: [[poValue]] });
+    if (agreementValue && agreementValueCol >= 0) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(agreementValueCol)}${targetRow}`, values: [[agreementValue]] });
+    if (validTill) {
+      updates.push({ range: `'${SHEETS.DEPLOYED}'!H${targetRow}`, values: [[validTill]] });
+      updates.push({ range: `'${SHEETS.DEPLOYED}'!X${targetRow}`, values: [[validTill]] });
+    }
+
+    // Still the live draft (nobody resubmitted since this entry was made)?
+    // Only then does approving it ALSO clear this container's Pending/
+    // Approval Pending status — a superseded entry's approval must not
+    // disturb whatever newer submission currently owns those columns.
+    const stillLive = safeStr(matchedRow[RENEWAL_SUBMITTED_DATE_COL]) === safeStr(logDoc.renewalSubmittedStamp);
+    if (stillLive) {
+      updates.push({ range: `'${SHEETS.DEPLOYED}'!V${targetRow}`, values: [['']] });
+      updates.push({ range: `'${SHEETS.DEPLOYED}'!W${targetRow}`, values: [['']] });
+      updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(APPROVAL_STATUS_COL)}${targetRow}`, values: [['']] });
+      updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(APPROVAL_REMARKS_COL)}${targetRow}`, values: [['']] });
+      updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(APPROVAL_DATE_COL)}${targetRow}`, values: [['']] });
+      updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(APPROVER_COL)}${targetRow}`, values: [['']] });
+    }
+
+    await batchUpdateValues(updates);
+    await patchMongoMirrorRow(SHEETS.DEPLOYED, targetRow, updates);
+    cacheRemove(DEPLOYED_RAW_CACHE_KEY);
+    cacheRemoveByPrefix('mytasks_v1');
+
+    await col.updateOne({ _id: logDoc._id }, { $set: {
+      status: 'Approved', approvalRemarks: remarks || '', approvalDate: stamp, approver: callerEmail || ''
+    } });
+
+    await _logRenewal({
+      container: logDoc.containerNo, clientName: logDoc.clientName,
+      poNo, poFileUrl, agreementUrl: signedCopyUrl,
+      oldPoNo, oldPoFileUrl: oldPoPdf, oldAgreementUrl: oldAgr,
+      validTill, userEmail: logDoc.submittedBy, source: 'Renewal Approval (Pushpa) — Submission Log',
+      renewedDate, poValidDate: poValidity, oldValidTill, oldPoDate, poRenewDate,
+      poValue, agreementValue, billingCycle
+    });
+
+    await _autoLogRenewalHistory({
+      containerNo: logDoc.containerNo, clientName: logDoc.clientName, approverEmail: callerEmail,
+      renewedDateIso: _cellToIso(renewedDate),
+      agreementEndIso: validTill ? _cellToIso(validTill) : null,
+      agreementUrl: signedCopyUrl,
+      poEndIso: poValidity ? _cellToIso(poValidity) : null,
+      poNo, poFileUrl
+    });
+
+    return 'Approved — renewal applied';
+  });
+}
+
+/**
  * "Submit" for the Documents stage. REDESIGNED 2026-09-29 (approval
  * workflow, explicit request): submitting no longer applies the renewal —
  * it only stages everything (AA-AD plus the DRAFT_* PO/PO File/Billing
@@ -1542,7 +1739,7 @@ export async function saveRenewalDraft(containerNo, renewedDate, validTill, sign
  * awaitingApproval split) — from the submitter's point of view, indistinguishable
  * from "removed from Pending", which is what the request asked for.
  */
-export async function completeDocStage(containerNo, renewedDate, validTill, signedCopyUrl, remarks, userEmail, poNo, poFileUrl, billingCycle, callerEmail, poValidity, knownRow, poValue, skipEmail, agreementValue, poRenewDate, otherFileUrl) {
+export async function completeDocStage(containerNo, renewedDate, validTill, signedCopyUrl, remarks, userEmail, poNo, poFileUrl, billingCycle, callerEmail, poValidity, knownRow, poValue, skipEmail, agreementValue, poRenewDate, otherFileUrl, skipLog = false) {
   await checkActionPermission('renew', callerEmail);
   return withSheetLock(SHEETS.DEPLOYED, async () => {
     if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
@@ -1561,6 +1758,13 @@ export async function completeDocStage(containerNo, renewedDate, validTill, sign
     if (targetRow === -1) throw notFound(`Not found: ${containerNo}`);
     const matchedRow = rows[targetRow - 2];
     if (String(matchedRow[22] || '').trim().toLowerCase() !== 'documents pending') return 'INVALID_STATE';
+    // Explicit request 2026-12-03: a container already sitting in Approval
+    // Pending (e.g. Nov's submission awaiting Pushpa) must not be silently
+    // overwritten by a second Save/Submit (e.g. Dec's) before she decides —
+    // there's only one staging slot (AA-AD/DRAFT_*) per container, so a
+    // second write before the first is resolved just destroys it with no
+    // trace. Block it instead of overwriting.
+    if (String(matchedRow[APPROVAL_STATUS_COL] || '').trim() === 'Pending') return 'ALREADY_PENDING_APPROVAL';
 
     await _ensureRenewalSubmittedDateHeader(hdrs0);
     await _ensureApprovalColumnsHeader(hdrs0);
@@ -1598,6 +1802,28 @@ export async function completeDocStage(containerNo, renewedDate, validTill, sign
        pre-write snapshot and looks like nothing happened. */
     cacheRemove(DEPLOYED_RAW_CACHE_KEY);
     cacheRemoveByPrefix('mytasks_v1');
+
+    // skipLog: set only when this call is the outbox worker REPLAYING a
+    // completeDocStageFast write that already appended this submission's own
+    // Renewal Submission Log entry immediately (see that function below) —
+    // without this, the log would get a duplicate entry for the same Submit,
+    // same "send/log once, from whichever path got there first" convention
+    // skipEmail already uses just below.
+    if (!skipLog) {
+      try {
+        await getCollection(RENEWAL_SUBMISSION_LOG_COLLECTION).insertOne({
+          containerNo, clientName: _deployedClientName(hdrs0, matchedRow), rowNum: targetRow,
+          submittedAt: new Date(), submittedBy, renewalSubmittedStamp: stamp,
+          renewedDate: fmtCellDate(renewedDate), validTill: fmtCellDate(validTill),
+          signedCopyUrl: signedCopyUrl || '', remarks: remarks || '',
+          poNo: poNo || '', poFileUrl: poFileUrl || '', billingCycle: billingCycle || '',
+          poValidity: poValidity ? fmtCellDate(poValidity) : '', poValue: poValue || '',
+          agreementValue: agreementValue || '', poRenewDate: poRenewDate ? fmtCellDate(poRenewDate) : '',
+          otherFileUrl: otherFileUrl || '',
+          status: 'Pending', approvalRemarks: '', approvalDate: '', approver: ''
+        });
+      } catch (e) { console.error('[RENEWAL-SUBMISSION-LOG]', e.message); }
+    }
 
     // skipEmail: set only when this call is the outbox worker REPLAYING a
     // completeDocStageFast write that already sent this email immediately
@@ -1646,6 +1872,7 @@ export async function saveRenewalDraftFast(containerNo, renewedDate, validTill, 
   const found = _resolveDeployedMongoDoc(containerNo, docs, knownRow);
   if (!found) throw notFound(`Not found: ${containerNo}`);
   if (String(found.row[22] || '').trim().toLowerCase() !== 'documents pending') return 'INVALID_STATE';
+  if (String(found.row[APPROVAL_STATUS_COL] || '').trim() === 'Pending') return 'ALREADY_PENDING_APPROVAL';
 
   // Same column set/semantics as the live saveRenewalDraft above (AA-AD,
   // DRAFT_*, RENEWAL_SUBMITTED_DATE_COL) — only write a field if it was
@@ -1698,6 +1925,7 @@ export async function completeDocStageFast(containerNo, renewedDate, validTill, 
   const found = _resolveDeployedMongoDoc(containerNo, docs, knownRow);
   if (!found) throw notFound(`Not found: ${containerNo}`);
   if (String(found.row[22] || '').trim().toLowerCase() !== 'documents pending') return 'INVALID_STATE';
+  if (String(found.row[APPROVAL_STATUS_COL] || '').trim() === 'Pending') return 'ALREADY_PENDING_APPROVAL';
 
   const stamp = dmyTime(new Date());
   const submittedBy = userEmail || callerEmail || '';
@@ -1728,6 +1956,27 @@ export async function completeDocStageFast(containerNo, renewedDate, validTill, 
   cacheRemove(DEPLOYED_RAW_CACHE_KEY);
   cacheRemoveByPrefix('mytasks_v1');
 
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+
+  // Renewal Submission Log — appended HERE, instantly, same reasoning as the
+  // approval email just below: Mongo already has everything this entry
+  // needs, and the queued live replay (skipLog=true, last arg) must not add
+  // a second, duplicate entry for the same Submit. See
+  // RENEWAL_SUBMISSION_LOG_COLLECTION's own doc comment above completeDocStage.
+  try {
+    await getCollection(RENEWAL_SUBMISSION_LOG_COLLECTION).insertOne({
+      containerNo, clientName: safeStr(found.row[1]), rowNum: resolvedRow,
+      submittedAt: new Date(), submittedBy, renewalSubmittedStamp: stamp,
+      renewedDate: fmtCellDate(renewedDate), validTill: fmtCellDate(validTill),
+      signedCopyUrl: signedCopyUrl || '', remarks: remarks || '',
+      poNo: poNo || '', poFileUrl: poFileUrl || '', billingCycle: billingCycle || '',
+      poValidity: poValidity ? fmtCellDate(poValidity) : '', poValue: poValue || '',
+      agreementValue: agreementValue || '', poRenewDate: poRenewDate ? fmtCellDate(poRenewDate) : '',
+      otherFileUrl: otherFileUrl || '',
+      status: 'Pending', approvalRemarks: '', approvalDate: '', approver: ''
+    });
+  } catch (e) { console.error('[RENEWAL-SUBMISSION-LOG]', e.message); }
+
   try {
     await _sendRenewalApprovalRequestEmail({
       container: containerNo,
@@ -1742,8 +1991,7 @@ export async function completeDocStageFast(containerNo, renewedDate, validTill, 
     });
   } catch (e) { console.error('[RENEWAL-APPROVAL-EMAIL]', e.message); }
 
-  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('expiry.completeDocStage', [containerNo, renewedDate, validTill, signedCopyUrl, remarks, userEmail, poNo, poFileUrl, billingCycle, callerEmail, poValidity, resolvedRow, poValue, true, agreementValue, poRenewDate, otherFileUrl], { actor: callerEmail });
+  await enqueueSheetReplay('expiry.completeDocStage', [containerNo, renewedDate, validTill, signedCopyUrl, remarks, userEmail, poNo, poFileUrl, billingCycle, callerEmail, poValidity, resolvedRow, poValue, true, agreementValue, poRenewDate, otherFileUrl, true], { actor: callerEmail });
 
   return 'Submitted for approval — awaiting Pushpa Shetty';
 }

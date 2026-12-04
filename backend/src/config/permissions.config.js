@@ -248,5 +248,12 @@ export const SIDEBAR_KEYS = [
   // removed — same "do not remove a slot, it would shift every later
   // entry's position" rule as _retiredReturnDashboard/_retiredAgreementForm
   // above.
-  { key: 'offLeaseSopVideo', label: 'Off-Lease SOP Video' }
+  { key: 'offLeaseSopVideo', label: 'Off-Lease SOP Video' },
+  // Appended 2026-12-03, explicit request — the new Renewal Submission Log
+  // page (expiry.service.js's getPendingRenewalSubmissionLog/
+  // decideRenewalSubmissionLog) is a new standalone page alongside Renew
+  // Approval Pending, no prior sidebarKey could exist. Same backfilled-to-
+  // true-for-existing-rows mechanism as every other entry above, via
+  // roles.service.js's _ensureSidebarHeaderWidth.
+  { key: 'renewalSubmissionLog', label: 'Renewal Submission Log' }
 ];

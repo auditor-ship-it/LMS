@@ -324,6 +324,16 @@ export async function saveInspectionApprovalAction(req, res) {
   res.json({ message });
 }
 
+/** GET /api/offlease/:containerNo/inspection-approval-link — mints the
+ *  no-login review link for this row (explicit request 2026-12-04). Still
+ *  behind requireAuth/checkActionPermission (see getInspectionApprovalReviewLink's
+ *  own doc comment) — only the resulting LINK needs no login. */
+export async function getInspectionApprovalReviewLink(req, res) {
+  const { rowNum } = req.query;
+  const link = await offLeaseService.getInspectionApprovalReviewLink(req.params.containerNo, rowNum ? Number(rowNum) : undefined, req.user.email);
+  res.json({ link });
+}
+
 /* ---- Stage 4.5 (Final Confirmation) queue — explicit request 2026-12-03 ---- */
 
 export async function getFinalConfirmationData(req, res) {
@@ -337,6 +347,16 @@ export async function getFinalConfirmationData(req, res) {
 export async function saveFinalConfirmationAction(req, res) {
   const { status, remarks, rowNum } = req.body;
   const message = await offLeaseService.saveOffLeaseFinalConfirmationActionFast(req.params.containerNo, status, req.user.email, remarks, rowNum);
+  res.json({ message });
+}
+
+/** Stage 4.5's own 4-row cost table (Repair Estimate/Transport Bill/SD
+ *  Amount/Outstanding Amount) — explicit request 2026-12-04. Saved on its
+ *  own, separate from the Confirm/Send Back decision above — see that
+ *  service function's own doc comment for why. */
+export async function saveFinalConfirmationTable(req, res) {
+  const { table, rowNum } = req.body;
+  const message = await offLeaseService.saveOffLeaseFinalConfirmationTableFast(req.params.containerNo, table, req.user.email, rowNum);
   res.json({ message });
 }
 
