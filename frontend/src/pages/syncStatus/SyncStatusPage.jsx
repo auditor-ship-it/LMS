@@ -4,6 +4,7 @@ import { SkeletonTable } from '../../components/ui/Skeleton.jsx';
 import { useAsync } from '../../hooks/useAsync.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
 import { fetchSyncStatus, retrySyncStatusEntry } from '../../services/syncStatus.service.js';
+import { relinkAllPendingInspectionApprovals } from '../../services/offLease.service.js';
 import styles from './SyncStatusPage.module.css';
 
 const RETRYABLE = new Set(['dead', 'skipped', 'failed']);
@@ -43,6 +44,7 @@ export function SyncStatusPage() {
   const needsAttention = (counts.failed || 0) + (counts.dead || 0) + (counts.processing || 0) + (counts.skipped || 0);
   const [retrying, setRetrying] = useState(null); // entry id currently retrying
   const [retryMsg, setRetryMsg] = useState(null); // { type: 'error'|'success', text }
+  const [relinkBusy, setRelinkBusy] = useState(false);
 
   const handleRetry = async (id) => {
     setRetrying(id);
@@ -58,6 +60,19 @@ export function SyncStatusPage() {
     }
   };
 
+  const handleRelinkAll = async () => {
+    setRelinkBusy(true);
+    setRetryMsg(null);
+    try {
+      const message = await relinkAllPendingInspectionApprovals();
+      setRetryMsg({ type: 'success', text: message });
+    } catch (e) {
+      setRetryMsg({ type: 'error', text: apiErrorMessage(e) });
+    } finally {
+      setRelinkBusy(false);
+    }
+  };
+
   return (
     <>
       <PageHeader
@@ -65,6 +80,16 @@ export function SyncStatusPage() {
         subtitle="What's still pending replay to live Google Sheets after a Mongo-first write"
         actions={<Button variant="secondary" size="sm" onClick={reload}>Refresh</Button>}
       />
+      <Card title="Maintenance">
+        <p className={styles.hint}>
+          Writes a brand-new, working no-login review link into the Off-Lease Tracking sheet for every container
+          currently sitting at Stage 4A (Pending) — fixes every stale/broken Inspection Approval link in one go,
+          instead of waiting for each one to be opened and self-heal individually.
+        </p>
+        <Button variant="secondary" size="sm" disabled={relinkBusy} onClick={handleRelinkAll}>
+          {relinkBusy ? 'Refreshing…' : 'Refresh all pending Inspection Approval review links'}
+        </Button>
+      </Card>
       <Card>
         {retryMsg && (
           <p className={retryMsg.type === 'error' ? styles.countBad : styles.hint}>{retryMsg.text}</p>

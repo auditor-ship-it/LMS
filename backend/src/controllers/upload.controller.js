@@ -18,6 +18,20 @@ const ATTACH_TARGETS = {
     sheet: SHEETS.DEPLOYED,
     mongoCollection: SHEETS.DEPLOYED,
     fields: { signedCopy: SIGNED_COPY_COL, poFile: DRAFT_PO_FILE_COL, otherFile: DRAFT_OTHER_FILE_COL }
+  },
+  /* Off-Lease stage forms (StageDetailModal.jsx's generic FileFieldInput,
+   * e.g. Stage 1's "Email Notification") — explicit report 2026-12-05
+   * (Stage 1 submitted, nothing visible in the app OR the sheet for its
+   * file field): unlike leaseExpiryDraft above, a stage form's file fields
+   * aren't a small fixed set — col_12 today, a different column on another
+   * stage — so this target is column-NUMBER-addressed instead of a named
+   * map: the frontend already knows and sends its own field key as
+   * "col_<N>" (same shape every other stage field already uses), this just
+   * extracts N directly rather than looking it up in a fixed `fields` map. */
+  offleaseStage: {
+    sheet: SHEETS.OFF_LEASE_TRACKING,
+    mongoCollection: SHEETS.OFF_LEASE_TRACKING,
+    dynamicField: true
   }
 };
 
@@ -26,8 +40,15 @@ const ATTACH_TARGETS = {
  *  form case, one file applied to every selected container at once). */
 function resolveAttachTo(attach, field, rowNum, rowNums) {
   const target = attach && ATTACH_TARGETS[attach];
-  const col = target?.fields?.[field];
-  if (!target || col == null) return null;
+  if (!target) return null;
+  let col;
+  if (target.dynamicField) {
+    const m = /^col_(\d+)$/.exec(String(field || ''));
+    col = m ? parseInt(m[1], 10) : null;
+  } else {
+    col = target.fields?.[field];
+  }
+  if (col == null) return null;
   const rows = Array.isArray(rowNums) && rowNums.length ? rowNums : (rowNum ? [rowNum] : []);
   if (!rows.length) return null;
   const targets = rows.map((rn) => ({

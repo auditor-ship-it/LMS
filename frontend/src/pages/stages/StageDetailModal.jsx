@@ -561,7 +561,18 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
       const uploaded = {};
       for (const key of fileKeys) {
         try {
-          uploaded[key] = await uploadStageFile(pendingFiles[key]);
+          // Explicit report 2026-12-05 (Stage 1's "Email Notification" file
+          // upload hit a quota hiccup on submit and was never seen again —
+          // in Mongo, the app, or the sheet): the save itself correctly
+          // never aborted (see the quota catch below), but until now a
+          // quota-dropped upload here had no attachTo, so pendingUpload's
+          // background retry had nowhere to patch the URL back once Drive
+          // accepted it — the file was genuinely lost, not just delayed.
+          // `key` is already this stage's own "col_<N>" field key (every
+          // stageFields.js file-type field uses that shape) — upload.
+          // controller.js's offlease Stage target reads N straight out of
+          // it, same rowNum this very save is about to submit against.
+          uploaded[key] = await uploadStageFile(pendingFiles[key], { attach: 'offleaseStage', field: key, rowNum });
         } catch (err) {
           /* BUG FOUND AND FIXED 2026-12-03 ("this issue I am facing again
              and again... send back bhi kar raha hu tho aa raha hai" — same
