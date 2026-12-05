@@ -2151,6 +2151,12 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
     { actor: userEmail }
   );
 
+  try {
+    await _sendOffLeaseCreatedNotification(mirrorRow, rmk, person, emailConfirmation);
+  } catch (e) {
+    console.error('[OL-ADD-CREATED-EMAIL]', e?.message || e);
+  }
+
   /* Explicit request 2026-11-16 ("location change click check box agar yah
      click karuga tabhi new lease navigatio add karo"): the OLD Deployed row
      is left exactly as the two writes above already leave it (marked
@@ -2277,10 +2283,70 @@ async function _sendOffLeaseNotification(row) {
   const resolveSalePerson = await getSalePersonResolver();
   const salePersonName = resolveSalePerson(row[5]) || '';
   const salePersonEmail = salePersonName ? emailForSalePerson(salePersonName) : null;
-  const cc = ['pushpa.shetty@crystalgroup.in', salePersonEmail].filter(Boolean).join(',');
+  // CRM + Mansi added 2026-12-05 (explicit request: "mansi crm and sale
+  // person") — same 4 standing desks every other Off-Lease/Lease digest
+  // already CCs (see e.g. deployedSummaryDigest.service.js's own
+  // REPORT_RECIPIENTS), this notification was the one outlier missing them.
+  const cc = ['pushpa.shetty@crystalgroup.in', 'crm@crystalgroup.in', 'mansi.agarwal@crystalgroup.in', salePersonEmail].filter(Boolean).join(',');
 
   await sendMail({ to: 'shivani.dhall@crystalgroup.in', cc, subject, body, html });
   console.log(`[OL-ADD-EMAIL] Off-Lease notification sent for ${fields[0][1]} (sale person: ${salePersonName || 'unresolved'} -> ${salePersonEmail || 'no CC'})`);
+}
+
+/**
+ * Fired the moment a container actually moves from Lease -> Off-Lease (the
+ * "Off-Lease" button on Lease Expiry / addToOffLeaseTrackingFast), NOT at
+ * Stage 1 completion — explicit request 2026-12-05 ("lease se offlease pe
+ * jata hai na tab jana chahiye hai mail, all data"), kept ADDITIONAL to
+ * _sendOffLeaseNotification above (that one still fires separately once
+ * Stage 1/Intimation is filled and a real Lease ID exists) rather than
+ * replacing it — explicit choice: "dono jagah bhejo" (send at both points).
+ *
+ * Lease ID is genuinely not assigned yet at this point (saveOffLeaseStage
+ * only allocates it once Stage 1 saves — see addToOffLeaseTracking's own
+ * "Column B (Lease ID) stays blank here" comment) — this mail simply omits
+ * that field rather than showing something that doesn't exist yet. Every
+ * other field this exact submission captured is included: the Deployed
+ * snapshot copied into the new tracking row, plus the Off-Lease modal's own
+ * Person Name / Remarks / Email Confirmation upload. Same recipients as
+ * _sendOffLeaseNotification (Shivani To; Pushpa, CRM, Mansi, resolved Sale
+ * Person CC). Best-effort: a mail failure must never fail a submission that
+ * already succeeded in Mongo. */
+async function _sendOffLeaseCreatedNotification(newRow, remarks, personName, emailConfirmationUrl) {
+  const fields = [
+    ['Container No', safeStr(newRow[0])],
+    ['Size', safeStr(newRow[2])],
+    ['Type', safeStr(newRow[3])],
+    ['Client Code', safeStr(newRow[4])],
+    ['Client Name', safeStr(newRow[5])],
+    ['Location', safeStr(newRow[6])],
+    ['Deployed Date', safeStr(newRow[7])],
+    ['Valid Upto', safeStr(newRow[8])],
+    ['Requested By', safeStr(personName)],
+    ['Remarks', safeStr(remarks)],
+    ['Email Confirmation', safeStr(emailConfirmationUrl)],
+    ['Status', 'Off-Lease (just initiated — Stage 1 Intimation pending)']
+  ];
+
+  const subject = `Off-Lease Initiated – ${fields[0][1] || 'Unknown Container'}`;
+  const body = fields.map(([label, val]) => `${label}: ${val || '-'}`).join('\n') + '\n';
+
+  const isUrl = (s) => /^https?:\/\//i.test(s);
+  const th = (s) => `<td style="padding:8px 12px;border:1px solid #ddd;background:#f4f4f4;font-weight:bold;font-size:13px;white-space:nowrap;">${s}</td>`;
+  const td = (s) => `<td style="padding:8px 12px;border:1px solid #ddd;font-size:13px;">${s ? (isUrl(s) ? `<a href="${s}">${s}</a>` : s) : '-'}</td>`;
+  const html = `
+    <table style="border-collapse:collapse;font-family:Arial,sans-serif;">
+      ${fields.map(([label, val]) => `<tr>${th(label)}${td(val)}</tr>`).join('')}
+    </table>
+  `;
+
+  const resolveSalePerson = await getSalePersonResolver();
+  const salePersonName = resolveSalePerson(newRow[5]) || '';
+  const salePersonEmail = salePersonName ? emailForSalePerson(salePersonName) : null;
+  const cc = ['pushpa.shetty@crystalgroup.in', 'crm@crystalgroup.in', 'mansi.agarwal@crystalgroup.in', salePersonEmail].filter(Boolean).join(',');
+
+  await sendMail({ to: 'shivani.dhall@crystalgroup.in', cc, subject, body, html });
+  console.log(`[OL-ADD-CREATED-EMAIL] Off-Lease Initiated notification sent for ${fields[0][1]} (sale person: ${salePersonName || 'unresolved'} -> ${salePersonEmail || 'no CC'})`);
 }
 
 /** Vertical table, same convention as _sendOffLeaseNotification just above —
@@ -8040,6 +8106,35 @@ export async function relinkInspectionApprovalSheetWrite(rowNum, containerNo, ne
     { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REVIEW_LINK_COL)}${rn}`, values: [[newLink]] }
   ]);
   return 'OK';
+}
+
+/** Bulk admin repair (2026-12-05, explicit request: "yahi link mujhe sheet pe
+ *  chahiye" — every pending Stage 4A row's Sheet cell should already hold a
+ *  WORKING review link, not wait for Akash to open a broken one first and
+ *  trigger the one-row-at-a-time self-heal above). Re-mints and rewrites the
+ *  review link for every row currently showing 'Pending' in the Inspection
+ *  Approval column, in one pass — covers every link gone stale for any
+ *  reason (a secret rotation, the historical triple-mint bug) at once. */
+export async function relinkAllPendingInspectionApprovals() {
+  const { rows } = await getSheetData(OL_SHEET);
+  const cellUpdates = [];
+  const mongoPatches = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (safeStr(row[OL_INSPECTION_APPROVAL_PENDING_LABEL_COL]).trim() !== 'Pending') continue;
+    const containerNo = safeStr(row[0]).trim();
+    if (!containerNo) continue;
+    const rn = i + 2;
+    const freshLink = _mintInspectionApprovalReviewLink(rn, containerNo);
+    if (!freshLink) continue;
+    cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REVIEW_LINK_COL)}${rn}`, values: [[freshLink]] });
+    mongoPatches.push({ key: `row_${i}`, link: freshLink });
+  }
+  if (cellUpdates.length) await batchUpdateValues(cellUpdates);
+  for (const p of mongoPatches) {
+    try { await patchMongoMirrorRowByKey(OL_SHEET, p.key, { [OL_INSPECTION_APPROVAL_REVIEW_LINK_COL]: p.link }); } catch (e) { /* best-effort, matches every other mirror patch in this file */ }
+  }
+  return `Refreshed ${cellUpdates.length} pending Inspection Approval review link(s).`;
 }
 
 /** GET for the no-login review page — mirrors getRefundEntryForReview's own

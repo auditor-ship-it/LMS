@@ -139,6 +139,7 @@ router.post('/admin/restore-header-row', asyncHandler(offLeaseController.restore
 router.post('/admin/fix-email-collision', asyncHandler(offLeaseController.fixEmailCollision));
 router.post('/admin/reorder-columns', asyncHandler(offLeaseController.reorderColumns));
 router.post('/admin/fix-stage-headers', asyncHandler(offLeaseController.fixStageHeaders));
+router.post('/admin/relink-inspection-approvals', asyncHandler(offLeaseController.relinkInspectionApprovals));
 router.get('/admin/debug-order-nos/:containerNo', asyncHandler(offLeaseController.debugOrderNos));
 router.get('/admin/trace-order-no/:containerNo', asyncHandler(offLeaseController.traceOrder));
 router.get('/admin/feeds-new-lease-reff', asyncHandler(offLeaseController.feedsNewLeaseReff));

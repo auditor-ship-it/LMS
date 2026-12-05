@@ -800,6 +800,13 @@ export async function fixStageHeaders(req, res) {
   res.json({ message: await offLeaseService.fixOffLeaseStageHeaders() });
 }
 
+/** Admin-only: re-mints + rewrites EVERY pending Stage 4A review link in one
+ *  pass — see offlease.service.js's relinkAllPendingInspectionApprovals. */
+export async function relinkInspectionApprovals(req, res) {
+  await assertRolesAdmin(req.user.email);
+  res.json({ message: await offLeaseService.relinkAllPendingInspectionApprovals() });
+}
+
 export async function debugOrderNos(req, res) {
   await assertRolesAdmin(req.user.email);
   res.json({ message: await offLeaseService.debugOrderNosForContainer(req.params.containerNo) });

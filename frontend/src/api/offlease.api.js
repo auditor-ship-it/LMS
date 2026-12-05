@@ -22,6 +22,13 @@ export const saveInspectionApprovalAction = (containerNo, status, remarks, items
 export const getInspectionApprovalReviewLink = (containerNo, rowNum) =>
   apiClient.get(`/offlease/${encodeURIComponent(containerNo)}/inspection-approval-link`, { params: { rowNum } }).then((r) => r.data.link);
 
+/** Admin-only: re-mints + rewrites EVERY pending Stage 4A review link in the
+ *  live Sheet in one pass (explicit request 2026-12-05 — "yahi link mujhe
+ *  sheet pe chahiye", every pending row's sheet cell should already have a
+ *  working link, not wait for someone to open a broken one first). */
+export const relinkAllInspectionApprovals = () =>
+  apiClient.post('/offlease/admin/relink-inspection-approvals').then((r) => r.data.message);
+
 /* -- No-login review link (explicit request 2026-12-04) ------------------
    Reached only via the signed ?rowNum=&containerNo=&token= link above — no
    Authorization header needed, same posture as refunds.api.js's own pair. */

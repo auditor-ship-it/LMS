@@ -3,7 +3,7 @@ import {
   addToOffLeaseTracking, getOffLeaseDashboardData,
   getMovementSourceContainers, getMovementSourceContainer, getStage9Movements, saveStage9Movement,
   getRemarkThread, addRemark, updateRemark, deleteRemark,
-  getInspectionApprovalData, saveInspectionApprovalAction, getInspectionApprovalReviewLink,
+  getInspectionApprovalData, saveInspectionApprovalAction, getInspectionApprovalReviewLink, relinkAllInspectionApprovals,
   getInspectionApprovalReviewEntry, decideInspectionApprovalReview,
   getFinalConfirmationData, saveFinalConfirmationAction, saveFinalConfirmationTable
 } from '../api/offlease.api.js';
@@ -53,6 +53,9 @@ export async function decideInspectionApproval(containerNo, status, remarks, ite
 }
 export async function fetchInspectionApprovalReviewLink(containerNo, rowNum) {
   return getInspectionApprovalReviewLink(containerNo, rowNum);
+}
+export async function relinkAllPendingInspectionApprovals() {
+  return relinkAllInspectionApprovals();
 }
 export async function fetchInspectionApprovalReviewEntry(payload) {
   return getInspectionApprovalReviewEntry(payload);
