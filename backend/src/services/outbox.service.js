@@ -1,3 +1,4 @@
+import { ObjectId } from 'mongodb';
 import { getCollection } from './mongo.service.js';
 import { logger } from '../utils/logger.js';
 
@@ -49,6 +50,33 @@ export async function enqueueSheetReplay(kind, args, opts = {}) {
     completedAt: null
   });
   logger.debug(`[OUTBOX] enqueued ${kind}`);
+}
+
+/**
+ * Requeues one outbox entry (any non-'done' status — typically 'dead' or
+ * 'skipped') for another attempt right away: resets attempts to 0 and
+ * nextAttemptAt to now, so the very next worker tick (jobs/outboxWorker.js,
+ * ~every env.outboxPollMs) picks it up fresh, replaying the exact same
+ * registered kind/args it always would have. Added 2026-12-05 alongside the
+ * _resolveOlRow row-drift recovery fix (offlease.service.js) — an entry that
+ * died BEFORE that fix (e.g. a stale knownRow permanently mismatching the
+ * live sheet) needs exactly one more attempt after the fix deploys to
+ * actually land in Sheets; this is that one attempt, admin-triggered rather
+ * than requiring direct database access. Attempts are reset (not just
+ * nextAttemptAt) so a previously-exhausted entry gets its full retry budget
+ * again instead of immediately re-dying on the next failure.
+ */
+export async function retryOutboxEntry(id) {
+  const col = getCollection(OUTBOX_COLLECTION);
+  const now = new Date();
+  const res = await col.findOneAndUpdate(
+    { _id: new ObjectId(id), status: { $ne: 'done' } },
+    { $set: { status: 'pending', attempts: 0, nextAttemptAt: now, lastError: null, updatedAt: now, completedAt: null } },
+    { returnDocument: 'after' }
+  );
+  if (!res) throw new Error('Outbox entry not found (or already done)');
+  logger.info(`[OUTBOX] entry ${id} (${res.kind}) manually requeued for retry`);
+  return res;
 }
 
 /**

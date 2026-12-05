@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import { Button } from '../../components/ui/Button.jsx';
+import { FileUpload } from '../../components/ui/FileUpload.jsx';
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
 import { Icon } from '../../components/ui/Icon.jsx';
 import { StatusBadge } from '../../components/ui/StatusBadge.jsx';
@@ -9,7 +10,7 @@ import { ErrorState } from '../../components/ui/ErrorState.jsx';
 import { RichTextEditor } from '../../components/ui/RichTextEditor.jsx';
 import { apiErrorMessage, apiQuotaRetrySeconds } from '../../shared/auth/index.js';
 import { fetchStageDetail, fetchCardEnrichment, fetchAgreementPoPdf, fetchNextLeaseId, fetchSdRefundsForContainer, submitStage, submitMoveToStage, submitMoveToStageClientToClientPending, submitSendBack, submitSendBackFromBilling, submitVoucherRaised, submitPaymentDone, submitHold } from '../../services/stage.service.js';
-import { lookupContainer, fetchRemarkThread, postRemark, editRemark, removeRemark } from '../../services/offLease.service.js';
+import { lookupContainer, fetchRemarkThread, postRemark, editRemark, removeRemark, saveFinalConfirmationTableData } from '../../services/offLease.service.js';
 import { RejectModal } from '../offLease/RejectModal.jsx';
 import { HoldModal } from './HoldModal.jsx';
 import { RefundSubmitForm } from '../refunds/RefundSubmitForm.jsx';
@@ -803,18 +804,32 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
               )}
 
               {stageNumber === BILLING_STAGE && (
-                <CollapsibleSection title="Reference Data (Stage 1-4)">
-                  <CostReferencePanel
-                    inspectionCost={data?._inspectionCost}
-                    inspectionPoints={data?._inspectionPoints}
-                    machinePoints={data?._machinePoints}
-                    technician={data?._technician}
+                <>
+                  {/* Explicit follow-up 2026-12-04 ("table kyu nahi show ho
+                      raha yah dikh na chhaiye hai") — pulled out of the
+                      collapsed "Reference Data" section below: it was never
+                      rendering invisibly, the section itself was just
+                      collapsed by default. Kept always-visible, not gated
+                      behind a click. */}
+                  <FinalConfirmationTableEditor
+                    containerNo={containerNo}
+                    rowNum={rowNum}
+                    status={data?._finalConfirmationStatus}
+                    table={data?._finalConfirmationTable}
                   />
-                  <TransportInvoiceNote invoice={data?._transportInvoice} />
-                  <InspectionReferenceTable title="Container Inspection Checklist" points={data?._inspectionPoints} />
-                  <InspectionReferenceTable title="Machine Check" points={data?._machinePoints} />
-                  <Stage1DataNote data={data?._stage1Data} />
-                </CollapsibleSection>
+                  <CollapsibleSection title="Reference Data (Stage 1-4)">
+                    <CostReferencePanel
+                      inspectionCost={data?._inspectionCost}
+                      inspectionPoints={data?._inspectionPoints}
+                      machinePoints={data?._machinePoints}
+                      technician={data?._technician}
+                    />
+                    <TransportInvoiceNote invoice={data?._transportInvoice} />
+                    <InspectionReferenceTable title="Container Inspection Checklist" points={data?._inspectionPoints} />
+                    <InspectionReferenceTable title="Machine Check" points={data?._machinePoints} />
+                    <Stage1DataNote data={data?._stage1Data} />
+                  </CollapsibleSection>
+                </>
               )}
 
               {/* Stage 7 (Payment Status, internal 8) — explicit request
@@ -1820,7 +1835,10 @@ export function InspectionReferenceTable({ title, points }) {
           <tr>
             <th>Point</th>
             <th>Good / Damage</th>
-            {anyDamage && <><th>Estimate</th><th>Photo</th><th>Remarks</th></>}
+            {/* Explicit follow-up 2026-12-04 ("sitaram amount and akash sir
+                amount") — Sitaram's Stage 4 estimate and Akash's Stage 4A
+                amount shown as two separate columns, never merged into one. */}
+            {anyDamage && <><th>Sitaram Amount (Estimate)</th><th>Akash Amount</th><th>Photo</th><th>Remarks</th></>}
           </tr>
         </thead>
         <tbody>
@@ -1831,6 +1849,7 @@ export function InspectionReferenceTable({ title, points }) {
               {anyDamage && (
                 <>
                   <td>{p.estimate || '—'}</td>
+                  <td>{p.akashAmount || '—'}</td>
                   <td>{p.photo ? renderCellValue(p.photo) : '—'}</td>
                   <td>{p.remark || '—'}</td>
                 </>
@@ -1870,6 +1889,141 @@ export function Stage1DataNote({ data }) {
         <span className={styles.outstandingValue}>{renderCellValue(data.emailNotification)}</span>
       </div>
     </div>
+  );
+}
+
+/**
+ * Stage 4.5 (Final Confirmation)'s own cost table, fetched into Stage 5's
+ * Reference Data panel — explicit request 2026-12-04 ("idhar hai na same
+ * stge 4.5 ka table dikhe ... par stage 4.5 rahega na woh fetch hona chahiye
+ * samjhe"). Stage 4.5 itself stays the real owner (confirmed: still Final
+ * Confirmation's own Confirm/Send Back decision, not duplicated here) — this
+ * is the SAME table (Repair Estimate/Transport Bill/SD Amount/Outstanding
+ * Amount), editable from both here and FinalConfirmationQueue.jsx, both
+ * saving through the identical saveOffLeaseFinalConfirmationTable(Fast). The
+ * PI / Tax Invoice column is new and lives ONLY here (explicit follow-up
+ * 2026-12-04: "stage 4.5 mai yah nahi rahega" — removed from both
+ * FinalConfirmationQueue.jsx and the Container Detail page's own Stage 4.5
+ * panel) — the existing "Invoice" column stays a static hint ("If Client
+ * Approval = No, create PI..."), this is the actual document, uploadable
+ * from Stage 5 only.
+ *
+ * "Correct Amount? (Shivani)" is also new and Stage 5-only — explicit
+ * follow-up 2026-12-04 ("ek shivani maam ka yes and no karo and amount jo
+ * correct hai tho same amount aaye and wrong hai tho type ka option deo"):
+ * Amount stays read-only (the figure fetched from Stage 4.5/Akash) always —
+ * never editable here. Setting this to 'No' only reveals a separate
+ * "Corrected Amount" input (its own `correctedAmount` field) instead of
+ * letting the typed value overwrite `amount` itself — explicit follow-up
+ * ("stage 4.5 mein amount daalo, stage 5 mein No likh ke alag amount dala
+ * tho rewrite nahi hona chahiye"): Stage 4.5's own queue reads `amount`
+ * only, so it must never change because of a Stage-5-only correction. */
+export function FinalConfirmationTableEditor({ containerNo, rowNum, status, table: initialTable }) {
+  const [table, setTable] = useState(() => (initialTable || []).map((row) => ({ ...row })));
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+
+  // Explicit follow-up 2026-12-04 ("mujhe stage 5 mai bhi dekhna hai alg
+  // stage4.5 nahi fill kiya hai tho bhi") — REVERSED again: shows
+  // independently of Stage 4.5, as soon as the table has rows at all (same
+  // condition the backend seeds it under — Stage 4A Approved).
+  if (!table.length) return null;
+
+  const setField = (i, field, value) => {
+    setSaved(false);
+    setTable((prev) => prev.map((row, idx) => (idx === i ? { ...row, [field]: value } : row)));
+  };
+
+  const uploadFileFor = async (i, field, file) => {
+    try {
+      const url = await uploadStageFile(file);
+      setField(i, field, url);
+    } catch (e) {
+      setError(apiErrorMessage(e));
+    }
+  };
+
+  const save = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await saveFinalConfirmationTableData(containerNo, table, rowNum);
+      setSaved(true);
+    } catch (e) {
+      setError(apiErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <h3 className={styles.sectionTitle}>Final Confirmation (Stage 4.5){status ? ` — ${status}` : ''}</h3>
+      <p className={styles.sectionHint}>
+        Same cost table as Stage 4.5's own Final Confirmation queue (Amount/Client Emails Send/Client
+        Approval/File Upload/Invoice are shared, editable from either place) — PI / Tax Invoice and
+        Shivani's Amount check are only here.
+      </p>
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead>
+            <tr>
+              {['All', 'Amount', 'Correct Amount? (Shivani)', 'Corrected Amount', 'Client Emails Send', 'Client Approval', 'File Upload', 'Invoice', 'PI / Tax Invoice'].map((h) => (
+                <th key={h} style={{ textAlign: 'left', padding: '6px 8px', borderBottom: '1px solid var(--border)' }}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {table.map((row, i) => {
+              return (
+              <tr key={row.key}>
+                <td style={{ padding: '6px 8px' }}>{row.label}</td>
+                <td style={{ padding: '6px 8px' }}>{row.amount || '—'}</td>
+                <td style={{ padding: '6px 8px' }}>
+                  <select value={row.shivaniCorrect} onChange={(e) => setField(i, 'shivaniCorrect', e.target.value)}>
+                    <option value="">—</option>
+                    <option value="Yes">Yes</option>
+                    <option value="No">No</option>
+                  </select>
+                </td>
+                <td style={{ padding: '6px 8px' }}>
+                  <input type="number" step="0.01" value={row.correctedAmount} onChange={(e) => setField(i, 'correctedAmount', e.target.value)} style={{ width: 100 }} />
+                </td>
+                <td style={{ padding: '6px 8px' }}>
+                  <select value={row.clientEmailSent} onChange={(e) => setField(i, 'clientEmailSent', e.target.value)}>
+                    <option value="">—</option>
+                    <option value="Yes">Yes</option>
+                    <option value="No">No</option>
+                  </select>
+                </td>
+                <td style={{ padding: '6px 8px' }}>
+                  <select value={row.clientApproval} onChange={(e) => setField(i, 'clientApproval', e.target.value)}>
+                    <option value="">—</option>
+                    <option value="Yes">Yes</option>
+                    <option value="No">No</option>
+                  </select>
+                </td>
+                <td style={{ padding: '6px 8px' }}>
+                  {row.fileUrl && <div>{renderCellValue(row.fileUrl)}</div>}
+                  <FileUpload label={row.fileUrl ? 'Replace file' : 'Upload file'} onSelected={(file) => uploadFileFor(i, 'fileUrl', file)} />
+                </td>
+                <td style={{ padding: '6px 8px', color: 'var(--text-2)' }}>{row.invoiceNote || '—'}</td>
+                <td style={{ padding: '6px 8px' }}>
+                  {row.piTaxInvoiceUrl && <div>{renderCellValue(row.piTaxInvoiceUrl)}</div>}
+                  <FileUpload label={row.piTaxInvoiceUrl ? 'Replace file' : 'Upload file'} onSelected={(file) => uploadFileFor(i, 'piTaxInvoiceUrl', file)} />
+                </td>
+              </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {error && <p className={styles.error}>{error}</p>}
+      <div className={styles.actions} style={{ justifyContent: 'flex-start', marginTop: 8 }}>
+        <Button size="sm" variant="secondary" loading={busy} onClick={save}>{saved ? 'Saved' : 'Save Table'}</Button>
+      </div>
+    </>
   );
 }
 

@@ -104,6 +104,7 @@ export async function getStageDetail(req, res) {
   // different lease's data for the same container.
   const rowNum = req.query.rn ? parseInt(req.query.rn, 10) : undefined;
   const detail = await offLeaseService.getOffLeaseStageDetail(req.params.containerNo, stage, req.user, rowNum);
+  if (stage === 5) console.log('[DEBUG-4.5-STAGE5]', req.params.containerNo, rowNum, 'fcTableLen=', (detail._finalConfirmationTable || []).length, 'fcStatus=', JSON.stringify(detail._finalConfirmationStatus));
 
   /* Billing Reconciliation needs the transport cost (STAGE-9 Freight Cost)
      and the inspection/repair estimate (Gate-In form's "Estimated repair

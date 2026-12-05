@@ -5,8 +5,8 @@ export async function getData(req, res) {
 }
 
 export async function savePermission(req, res) {
-  const { email, key, value } = req.body;
-  res.json({ message: await rolesService.saveEmailPermission(req.user.email, email, key, value) });
+  const { email, key, value, mode } = req.body;
+  res.json({ message: await rolesService.saveEmailPermission(req.user.email, email, key, value, mode === 'read' ? 'read' : 'write') });
 }
 
 export async function saveSidebar(req, res) {

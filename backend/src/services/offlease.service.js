@@ -85,7 +85,7 @@ import { sendMail } from './email.service.js';
 import { extractFileId, downloadFromDrive } from './googleDrive.service.js';
 import { runAutoApproval } from './approve.service.js';
 import { getCollection } from './mongo.service.js';
-import { getSheetDataFromMongo, getMongoRowsWithKeys, appendMongoMirrorRow } from './mongoSheetData.service.js';
+import { getSheetDataFromMongo, getMongoRowsWithKeys, appendMongoMirrorRow, patchMongoMirrorRowByKey } from './mongoSheetData.service.js';
 import { cacheRemove } from '../utils/memoryCache.js';
 import { enqueueSheetReplay } from './outbox.service.js';
 import { SLA_MS, parseStamp, humanize, budgetLabel } from './offleaseSla.service.js';
@@ -99,6 +99,7 @@ import { sanitizeRemarkHtml } from './offleaseRemarks.service.js';
 import { cacheGetOrLoad } from '../utils/memoryCache.js';
 import { addToNewLeaseQueue } from './newLeaseQueue.service.js';
 import { getAcFmsVoucherForContainer } from './acFmsVoucher.service.js';
+import { logger } from '../utils/logger.js';
 
 /* =============================================
    OFF-LEASE WORKFLOW — 8 STAGES (LMS.js lines 5987-6135)
@@ -659,8 +660,54 @@ const OL_FINAL_CONFIRMATION_TABLE_ROWS = [
 function _seedFinalConfirmationTable() {
   return OL_FINAL_CONFIRMATION_TABLE_ROWS.map((r) => ({
     key: r.key, label: r.label, invoiceNote: r.invoiceNote,
-    amount: '', clientEmailSent: '', clientApproval: '', fileUrl: ''
+    amount: '', clientEmailSent: '', clientApproval: '', fileUrl: '',
+    // PI / Tax Invoice upload — explicit follow-up 2026-12-04 ("ek col yaha
+    // woh add hoga ki PI / tax invoice", then "stage 4.5 mai yah nahi
+    // rahega"): the `invoiceNote` column above was always just a static
+    // hint ("If Client Approval = No, create PI..."); this is the actual
+    // uploaded document, editable from Stage 5's Billing form ONLY (not
+    // FinalConfirmationQueue.jsx — explicitly removed from there).
+    piTaxInvoiceUrl: '',
+    // Shivani's Amount verification — explicit follow-up 2026-12-04 ("ek
+    // shivani maam ka yes and no karo and amount jo correct hai tho same
+    // amount aaye and wrong hai tho type ka option deo"), Stage 5 only
+    // (same precedent as piTaxInvoiceUrl above): Yes/No on whether the
+    // Amount fetched from Stage 4.5 is correct. Blank/'Yes' shows that
+    // Amount read-only (never silently edited); 'No' is the only state that
+    // unlocks a typed correction — see FinalConfirmationTableEditor.jsx's
+    // own doc comment on the frontend.
+    shivaniCorrect: '',
+    // The typed-in correction itself — explicit follow-up 2026-12-04
+    // ("stge4.5 mia amount daal and tsge 5 mai no likhe ke alg amount dala
+    // tho rewrite naho hona chhaiye hai"): kept in its OWN field, separate
+    // from `amount` above, so Shivani's correction in Stage 5 never
+    // overwrites the original Stage 4.5/Akash-sourced `amount` value that
+    // Stage 4.5's own queue still reads and displays.
+    correctedAmount: ''
   }));
+}
+
+/** Shared read for the Final Confirmation table — explicit follow-up
+ *  2026-12-04 ("stage 4.5 rahega na woh fetch hona chahiye"): Stage 5's own
+ *  Billing form now needs this same read (as a reference fetch, same as
+ *  the Container Detail page's finalConfirmation.table and the Final
+ *  Confirmation queue's own row build), so it's factored out once instead
+ *  of a third copy of the same JSON-parse + seed-if-approved-and-empty
+ *  logic. */
+function _readFinalConfirmationTableForRow(row) {
+  let table = [];
+  try { table = JSON.parse(safeStr(row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
+  if (!table.length && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved') {
+    table = _seedFinalConfirmationTable();
+    let apprItems = [];
+    try { apprItems = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { apprItems = []; }
+    const approvedTotal = _olApprovedInspectionTotal(apprItems);
+    if (approvedTotal > 0) {
+      const repairRow = table.find((t) => t.key === 'repairEstimate');
+      if (repairRow) repairRow.amount = String(approvedTotal);
+    }
+  }
+  return table;
 }
 
 /** Sheet-reading-staff convenience columns for Stage 4A — explicit request
@@ -791,6 +838,17 @@ const OL_BILLING_LEDGER_COL = 356;
  *  Deposit (col_310/311) and any other reconciliation adjustment are
  *  applied. */
 const OL_FINAL_PAYABLE_AMOUNT_COL = 357;
+
+/** Stage 5's (Billing Reconciliation) own "SD Refund Amount to Pay" + its
+ *  supporting document — explicit request 2026-12-04 ("sd refunds to pay
+ *  amount and file upload", confirmed as a standalone Stage 5 field, not
+ *  linked to the SD Refunds module's own "Amount to Pay" or to Stage 4.5's
+ *  "SD Amount" row). Appended at the sheet's next-free columns (416-417,
+ *  OL_HEADERS.length at the time), same reasoning OL_BILLING_LEDGER_COL/
+ *  OL_FINAL_PAYABLE_AMOUNT_COL above already use — no write-side wiring
+ *  needed, saveOffLeaseStage(Fast) writes any col_N key generically. */
+const OL_STAGE5_SD_REFUND_AMOUNT_COL = 416;
+const OL_STAGE5_SD_REFUND_FILE_COL = 417;
 
 /** Stage 1A's "Client to Client" decision (alongside Approve/Send Back/
  *  Reject) — the new client this container is going straight to. Added
@@ -1118,10 +1176,34 @@ function _findOlRowByContainer(rows, containerNo) {
 function _resolveOlRow(rows, containerNo, knownRow) {
   if (knownRow != null) {
     const row = rows[knownRow - 2];
-    if (!row || normKey(row[0]) !== normKey(containerNo)) {
-      throw new AppError(`Row ${knownRow} no longer matches ${containerNo} — it may have changed. Refresh and try again.`);
+    if (row && normKey(row[0]) === normKey(containerNo)) return knownRow;
+    // ROW-DRIFT RECOVERY (2026-12-05) — knownRow is captured once (at the
+    // original interactive write, or at Fast-path Mongo-write time for a
+    // background outbox replay — see outbox.service.js's doc comment) and
+    // can go stale by the time this runs against the CURRENT live sheet: a
+    // manual row insert/delete in the live spreadsheet, or just the normal
+    // lag between the Mongo-first write and its replay, shifts every row
+    // below the edit. Confirmed symptom: a Fast-path Stage-1 write landed in
+    // Mongo (the app shows it) but its queued replay kept throwing this same
+    // "no longer matches" error against the drifted live row, so the live
+    // Sheet never got the write — e.g. TRIU6616871/OF0123 (Celon
+    // Laboratories). The 2026-08-31 hardening this touches was about never
+    // silently guessing when a container is ambiguous (two real rows, e.g.
+    // TRIU6681671) — it was never meant to fail on simple drift when the
+    // container is still genuinely unique. So: re-locate by container number
+    // first, and only still throw if that comes back ambiguous (>1) or
+    // missing (0) — the exact cases the original hardening cared about.
+    const recovered = _findOlRowByContainer(rows, containerNo);
+    if (recovered !== -1) {
+      let dupCount = 0;
+      const want = normKey(containerNo);
+      for (let i = 0; i < rows.length; i++) if (normKey(rows[i][0]) === want) dupCount++;
+      if (dupCount === 1) {
+        logger.warn(`[OL-ROW-DRIFT] ${containerNo}: knownRow ${knownRow} no longer matched, recovered at row ${recovered} (unambiguous) — row position drifted since this write was queued.`);
+        return recovered;
+      }
     }
-    return knownRow;
+    throw new AppError(`Row ${knownRow} no longer matches ${containerNo} — it may have changed. Refresh and try again.`);
   }
   const want = normKey(containerNo);
   if (!want) return -1;
@@ -3403,6 +3485,20 @@ export async function getOffLeaseStageDetail(containerNo, stage, user, knownRow)
       // Drive URL, safeStr not fmtCell — see OL_BILLING_LEDGER_COL's own doc comment.
       result[`col_${OL_BILLING_LEDGER_COL}`] = safeStr(row[OL_BILLING_LEDGER_COL]);
       result[`col_${OL_FINAL_PAYABLE_AMOUNT_COL}`] = fmtNumCell(row[OL_FINAL_PAYABLE_AMOUNT_COL]);
+      result[`col_${OL_STAGE5_SD_REFUND_AMOUNT_COL}`] = fmtNumCell(row[OL_STAGE5_SD_REFUND_AMOUNT_COL]);
+      // Drive URL, safeStr not fmtCell — same reasoning as OL_BILLING_LEDGER_COL above.
+      result[`col_${OL_STAGE5_SD_REFUND_FILE_COL}`] = safeStr(row[OL_STAGE5_SD_REFUND_FILE_COL]);
+
+      /* Stage 4.5's own Final Confirmation table, read-only reference —
+         explicit follow-up 2026-12-04 ("idhar hai na same stge 4.5 ka table
+         dikhe ... par stage 4.5 rahega na woh fetch hona chahiye"): Billing
+         Reconciliation wants to SEE the same cost table Stage 4.5 tracks
+         (and edit its PI/Tax Invoice upload from here too — see
+         FinalConfirmationTableEditor.jsx on the frontend), without this
+         becoming a second source of truth — both surfaces save through the
+         exact same saveOffLeaseFinalConfirmationTable(Fast). */
+      result._finalConfirmationTable = _readFinalConfirmationTableForRow(row);
+      result._finalConfirmationStatus = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
 
       result._inspectionEstimateTotal = _olInspectionEstimateTotal(row);
 
@@ -3431,17 +3527,33 @@ export async function getOffLeaseStageDetail(containerNo, stage, user, knownRow)
          date; fmtNumCell for the numeric estimate). Row-only — no bypassDone
          check here, since a container that skipped inspection just has every
          point blank and readPoints' own filter already drops those. */
-      const readInspectionPoints = (defs) => defs.map((p) => ({
+      /* Akash's per-item amount (Stage 4A) alongside Sitaram's own per-item
+         estimate (Stage 4) — explicit follow-up 2026-12-04 ("inspection mai
+         stge 4 mai amount dala sitaram ne approval mai akash ka ne amount
+         dala tho dono table dikhne chahiye ... sitaram amount and akash
+         amount"): both must show side by side, not one replacing the other.
+         Keyed by `item` text within its own section — same section labels
+         _seedInspectionApprovalItems uses ('Inspection' for
+         OL_INSPECTION_POINTS, 'Machine Check' for OL_MACHINE_POINTS) — so an
+         identically-named item in the other section can never collide. */
+      let approvalItemsForAkash = [];
+      try { approvalItemsForAkash = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { approvalItemsForAkash = []; }
+      const akashAmountFor = (section, item) => {
+        const found = approvalItemsForAkash.find((it) => it.section === section && it.item === item);
+        return found ? safeStr(found.akashAmount).trim() : '';
+      };
+      const readInspectionPoints = (defs, section) => defs.map((p) => ({
         n: p.n,
         item: p.item,
         status: safeStr(row[p.status]).trim(),
         estimate: fmtNumCell(row[p.estimate]),
+        akashAmount: akashAmountFor(section, p.item),
         photo: safeStr(row[p.photo]).trim(),
         remark: safeStr(row[p.remark]).trim()
-      })).filter((p) => p.status || p.estimate || p.photo || p.remark);
-      const inspPoints = readInspectionPoints(OL_INSPECTION_POINTS);
+      })).filter((p) => p.status || p.estimate || p.akashAmount || p.photo || p.remark);
+      const inspPoints = readInspectionPoints(OL_INSPECTION_POINTS, 'Inspection');
       result._inspectionPoints = inspPoints.length ? inspPoints : null;
-      const machPoints = readInspectionPoints(OL_MACHINE_POINTS);
+      const machPoints = readInspectionPoints(OL_MACHINE_POINTS, 'Machine Check');
       result._machinePoints = machPoints.length ? machPoints : null;
 
       /* Stage 1's own intimation record (col_10-13), for reference while
@@ -4021,7 +4133,7 @@ export async function markOffLeaseSdRefundRejected(containerNo, offLeaseId) {
   }
 }
 
-export async function saveOffLeaseStage(containerNo, stage, data, userEmail, knownRow, preAssignedLeaseId) {
+export async function saveOffLeaseStage(containerNo, stage, data, userEmail, knownRow, preAssignedLeaseId, preReviewLink) {
   const stageNum = parseInt(stage, 10);
   // AUTO_VR_UTR_ACTOR bypasses the normal per-user check — see its own doc
   // comment: this is a system-initiated write (the VR/UTR auto-fetch
@@ -4199,6 +4311,7 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
        column range) so this is the value that actually lands when both
        apply (a resubmission after rejection that still has no estimate). */
     const autoApprovalStamp = dmyTime(new Date());
+    let reviewLink = '';
     if (stageNum === 3 && autoApproveNoEstimate) {
       cellUpdates.push(
         { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_STATUS_COL)}${rn}`, values: [['Approved']] },
@@ -4219,7 +4332,23 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
       // literal "Pending" label + the no-login review link, both written
       // right into the sheet for staff scanning it directly (see
       // olHeaders.generated.js's own doc comment at these 2 indices).
-      const reviewLink = _mintInspectionApprovalReviewLink(rn, containerNo) || '';
+      //
+      // BUG FOUND AND FIXED 2026-12-05 (explicit report: "the approval link
+      // that is being generated is incorrect in sheet"): preReviewLink, when
+      // the Mongo-first Fast path's enqueued replay is what's calling this
+      // (saveOffLeaseStageFast's own 7th enqueueSheetReplay arg), is REUSED
+      // here instead of minting a brand-new token — same "stamp the SAME
+      // value onto the sheet, never re-derive it" rule preAssignedLeaseId
+      // just above already follows. Before this fix, the Fast path minted
+      // one token into the Mongo mirror (shown instantly in the app/"Copy
+      // Review Link"), then THIS function, replaying moments later, minted a
+      // SECOND, different token into the live Sheet cell, and the mirror
+      // patch below minted a THIRD for Mongo again — three independently
+      // self-signed tokens for the same row, each only as reliable as
+      // whichever one happened to be re-read last. Computed ONCE here and
+      // reused for the mirror patch below too, so every surface (Mongo,
+      // Sheet, the UI) agrees on the exact same link.
+      reviewLink = preReviewLink || _mintInspectionApprovalReviewLink(rn, containerNo) || '';
       cellUpdates.push(
         { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_PENDING_LABEL_COL)}${rn}`, values: [['Pending']] },
         { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REVIEW_LINK_COL)}${rn}`, values: [[reviewLink]] }
@@ -4263,7 +4392,12 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
         mirrored[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = '';
       } else if (stageNum === 3) {
         mirrored[`row.${OL_INSPECTION_APPROVAL_PENDING_LABEL_COL}`] = 'Pending';
-        mirrored[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = _mintInspectionApprovalReviewLink(rn, containerNo) || '';
+        // Reuses the SAME reviewLink already computed and written to the
+        // Sheet above — see that block's own 2026-12-05 doc comment. Minting
+        // a second, different token here (the old behavior) is exactly what
+        // let Mongo and the live Sheet silently disagree on which link was
+        // "the" review link for this row.
+        mirrored[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = reviewLink;
       }
 
       /* Keyed by POSITION, not container number. This sheet's mirror is
@@ -4491,17 +4625,30 @@ export async function saveOffLeaseStageFast(containerNo, stage, data, userEmail,
     patch[`row.${OL_INSPECTION_APPROVAL_ITEMS_COL}`] = '[]';
     patch[`row.${OL_INSPECTION_APPROVAL_PENDING_LABEL_COL}`] = 'Approved';
     patch[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = '';
-  } else if (stageNum === 3) {
+  }
+  // BUG FOUND AND FIXED 2026-12-05 (explicit report: "the approval link that
+  // is being generated is incorrect in sheet") — minted ONCE here, outside
+  // the patch block, so the SAME token can be threaded through to the live
+  // replay below as its own 7th arg (same "never re-derive it" rule
+  // assignedLeaseId already follows via preAssignedLeaseId). Before this
+  // fix, this function minted its own token for Mongo, then the replay
+  // (saveOffLeaseStage, moments later) minted a SECOND, different one for
+  // the live Sheet cell — two independently valid but different links for
+  // the same row, with no way to know which one staff were actually looking
+  // at in the raw spreadsheet.
+  let mintedReviewLink;
+  if (stageNum === 3 && !autoApproveNoEstimateFast) {
+    mintedReviewLink = _mintInspectionApprovalReviewLink(resolvedRow, containerNo) || '';
     patch[`row.${OL_INSPECTION_APPROVAL_PENDING_LABEL_COL}`] = 'Pending';
-    patch[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = _mintInspectionApprovalReviewLink(resolvedRow, containerNo) || '';
+    patch[`row.${OL_INSPECTION_APPROVAL_REVIEW_LINK_COL}`] = mintedReviewLink;
   }
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
-  // assignedLeaseId passed through as the replay's 6th arg — the live
-  // saveOffLeaseStage must stamp this SAME id onto the sheet, never
-  // re-derive one (see saveOffLeaseStage's own preAssignedLeaseId doc
-  // comment).
-  await enqueueSheetReplay('offlease.saveOffLeaseStage', [containerNo, stage, data, userEmail, resolvedRow, assignedLeaseId || undefined], { actor: userEmail });
+  // assignedLeaseId passed through as the replay's 6th arg, mintedReviewLink
+  // as its 7th — the live saveOffLeaseStage must stamp these SAME values
+  // onto the sheet, never re-derive either (see saveOffLeaseStage's own
+  // preAssignedLeaseId doc comment, and its matching preReviewLink one).
+  await enqueueSheetReplay('offlease.saveOffLeaseStage', [containerNo, stage, data, userEmail, resolvedRow, assignedLeaseId || undefined, mintedReviewLink || undefined], { actor: userEmail });
 
   // Same UTR -> Refunds sheet sync as the live saveOffLeaseStage above.
   if (stageNum === 8 && String(payload.col_351 || '').trim()) {
@@ -6570,8 +6717,28 @@ export async function getOffLeaseDashboardData(user) {
        tell "needs confirming" from "was sent back, waiting on Akash"
        without a second queue fetch). */
     const fcStatusRaw = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
-    const pendingFinalConfirmation = safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved' && fcStatusRaw === '';
-    const finalConfirmationSentBack = fcStatusRaw === 'Sent Back';
+    /* BUG FOUND AND FIXED 2026-12-05 — same fix and same reasoning as
+       getOffLeaseFinalConfirmationData's own identical guard (see its doc
+       comment): a container that reached Stage 5 (Final Billing) Completed
+       has unambiguously moved past Final Confirmation already, regardless of
+       whether this status column ever got set — confirmed live, Draeger
+       India's OF0002/OF0003 (already at Stage 6B/Accounts Approval) were
+       still counted in this KPI and still showing in the dashboard's
+       "Stage finalConfirmation" filtered list. */
+    const pastFinalConfirmation = safeStr(row[OL_STAGE_INFO[5].statusCol]).trim() === 'Completed';
+    const pendingFinalConfirmation = !pastFinalConfirmation && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved' && fcStatusRaw === '';
+    const finalConfirmationSentBack = !pastFinalConfirmation && fcStatusRaw === 'Sent Back';
+    /* Explicit follow-up 2026-12-05 ("jo skipped huye hai yah green kyu nahi
+     * hua... na 4.5 hai na pending hi dikhe"): a container caught by the
+     * pastFinalConfirmation guard above (already at Stage 5+) with this
+     * status column still blank was never actually clicked Confirmed — it
+     * bypassed the step entirely (same shape SD Refunds' 6C chip already
+     * uses for a bypassed CEO approval: still shown done/green, title says
+     * "skipped" rather than silently claiming a human confirmed it). A row
+     * where fcStatusRaw is genuinely 'Confirmed' already (the real decision
+     * WAS recorded before this container moved on) is not "skipped" — it's
+     * actually confirmed, so this flag only fires when the column is blank. */
+    const finalConfirmationSkipped = pastFinalConfirmation && fcStatusRaw === '';
 
     /* See the item.billingSendBackNote doc comment below for what this is
        and its known limitation. Declared here (not inline in the push below)
@@ -6654,6 +6821,7 @@ export async function getOffLeaseDashboardData(user) {
       pendingInspectionApproval,
       pendingFinalConfirmation,
       finalConfirmationSentBack,
+      finalConfirmationSkipped,
       /* Every stage THIS ROW is genuinely pending in right now (see the
          pendingByRow doc comment above for why this must be keyed by row,
          not container number), not just the single one currentStageNum
@@ -7504,21 +7672,7 @@ export async function getOffLeaseContainerDetail(containerNo, leaseId, user, kno
           user: safeStr(row[OL_FINAL_CONFIRMATION_USER_COL]).trim(),
           timestamp: safeStr(row[OL_FINAL_CONFIRMATION_TIMESTAMP_COL]).trim(),
           autoApproved: safeStr(row[OL_INSPECTION_APPROVAL_USER_COL]).trim() === 'Auto — No Estimate/Technician Cost',
-          table: (() => {
-            let table = [];
-            try { table = JSON.parse(safeStr(row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
-            if (!table.length && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved') {
-              table = _seedFinalConfirmationTable();
-              let apprItems = [];
-              try { apprItems = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { apprItems = []; }
-              const approvedTotal = _olApprovedInspectionTotal(apprItems);
-              if (approvedTotal > 0) {
-                const repairRow = table.find((t) => t.key === 'repairEstimate');
-                if (repairRow) repairRow.amount = String(approvedTotal);
-              }
-            }
-            return table;
-          })()
+          table: _readFinalConfirmationTableForRow(row)
         }
       } : {}),
       /* Stage 1's own Remark (col_14) — explicit request 2026-11-16 ("remaks
@@ -7841,6 +7995,17 @@ function _verifyInspectionApprovalReviewToken(token, rowNum, containerNo) {
   try {
     payload = verifyJwt(token, env.inspectionApprovalLinkSecret);
   } catch (e) {
+    /* Distinguished 2026-12-05 (explicit report: "the approval link that is
+     * being generated is incorrect in sheet") — logged server-side only
+     * (the user-facing message stays the same generic wording either way,
+     * same as the refund review link's own identical catch) so a genuinely
+     * expired link (TTL run out) can be told apart, in the logs, from a bad
+     * signature — the latter only happens if env.inspectionApprovalLinkSecret
+     * (or its REFUND_REVIEW_SECRET fallback — see that var's own doc
+     * comment in config/env.js) changed value between when this specific
+     * token was minted and now, which invalidates every outstanding link at
+     * once and needs fixing at the env-var level, not in this code. */
+    console.warn(`[INSPECTION-APPROVAL-LINK] verify failed for row ${rowNum}/${containerNo}: ${e?.message || e}`);
     throw accessDenied('This review link is invalid or has expired.');
   }
   if (Number(payload.rowNum) !== Number(rowNum) || safeStr(payload.containerNo).trim() !== safeStr(containerNo).trim()) {
@@ -7863,15 +8028,64 @@ export async function getInspectionApprovalReviewLink(containerNo, knownRow, use
   return link;
 }
 
+/** Rewrites the live Sheet's review-link cell with a freshly minted token —
+ *  outbox replay target for the self-heal in getInspectionApprovalEntryForReview
+ *  below; never called directly. `rowNum` is validated the same way every
+ *  other Off-Lease write is (_resolveOlRow) before anything is written. */
+export async function relinkInspectionApprovalSheetWrite(rowNum, containerNo, newLink) {
+  const { rows } = await getSheetData(OL_SHEET);
+  const rn = _resolveOlRow(rows, containerNo, rowNum);
+  if (rn === -1) return 'OK';
+  await batchUpdateValues([
+    { range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REVIEW_LINK_COL)}${rn}`, values: [[newLink]] }
+  ]);
+  return 'OK';
+}
+
 /** GET for the no-login review page — mirrors getRefundEntryForReview's own
  *  doc comment: reads the Mongo mirror by exact `row_N` key (never a
  *  container-number match — this sheet allows duplicates), never a live
  *  Sheets read on every open. */
 export async function getInspectionApprovalEntryForReview(rowNum, containerNo, token) {
-  _verifyInspectionApprovalReviewToken(token, rowNum, containerNo);
-
   const wantKey = `row_${rowNum - 2}`;
   const found = (await getMongoRowsWithKeys(OL_SHEET)).find((r) => r.key === wantKey);
+
+  try {
+    _verifyInspectionApprovalReviewToken(token, rowNum, containerNo);
+  } catch (verifyErr) {
+    // STALE-LINK SELF-HEAL (2026-12-05, explicit report: "the approval link
+    // ... is incorrect in sheet" / "link not working") — a token can go bad
+    // for reasons that have nothing to do with the entry itself still being
+    // genuinely pending (e.g. the signing secret changed on the server
+    // since this specific token was minted, invalidating every outstanding
+    // link at once — see _verifyInspectionApprovalReviewToken's own doc
+    // comment). Rather than leave Akash stuck re-reading the same dead link
+    // off the sheet forever, if this row/container is still a real, pending
+    // Stage 4A entry, mint a brand-new token under the CURRENT secret and
+    // push it to both Mongo and the live Sheet cell right now — same
+    // Mongo-first + outbox-replay pattern as every other write here. The
+    // requester with the bad link still gets a clear error (this was never
+    // meant to let an unverified token view/approve anything), but the next
+    // time anyone opens the link from the sheet, it will actually work.
+    const row = found?.row;
+    const stillPending = row
+      && safeStr(row[0]).trim() === safeStr(containerNo).trim()
+      && safeStr(row[OL_INSPECTION_APPROVAL_PENDING_LABEL_COL]).trim() === 'Pending';
+    if (stillPending) {
+      try {
+        const freshLink = _mintInspectionApprovalReviewLink(rowNum, containerNo);
+        if (freshLink) {
+          await patchMongoMirrorRowByKey(OL_SHEET, wantKey, { [OL_INSPECTION_APPROVAL_REVIEW_LINK_COL]: freshLink });
+          await enqueueSheetReplay('offlease.relinkInspectionApproval', [rowNum, containerNo, freshLink]);
+        }
+      } catch (healErr) {
+        console.warn(`[INSPECTION-APPROVAL-LINK] self-heal failed for row ${rowNum}/${containerNo}: ${healErr?.message || healErr}`);
+      }
+      throw accessDenied('This link had gone stale. A fresh one was just written to the Off-Lease Tracking sheet for this container — reopen it from there (give it a few seconds to sync) and it will work.');
+    }
+    throw verifyErr;
+  }
+
   if (!found) throw notFound(`Row ${rowNum} not found`);
   const row = found.row;
   if (safeStr(row[0]).trim() !== safeStr(containerNo).trim()) {
@@ -8048,22 +8262,23 @@ export async function getOffLeaseFinalConfirmationData(user, preFetchedSheetData
     const fcStatus = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
     if (fcStatus !== '' && fcStatus !== 'Sent Back') continue; // 'Confirmed' — fully done, drop from both tabs
 
-    let table = [];
-    try { table = JSON.parse(safeStr(row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
-    if (!table.length) {
-      table = _seedFinalConfirmationTable();
-      /* Prefill "Repair Estimate (Inspection)" from Akash's own approved
-         total — explicit request 2026-12-04, see _olApprovedInspectionTotal's
-         own doc comment. Only on first seed (never overwrites a figure the
-         team has since typed/saved themselves). */
-      let apprItems = [];
-      try { apprItems = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { apprItems = []; }
-      const approvedTotal = _olApprovedInspectionTotal(apprItems);
-      if (approvedTotal > 0) {
-        const repairRow = table.find((t) => t.key === 'repairEstimate');
-        if (repairRow) repairRow.amount = String(approvedTotal);
-      }
-    }
+    /* BUG FOUND AND FIXED 2026-12-05 (explicit report: Draeger India's OF0002/
+     * OF0003, already sitting at Stage 6B/Accounts Approval, were still
+     * showing in this "51" Final Confirmation queue): nothing gates Stage 5
+     * (Final Billing) or anything after it on OL_FINAL_CONFIRMATION_STATUS_COL
+     * ever being set (see saveOffLeaseStage/Fast — no such check exists for
+     * stageNum 5), so a container entered before this Stage 4.5 feature
+     * shipped (2026-12-03), or pushed through by any other path, can reach
+     * Stage 6/6A/6B/6C/7/8 while this column stays permanently blank — which
+     * the check above alone reads as "still pending Final Confirmation"
+     * forever. Stage 5 (Final Billing, OL_STAGE_INFO[5]) already being
+     * Completed is unambiguous proof the container moved on regardless of
+     * this status column, since every later stage (6/7/8) requires Stage 5
+     * complete first — so that alone is enough to exclude it here, without
+     * needing to separately check each later stage's own status column. */
+    if (safeStr(row[OL_STAGE_INFO[5].statusCol]).trim() === 'Completed') continue;
+
+    const table = _readFinalConfirmationTableForRow(row);
 
     finalData.push({
       container: safeStr(row[0]),

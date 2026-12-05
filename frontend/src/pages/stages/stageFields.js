@@ -430,7 +430,14 @@ export const STAGE_FIELDS = {
     // see OL_BILLING_LEDGER_COL/OL_FINAL_PAYABLE_AMOUNT_COL's doc comments
     // in offlease.service.js.
     { key: 'col_356', label: 'Ledger', type: 'file', required: true },
-    { key: 'col_357', label: 'Final Payable Amount (post adjustment, if any)', type: 'number', required: true }
+    { key: 'col_357', label: 'Final Payable Amount (post adjustment, if any)', type: 'number', required: true },
+    // col_416/417, not part of this stage's own 305-316 range — standalone
+    // field, explicit request 2026-12-04 ("sd refunds to pay amount and
+    // file upload"). See OL_STAGE5_SD_REFUND_AMOUNT_COL's own doc comment
+    // in offlease.service.js — unrelated to the SD Refunds module's own
+    // "Amount to Pay" or Stage 4.5's "SD Amount" row.
+    { key: 'col_416', label: 'SD Refund Amount to Pay', type: 'number' },
+    { key: 'col_417', label: 'SD Refund Document', type: 'file' }
   ],
 
   6: [

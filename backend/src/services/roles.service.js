@@ -28,8 +28,9 @@ import { PERMISSION_KEYS, SIDEBAR_KEYS } from '../config/permissions.config.js';
 import { safeStr } from '../utils/format.js';
 import { cacheRemove, cacheGetOrLoad } from '../utils/memoryCache.js';
 import { accessDenied } from '../utils/AppError.js';
-import { getSheetDataFromMongo, patchMongoMirrorRow, upsertMongoMirrorRowByKey, softDeleteMongoMirrorByKey } from './mongoSheetData.service.js';
+import { getSheetDataFromMongo, patchMongoMirrorRow, patchMongoMirrorRowByKey, upsertMongoMirrorRowByKey, softDeleteMongoMirrorByKey } from './mongoSheetData.service.js';
 import { normalizeKey } from '../config/mongoSheetMapping.js';
+import { enqueueSheetReplay } from './outbox.service.js';
 
 /**
  * MONGO-FIRST (restored again — see loadTeamPermTable/loadSidebarTable's own
@@ -47,7 +48,27 @@ import { normalizeKey } from '../config/mongoSheetMapping.js';
 
 const TEAM_SHEET = SHEETS.TEAM_ACCOUNTS;
 const SIDEBAR_SHEET = SHEETS.SIDEBAR_ACCESS;
-const TEAM_HEADER = ['Email', 'Name', 'All Access', ...PERMISSION_KEYS.map((p) => p.label)];
+/* READ/WRITE SPLIT (2026-12-05, explicit request — "ismia hai na read and
+   write ka bhi, ka yah deo proper table mai"): each permission key used to be
+   a single bit (gates the action itself — "write"). A second bit, "Read"
+   (view-only visibility, no ability to act), is added per key so the admin
+   grid can grant either independently. Appended as a WHOLE SECOND BLOCK after
+   every existing write column, never interleaved — PERMISSION_KEYS is read
+   POSITIONALLY against the live sheet (see that file's own header comment),
+   so inserting a Read column next to its Write column would shift every
+   later key's column and silently corrupt existing grants. Appending instead
+   lets the same self-heal _ensureTeamHeaderWidth below pick this up on an
+   already-seeded live sheet exactly like every other past column addition.
+   Every existing WRITE column's position is completely untouched — zero risk
+   to dynamicHasPermission/hasDirectPermission or any of the 40+ canAct()
+   call sites across the app, which only ever read the write bit. */
+const TEAM_HEADER = [
+  'Email', 'Name', 'All Access',
+  ...PERMISSION_KEYS.map((p) => p.label),
+  ...PERMISSION_KEYS.map((p) => `${p.label} (Read)`)
+];
+const TEAM_WRITE_BASE = 3;
+const TEAM_READ_BASE = 3 + PERMISSION_KEYS.length;
 const SIDEBAR_HEADER = ['Email', ...SIDEBAR_KEYS.map((p) => p.label)];
 
 /**
@@ -236,7 +257,14 @@ export async function ensureRolesSeeded() {
     await insertSheetIfMissing(SIDEBAR_SHEET, SIDEBAR_HEADER);
 
     const seed = accessSeedData();
-    const teamRows = seed.map((r) => [r.email, '', r.allAccess, ...PERMISSION_KEYS.map((p) => !!r.perms[p.key])]);
+    // Read defaults false for every seed account — same "no baseline" rule
+    // the write half already follows; an admin opts a given email into
+    // read-only visibility explicitly, same as any other grant.
+    const teamRows = seed.map((r) => [
+      r.email, '', r.allAccess,
+      ...PERMISSION_KEYS.map((p) => !!r.perms[p.key]),
+      ...PERMISSION_KEYS.map(() => false)
+    ]);
     const sidebarRows = seed.map((r) => [r.email, ...SIDEBAR_KEYS.map(() => true)]);
 
     for (const row of teamRows) {
@@ -289,8 +317,12 @@ export async function loadTeamPermTable() {
       const email = safeStr(row[0]).trim().toLowerCase();
       if (!email) continue;
       const perms = {};
-      PERMISSION_KEYS.forEach((p, k) => { perms[p.key] = row[3 + k] === true; });
-      out[email] = { name: safeStr(row[1]), allAccess: row[2] === true, perms };
+      const permsRead = {};
+      PERMISSION_KEYS.forEach((p, k) => {
+        perms[p.key] = row[TEAM_WRITE_BASE + k] === true;
+        permsRead[p.key] = row[TEAM_READ_BASE + k] === true;
+      });
+      out[email] = { name: safeStr(row[1]), allAccess: row[2] === true, perms, permsRead };
     }
     return out;
   });
@@ -457,12 +489,57 @@ async function findRowIndexByEmail(sheetName, email) {
   return -1;
 }
 
-export async function saveEmailPermission(callerEmail, email, key, value) {
+/* MONGO-FIRST — explicit report 2026-12-05 (screenshot: toggling a Roles &
+   Access checkbox surfaced a raw "Google Sheets API rate limit was hit"
+   error banner, blocking the admin from saving at all): these four writes
+   used to resolve the row and write the cell on LIVE Sheets synchronously,
+   in the request path, before ever touching the Mongo mirror — the one
+   corner of the app that had NOT yet gotten the Mongo-first + outbox-replay
+   treatment every other domain already has (offlease.service.js,
+   offleaseRemarks.service.js, refunds.service.js, newLeaseQueue.service.js;
+   see outboxRegistry.js's own header comment — roles was always next in
+   line). Same fix, same shape: patch the Mongo mirror (what
+   loadTeamPermTable/loadSidebarTable already read from) directly by its
+   known natural key — TEAM_ACCOUNTS/SIDEBAR_ACCESS are both keyed by
+   normalized email (mongoSheetMapping.js), so no live-Sheets read is needed
+   to find the row at all — and return at once; the real live-Sheets write is
+   queued for the outbox worker (jobs/outboxWorker.js, ~7s poll) to replay
+   once quota allows, via the renamed *SheetWrite functions below (registered
+   in jobs/outboxRegistry.js). patchMongoMirrorRowByKey is NOT best-effort —
+   unlike the live write's own patchMongoMirrorRow call, nothing has reached
+   Sheets yet at this point, so a failure here must still surface (e.g. a
+   genuinely unknown email), exactly like the old "Email not found" error did. */
+/** mode: 'write' (default, the original action-gating bit — unchanged
+ *  behavior for every existing caller that doesn't pass one) or 'read'
+ *  (the new view-only bit, appended block — see TEAM_HEADER's own comment).
+ *  'allAccess' ignores mode entirely — it's a single bypass-everything bit,
+ *  same as before. */
+function _teamPermCol0(key, mode) {
+  if (key === 'allAccess') return 2;
+  const idx = PERMISSION_KEYS.findIndex((p) => p.key === key);
+  if (idx === -1) throw new Error('Unknown permission key');
+  return (mode === 'read' ? TEAM_READ_BASE : TEAM_WRITE_BASE) + idx;
+}
+
+export async function saveEmailPermission(callerEmail, email, key, value, mode = 'write') {
   await assertRolesAdmin(callerEmail);
   email = safeStr(email).trim().toLowerCase();
-  const keys = PERMISSION_KEYS.map((p) => p.key);
-  if (key !== 'allAccess' && !keys.includes(key)) throw new Error('Unknown permission key');
-  const col0 = key === 'allAccess' ? 2 : 3 + keys.indexOf(key);
+  const col0 = _teamPermCol0(key, mode);
+
+  await patchMongoMirrorRowByKey(TEAM_SHEET, normalizeKey(TEAM_SHEET, email), { [col0]: !!value });
+  clearRolesCache();
+  await enqueueSheetReplay('roles.saveEmailPermission', [callerEmail, email, key, value, mode], { actor: callerEmail });
+  return 'OK';
+}
+
+/** The outbox replay target for saveEmailPermission above (registered in
+ *  jobs/outboxRegistry.js) — the real live-Sheets write only; the Mongo
+ *  mirror is already patched above. Resolves the row fresh from a live
+ *  read, same as every other replay target in this codebase. */
+export async function saveEmailPermissionSheetWrite(callerEmail, email, key, value, mode = 'write') {
+  await assertRolesAdmin(callerEmail);
+  email = safeStr(email).trim().toLowerCase();
+  const col0 = _teamPermCol0(key, mode);
 
   await withSheetLock(TEAM_SHEET, async () => {
     const targetRow = await findRowIndexByEmail(TEAM_SHEET, email);
@@ -474,9 +551,6 @@ export async function saveEmailPermission(callerEmail, email, key, value) {
       { key: normalizeKey(TEAM_SHEET, email) }
     );
   });
-
-  clearRolesCache();
-  return 'OK';
 }
 
 export async function saveEmailSidebar(callerEmail, email, key, value) {
@@ -485,6 +559,20 @@ export async function saveEmailSidebar(callerEmail, email, key, value) {
   const keys = SIDEBAR_KEYS.map((p) => p.key);
   const idx = keys.indexOf(key);
   if (idx === -1) throw new Error('Unknown sidebar key');
+
+  await patchMongoMirrorRowByKey(SIDEBAR_SHEET, normalizeKey(SIDEBAR_SHEET, email), { [1 + idx]: !!value });
+  clearRolesCache();
+  await enqueueSheetReplay('roles.saveEmailSidebar', [callerEmail, email, key, value], { actor: callerEmail });
+  return 'OK';
+}
+
+/** The outbox replay target for saveEmailSidebar above — same shape as
+ *  saveEmailPermissionSheetWrite's own doc comment. */
+export async function saveEmailSidebarSheetWrite(callerEmail, email, key, value) {
+  await assertRolesAdmin(callerEmail);
+  email = safeStr(email).trim().toLowerCase();
+  const keys = SIDEBAR_KEYS.map((p) => p.key);
+  const idx = keys.indexOf(key);
 
   await withSheetLock(SIDEBAR_SHEET, async () => {
     const targetRow = await findRowIndexByEmail(SIDEBAR_SHEET, email);
@@ -496,9 +584,6 @@ export async function saveEmailSidebar(callerEmail, email, key, value) {
       { key: normalizeKey(SIDEBAR_SHEET, email) }
     );
   });
-
-  clearRolesCache();
-  return 'OK';
 }
 
 export async function addTeamAccount(callerEmail, email, name) {
@@ -509,37 +594,61 @@ export async function addTeamAccount(callerEmail, email, name) {
   const table = await loadTeamPermTable();
   if (table[email]) throw new Error(`Email already exists: ${email}`);
 
-  const tRow = [email, name, false, ...PERMISSION_KEYS.map(() => false)];
-  await withSheetLock(TEAM_SHEET, () => appendRow(TEAM_SHEET, tRow));
+  const tRow = [email, name, false, ...PERMISSION_KEYS.map(() => false), ...PERMISSION_KEYS.map(() => false)];
   await upsertMongoMirrorRowByKey(TEAM_SHEET, normalizeKey(TEAM_SHEET, email), tRow);
 
   const sRow = [email, ...SIDEBAR_KEYS.map(() => true)];
-  await withSheetLock(SIDEBAR_SHEET, () => appendRow(SIDEBAR_SHEET, sRow));
   await upsertMongoMirrorRowByKey(SIDEBAR_SHEET, normalizeKey(SIDEBAR_SHEET, email), sRow);
 
   clearRolesCache();
+  await enqueueSheetReplay('roles.addTeamAccount', [callerEmail, email, name], { actor: callerEmail });
   return 'OK';
+}
+
+/** The outbox replay target for addTeamAccount above — the real live-Sheets
+ *  appends only; the Mongo mirror is already upserted above. */
+export async function addTeamAccountSheetWrite(callerEmail, email, name) {
+  await assertRolesAdmin(callerEmail);
+  email = safeStr(email).trim().toLowerCase();
+  name = safeStr(name).trim();
+
+  const tRow = [email, name, false, ...PERMISSION_KEYS.map(() => false), ...PERMISSION_KEYS.map(() => false)];
+  await withSheetLock(TEAM_SHEET, () => appendRow(TEAM_SHEET, tRow));
+
+  const sRow = [email, ...SIDEBAR_KEYS.map(() => true)];
+  await withSheetLock(SIDEBAR_SHEET, () => appendRow(SIDEBAR_SHEET, sRow));
 }
 
 export async function removeTeamAccount(callerEmail, email) {
   await assertRolesAdmin(callerEmail);
   email = safeStr(email).trim().toLowerCase();
 
-  let tFound = false;
-  await withSheetLock(TEAM_SHEET, async () => {
-    const targetRow = await findRowIndexByEmail(TEAM_SHEET, email);
-    if (targetRow !== -1) { tFound = true; await deleteRows(TEAM_SHEET, [targetRow]); }
-  });
-  if (tFound) await softDeleteMongoMirrorByKey(TEAM_SHEET, normalizeKey(TEAM_SHEET, email));
+  const table = await loadTeamPermTable();
+  if (!table[email]) throw new Error(`Email not found: ${email}`);
 
-  let sFound = false;
-  await withSheetLock(SIDEBAR_SHEET, async () => {
-    const targetRow = await findRowIndexByEmail(SIDEBAR_SHEET, email);
-    if (targetRow !== -1) { sFound = true; await deleteRows(SIDEBAR_SHEET, [targetRow]); }
-  });
-  if (sFound) await softDeleteMongoMirrorByKey(SIDEBAR_SHEET, normalizeKey(SIDEBAR_SHEET, email));
+  await softDeleteMongoMirrorByKey(TEAM_SHEET, normalizeKey(TEAM_SHEET, email));
+  await softDeleteMongoMirrorByKey(SIDEBAR_SHEET, normalizeKey(SIDEBAR_SHEET, email));
 
   clearRolesCache();
-  if (!tFound) throw new Error(`Email not found: ${email}`);
+  await enqueueSheetReplay('roles.removeTeamAccount', [callerEmail, email], { actor: callerEmail });
   return 'OK';
+}
+
+/** The outbox replay target for removeTeamAccount above — the real
+ *  live-Sheets row deletes only; the Mongo mirror is already soft-deleted
+ *  above. Resolves rows fresh from a live read, same as every other replay
+ *  target in this codebase. */
+export async function removeTeamAccountSheetWrite(callerEmail, email) {
+  await assertRolesAdmin(callerEmail);
+  email = safeStr(email).trim().toLowerCase();
+
+  await withSheetLock(TEAM_SHEET, async () => {
+    const targetRow = await findRowIndexByEmail(TEAM_SHEET, email);
+    if (targetRow !== -1) await deleteRows(TEAM_SHEET, [targetRow]);
+  });
+
+  await withSheetLock(SIDEBAR_SHEET, async () => {
+    const targetRow = await findRowIndexByEmail(SIDEBAR_SHEET, email);
+    if (targetRow !== -1) await deleteRows(SIDEBAR_SHEET, [targetRow]);
+  });
 }

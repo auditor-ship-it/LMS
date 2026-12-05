@@ -13,5 +13,6 @@ const router = Router();
 router.use(requireAuth);
 
 router.get('/', asyncHandler(syncStatusController.status));
+router.post('/:id/retry', asyncHandler(syncStatusController.retry));
 
 export default router;

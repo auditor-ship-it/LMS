@@ -1,8 +1,12 @@
+import { useState } from 'react';
 import { PageHeader, Card, Button, ErrorState, EmptyState } from '../../components/ui/index.js';
 import { SkeletonTable } from '../../components/ui/Skeleton.jsx';
 import { useAsync } from '../../hooks/useAsync.js';
-import { fetchSyncStatus } from '../../services/syncStatus.service.js';
+import { apiErrorMessage } from '../../shared/auth/index.js';
+import { fetchSyncStatus, retrySyncStatusEntry } from '../../services/syncStatus.service.js';
 import styles from './SyncStatusPage.module.css';
+
+const RETRYABLE = new Set(['dead', 'skipped', 'failed']);
 
 const STATUS_TONE = { pending: 'textInfo', processing: 'textInfo', failed: 'textWarn', dead: 'textBad', skipped: 'textWarn', done: 'textOk' };
 
@@ -37,6 +41,22 @@ export function SyncStatusPage() {
   const counts = data?.counts || {};
   const entries = data?.entries || [];
   const needsAttention = (counts.failed || 0) + (counts.dead || 0) + (counts.processing || 0) + (counts.skipped || 0);
+  const [retrying, setRetrying] = useState(null); // entry id currently retrying
+  const [retryMsg, setRetryMsg] = useState(null); // { type: 'error'|'success', text }
+
+  const handleRetry = async (id) => {
+    setRetrying(id);
+    setRetryMsg(null);
+    try {
+      await retrySyncStatusEntry(id);
+      setRetryMsg({ type: 'success', text: 'Requeued — should sync within a few seconds.' });
+      reload();
+    } catch (e) {
+      setRetryMsg({ type: 'error', text: apiErrorMessage(e) });
+    } finally {
+      setRetrying(null);
+    }
+  };
 
   return (
     <>
@@ -46,6 +66,9 @@ export function SyncStatusPage() {
         actions={<Button variant="secondary" size="sm" onClick={reload}>Refresh</Button>}
       />
       <Card>
+        {retryMsg && (
+          <p className={retryMsg.type === 'error' ? styles.countBad : styles.hint}>{retryMsg.text}</p>
+        )}
         {error && <ErrorState message={error} onRetry={reload} />}
         {!error && loading && <SkeletonTable columns={5} rows={8} />}
         {!error && !loading && (
@@ -73,6 +96,7 @@ export function SyncStatusPage() {
                         <th>Attempts</th>
                         <th>Last Error</th>
                         <th>Created</th>
+                        <th></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -85,6 +109,13 @@ export function SyncStatusPage() {
                           <td>{e.attempts}/{e.maxAttempts}</td>
                           <td className={styles.errCell}>{e.lastError || '—'}</td>
                           <td>{fmtWhen(e.createdAt)}</td>
+                          <td>
+                            {RETRYABLE.has(e.status) && (
+                              <Button variant="secondary" size="sm" disabled={retrying === e.id} onClick={() => handleRetry(e.id)}>
+                                {retrying === e.id ? 'Retrying…' : 'Retry'}
+                              </Button>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>

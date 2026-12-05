@@ -1036,10 +1036,10 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
     setTable((prev) => prev.map((row, idx) => (idx === i ? { ...row, [field]: value } : row)));
   };
 
-  const uploadFileFor = async (i, file) => {
+  const uploadFileFor = async (i, field, file) => {
     try {
       const url = await uploadStageFile(file);
-      setTableField(i, 'fileUrl', url);
+      setTableField(i, field, url);
     } catch (e) {
       setError(apiErrorMessage(e));
     }
@@ -1132,7 +1132,7 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
                       {!readOnly && (
                         <FileUpload
                           label={row.fileUrl ? 'Replace file' : 'Upload file'}
-                          onSelected={(file) => uploadFileFor(i, file)}
+                          onSelected={(file) => uploadFileFor(i, 'fileUrl', file)}
                         />
                       )}
                     </td>

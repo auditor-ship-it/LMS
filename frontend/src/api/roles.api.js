@@ -8,14 +8,19 @@ import { apiClient } from '../shared/auth/index.js';
  * GET /api/roles response shape:
  *   { emails: string[],
  *     permKeys: [{key,label}], sidebarKeys: [{key,label}],
- *     emailPerms: { [email]: { name, allAccess, perms: {[key]:bool} } },
+ *     emailPerms: { [email]: { name, allAccess, perms: {[key]:bool}, permsRead: {[key]:bool} } },
  *     emailSidebar: { [email]: {[key]:bool} },
  *     team: [{email,name}] }
+ *
+ * permsRead (added 2026-12-05) is the new view-only bit, independent per key
+ * from the original action-gating bit (perms) — see mode below.
  */
 export const getRolesAndAccessData = () => apiClient.get('/roles').then((r) => r.data);
 
-export const saveEmailPermission = (email, key, value) =>
-  apiClient.post('/roles/permission', { email, key, value }).then((r) => r.data);
+/** mode: 'write' (default — the original action-gating bit) or 'read' (the
+ *  new view-only bit). */
+export const saveEmailPermission = (email, key, value, mode = 'write') =>
+  apiClient.post('/roles/permission', { email, key, value, mode }).then((r) => r.data);
 
 export const saveEmailSidebar = (email, key, value) =>
   apiClient.post('/roles/sidebar', { email, key, value }).then((r) => r.data);
