@@ -347,4 +347,12 @@ export const OL_HEADERS = [
      (saveOffLeaseInspectionApprovalAction(Fast)). Keep these 2 entries if
      this file is ever regenerated from the live header row. */
   "Inspection Approval Pending Status", "Inspection Approval Review Link",
+  /* Indices 416-417 — added 2026-12-04, explicit request ("sd refunds to
+     pay amount and file upload", confirmed as a standalone Stage 5 field,
+     unrelated to the SD Refunds module's own "Amount to Pay" or Stage 4.5's
+     "SD Amount" row). Plain Stage 5 (Billing Reconciliation) form fields,
+     same as OL_BILLING_LEDGER_COL/OL_FINAL_PAYABLE_AMOUNT_COL above — no
+     special write-side handling needed. Keep these 2 entries if this file
+     is ever regenerated from the live header row. */
+  "Stage 5 SD Refund Amount To Pay", "Stage 5 SD Refund Document",
 ];

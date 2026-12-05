@@ -10,8 +10,8 @@ import {
 export async function fetchRolesAndAccess() {
   return getRolesAndAccessData();
 }
-export async function setEmailPermission(email, key, value) {
-  return saveEmailPermission(email, key, value);
+export async function setEmailPermission(email, key, value, mode = 'write') {
+  return saveEmailPermission(email, key, value, mode);
 }
 export async function setEmailSidebar(email, key, value) {
   return saveEmailSidebar(email, key, value);

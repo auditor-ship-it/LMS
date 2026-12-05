@@ -12,7 +12,8 @@ import {
   saveOffLeaseHold, saveOffLeaseSendBackToStage1, saveOffLeaseSendRejectedToStage1, saveOffLeaseVoucherRaised,
   saveOffLeaseSendBackFromApproval, addToOffLeaseTrackingSheetWrite, saveOffLeasePaymentDone,
   saveOffLeaseInspectionApprovalAction, saveOffLeaseFinalConfirmationAction, saveOffLeaseSendBackFromBilling,
-  saveOffLeaseMoveToStageClientToClientPending, saveOffLeaseApprovalClientToClient, saveOffLeaseFinalConfirmationTable
+  saveOffLeaseMoveToStageClientToClientPending, saveOffLeaseApprovalClientToClient, saveOffLeaseFinalConfirmationTable,
+  relinkInspectionApprovalSheetWrite
 } from '../services/offlease.service.js';
 import { saveExpiryAction, completeDocumentStage, saveExpiryRemark, sendExpiryToPending, saveRenewalDraft, completeDocStage, decideRenewalApproval } from '../services/expiry.service.js';
 import { writeHistoryRowToSheet } from '../services/poAgreementHistory.service.js';
@@ -24,6 +25,9 @@ import {
 } from '../services/verify.service.js';
 import { completeNewLeaseEntrySheetWrite } from '../services/newLeaseQueue.service.js';
 import { saveApproveLeaseByContainer } from '../services/approve.service.js';
+import {
+  saveEmailPermissionSheetWrite, saveEmailSidebarSheetWrite, addTeamAccountSheetWrite, removeTeamAccountSheetWrite
+} from '../services/roles.service.js';
 
 export const OUTBOX_REGISTRY = {
   'offlease.saveOffLeaseStage': saveOffLeaseStage,
@@ -43,6 +47,7 @@ export const OUTBOX_REGISTRY = {
   'offlease.saveOffLeaseSendBackFromBilling': saveOffLeaseSendBackFromBilling,
   'offlease.saveOffLeaseMoveToStageClientToClientPending': saveOffLeaseMoveToStageClientToClientPending,
   'offlease.saveOffLeaseApprovalClientToClient': saveOffLeaseApprovalClientToClient,
+  'offlease.relinkInspectionApproval': relinkInspectionApprovalSheetWrite,
   'expiry.saveExpiryAction': saveExpiryAction,
   'expiry.completeDocumentStage': completeDocumentStage,
   'expiry.saveExpiryRemark': saveExpiryRemark,
@@ -65,7 +70,11 @@ export const OUTBOX_REGISTRY = {
   'verify.uploadAndSaveVerifyDocument': uploadAndSaveVerifyDocument,
   'verify.saveVerifyDocument': saveVerifyDocument,
   'newLeaseQueue.completeNewLeaseEntrySheetWrite': completeNewLeaseEntrySheetWrite,
-  'approve.saveApproveLeaseByContainer': saveApproveLeaseByContainer
+  'approve.saveApproveLeaseByContainer': saveApproveLeaseByContainer,
+  'roles.saveEmailPermission': saveEmailPermissionSheetWrite,
+  'roles.saveEmailSidebar': saveEmailSidebarSheetWrite,
+  'roles.addTeamAccount': addTeamAccountSheetWrite,
+  'roles.removeTeamAccount': removeTeamAccountSheetWrite
 };
 
 export function resolveReplay(kind) {

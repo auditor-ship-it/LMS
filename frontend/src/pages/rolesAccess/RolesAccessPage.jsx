@@ -6,11 +6,13 @@ import * as rolesService from '../../services/roles.service.js';
 import { AddAccountForm } from './AddAccountForm.jsx';
 import { PermissionGrid } from './PermissionGrid.jsx';
 import { SidebarGrid } from './SidebarGrid.jsx';
+import { PersonPermissionTable, PersonSidebarTable } from './PersonPermissionTable.jsx';
 import styles from './RolesAccessPage.module.css';
 
 const SUB_TABS = [
   { key: 'team', label: 'Team accounts' },
-  { key: 'grid', label: 'Access Grid' }
+  { key: 'grid', label: 'Access Grid' },
+  { key: 'person', label: 'By Person' }
 ];
 
 /**
@@ -25,6 +27,7 @@ export function RolesAccessPage() {
   const [error, setError] = useState('');
   const [forbidden, setForbidden] = useState(false);
   const [subTab, setSubTab] = useState('team');
+  const [selectedEmail, setSelectedEmail] = useState('');
   const [removeTarget, setRemoveTarget] = useState(null); // { email, name }
   const [removeBusy, setRemoveBusy] = useState(false);
   const [toast, setToast] = useState(null);
@@ -52,17 +55,22 @@ export function RolesAccessPage() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const handleTogglePerm = async (email, key, value) => {
+  const handleTogglePerm = async (email, key, value, mode = 'write') => {
     setData((prev) => {
       if (!prev) return prev;
-      const acct = prev.emailPerms[email] || { name: '', allAccess: false, perms: {} };
-      const nextAcct = key === 'allAccess'
-        ? { ...acct, allAccess: value }
-        : { ...acct, perms: { ...acct.perms, [key]: value } };
+      const acct = prev.emailPerms[email] || { name: '', allAccess: false, perms: {}, permsRead: {} };
+      let nextAcct;
+      if (key === 'allAccess') {
+        nextAcct = { ...acct, allAccess: value };
+      } else if (mode === 'read') {
+        nextAcct = { ...acct, permsRead: { ...acct.permsRead, [key]: value } };
+      } else {
+        nextAcct = { ...acct, perms: { ...acct.perms, [key]: value } };
+      }
       return { ...prev, emailPerms: { ...prev.emailPerms, [email]: nextAcct } };
     });
     try {
-      await rolesService.setEmailPermission(email, key, value);
+      await rolesService.setEmailPermission(email, key, value, mode);
     } catch (e) {
       setToast({ type: 'error', text: apiErrorMessage(e) });
       load(); // revert to server truth
@@ -208,6 +216,50 @@ export function RolesAccessPage() {
                 />
               </Card>
             </>
+          )}
+
+          {subTab === 'person' && (
+            <Card title="Pick a name — same access as the Access Grid, Read + Write shown separately">
+              <div className={styles.personLayout}>
+                <div className={styles.personList}>
+                  <table className={styles.personListTable}>
+                    <tbody>
+                      {data.team.map((t) => (
+                        <tr
+                          key={t.email}
+                          className={selectedEmail === t.email ? styles.personListRowActive : undefined}
+                          onClick={() => setSelectedEmail(t.email)}
+                        >
+                          <td>
+                            {t.name || t.email}
+                            {t.name && <span className={styles.rowLabelHint}>{t.email}</span>}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className={styles.personDetail}>
+                  <PersonPermissionTable
+                    email={selectedEmail}
+                    permKeys={data.permKeys}
+                    acct={data.emailPerms[selectedEmail]}
+                    onToggle={handleTogglePerm}
+                  />
+                  {selectedEmail && (
+                    <div className={styles.personSidebarBlock}>
+                      <h4 className={styles.personSidebarHeading}>Sidebar — what this email sees in the menu</h4>
+                      <PersonSidebarTable
+                        email={selectedEmail}
+                        sidebarKeys={data.sidebarKeys}
+                        vis={data.emailSidebar[selectedEmail]}
+                        onToggle={handleToggleSidebar}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            </Card>
           )}
         </>
       )}

@@ -79,13 +79,27 @@ export function buildChips(item, refundEntry, tatRecord) {
        request 2026-11-14 ("send back data show for this stge 5"): surface
        it on the chip's own hover title too, not just the banner below. */
     const sentBackNote = stage.number === 1 && !s?.done && s?.remark ? s.remark : '';
+    /* Explicit follow-up 2026-12-05 ("yah sab skipped huye hai tho grey kyu
+     * dikh raha hai, usko blue [kardo]"): _classifyOffLeaseStages
+     * (offlease.service.js) already computes `impliedDone` on every stage —
+     * one with no real status of its own, but sitting before the LAST stage
+     * that genuinely does have one, so it must have been satisfied somehow
+     * even though this function can't reconstruct exactly how (e.g. SD
+     * Refunds/Payment Status never touched by the app because the container
+     * was fully closed out before those stages existed, or any other gap in
+     * this row's own history). That flag was computed but never read here —
+     * such a stage still fell through to plain 'future' (grey, "not reached
+     * yet"), when it has actually already been passed. Treated the same as
+     * `done` for tone (blue), but the title says "skipped" rather than
+     * falsely claiming a real completion timestamp exists. */
+    const skipped = !s?.done && !!s?.impliedDone;
     return {
       key: `s${stage.number}`,
       label: String(stage.display),
-      title: `Stage ${stage.display} · ${stage.label}${s?.done ? ` — completed ${formatActionTimestamp(s.timestamp)}`.trimEnd() : sentBackNote ? ` — Sent back: ${sentBackNote}` : ' — pending'}${tatSuffix(tatRecord, TAT_KEY_BY_INTERNAL[stage.number])}`,
+      title: `Stage ${stage.display} · ${stage.label}${s?.done ? ` — completed ${formatActionTimestamp(s.timestamp)}`.trimEnd() : skipped ? ' — skipped' : sentBackNote ? ` — Sent back: ${sentBackNote}` : ' — pending'}${tatSuffix(tatRecord, TAT_KEY_BY_INTERNAL[stage.number])}`,
       tab: `stage${stage.number}`,
       stageNumber: stage.number,
-      tone: s?.done ? 'done' : item.currentStageNum === stage.number ? 'current' : 'future'
+      tone: (s?.done || skipped) ? 'done' : item.currentStageNum === stage.number ? 'current' : 'future'
     };
   };
 
@@ -108,28 +122,38 @@ export function buildChips(item, refundEntry, tatRecord) {
      bill's Amount to Pay. The 6C chip always stays -- explicit request
      ("stage remove mat karo, status skipped hoga"): once a refund entry
      exists and its ceoRequired flag is explicitly false, the chip shows
-     'done' tone with a Skipped title instead of disappearing. Still shown as
-     'future' when no refund has been filed yet at all (ceoRequired unknown). */
+     'done' tone with a Skipped title instead of disappearing.
+     sdChainSkipped (added 2026-12-05, same follow-up as chip()'s own
+     `skipped` above — "yah sab skipped huye hai tho grey kyu dikh raha
+     hai"): when NO refund entry was ever filed AND Stage 6/SD Refunds
+     itself (internal 11) reads impliedDone (a later stage in this row's own
+     history genuinely completed, so SD Refunds must have been bypassed
+     somehow, not "not reached yet") — all three sub-gates show done/skipped
+     too, instead of the old blanket 'future' for "nothing filed at all". */
+  const stage11 = stageOf(11);
+  const sdChainSkipped = !refundEntry && !!stage11?.impliedDone && !stage11?.done;
   const hodStatus = String(refundEntry?.hodStatus || '').trim().toLowerCase();
   const accountsStatus = String(refundEntry?.accountsStatus || '').trim().toLowerCase();
   const ceoStatus = String(refundEntry?.ceoStatus || '').trim().toLowerCase();
   const sdHod = {
     key: 'sdHod',
     label: '6A',
-    title: `Stage 6A · HOD Approval — ${hodStatus || 'pending'}${tatSuffix(tatRecord, '6A')}`,
+    title: `Stage 6A · HOD Approval — ${sdChainSkipped ? 'skipped' : (hodStatus || 'pending')}${tatSuffix(tatRecord, '6A')}`,
     tab: 'sdRefundsHod',
     tone: hodStatus === 'approved' ? 'done'
       : hodStatus === 'rejected' ? 'rejected'
-        : refundEntry?.currentStage === 'hod' ? 'current' : 'future'
+        : sdChainSkipped ? 'done'
+          : refundEntry?.currentStage === 'hod' ? 'current' : 'future'
   };
   const sdAccounts = {
     key: 'sdAccounts',
     label: '6B',
-    title: `Stage 6B · Accounts Approval — ${accountsStatus || 'pending'}${tatSuffix(tatRecord, '6B')}`,
+    title: `Stage 6B · Accounts Approval — ${sdChainSkipped ? 'skipped' : (accountsStatus || 'pending')}${tatSuffix(tatRecord, '6B')}`,
     tab: 'sdRefundsAccounts',
     tone: accountsStatus === 'approved' ? 'done'
       : accountsStatus === 'rejected' ? 'rejected'
-        : refundEntry?.currentStage === 'accounts' ? 'current' : 'future'
+        : sdChainSkipped ? 'done'
+          : refundEntry?.currentStage === 'accounts' ? 'current' : 'future'
   };
   /* BUG FOUND AND FIXED 2026-11-04 (explicit spec: "Never skip CEO approval
      before Accounts approval is completed") — ceoRequired is known from the
@@ -142,12 +166,13 @@ export function buildChips(item, refundEntry, tatRecord) {
   const sdCeo = {
     key: 'sdCeo',
     label: '6C',
-    title: `Stage 6C · CEO Approval — ${ceoResolved ? 'skipped' : (ceoStatus || 'pending')}${tatSuffix(tatRecord, '6C')}`,
+    title: `Stage 6C · CEO Approval — ${ceoResolved || sdChainSkipped ? 'skipped' : (ceoStatus || 'pending')}${tatSuffix(tatRecord, '6C')}`,
     tab: 'sdRefundsCeo',
     tone: ceoResolved ? 'done'
       : ceoStatus === 'approved' ? 'done'
         : ceoStatus === 'rejected' ? 'rejected'
-          : refundEntry?.currentStage === 'ceo' ? 'current' : 'future'
+          : sdChainSkipped ? 'done'
+            : refundEntry?.currentStage === 'ceo' ? 'current' : 'future'
   };
 
   /* Stage 4A (Inspection Approval) — explicit request 2026-12-02 ("stage
@@ -172,13 +197,20 @@ export function buildChips(item, refundEntry, tatRecord) {
      just above, slotted right after it. item.pendingFinalConfirmation /
      .finalConfirmationSentBack are the dashboard's own per-row signals
      (getOffLeaseDashboardData), same "done or not reached yet" fallback
-     4A's own chip uses when neither applies. */
+     4A's own chip uses when neither applies.
+     item.finalConfirmationSkipped (added 2026-12-05, explicit follow-up:
+     "jo skipped huye hai yah green kyu nahi hua... na 4.5 hai na pending hi
+     dikhe") — a container already past Stage 5 with this status never set
+     bypassed the step entirely rather than someone genuinely clicking
+     Confirm. Still shown done/green (same as SD Refunds' 6C chip's own
+     "skipped" tone just above), but the title says so honestly instead of
+     claiming "confirmed". */
   const finalConfirmation = {
     key: 'finalConfirmation',
     label: '4.5',
-    title: `Stage 4.5 · Final Confirmation — ${item.finalConfirmationSentBack ? 'sent back' : item.pendingFinalConfirmation ? 'pending' : inspApproval.tone === 'done' ? 'confirmed' : 'not reached yet'}`,
+    title: `Stage 4.5 · Final Confirmation — ${item.finalConfirmationSentBack ? 'sent back' : item.pendingFinalConfirmation ? 'pending' : item.finalConfirmationSkipped ? 'skipped' : inspApproval.tone === 'done' ? 'confirmed' : 'not reached yet'}`,
     tab: 'finalConfirmation',
-    tone: item.finalConfirmationSentBack ? 'rejected' : item.pendingFinalConfirmation ? 'current' : (inspApproval.tone === 'done' ? 'done' : 'future')
+    tone: item.finalConfirmationSentBack ? 'rejected' : item.pendingFinalConfirmation ? 'current' : (item.finalConfirmationSkipped || inspApproval.tone === 'done') ? 'done' : 'future'
   };
 
   const chips = [chip(first), gate];

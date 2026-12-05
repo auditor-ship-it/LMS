@@ -94,10 +94,10 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
     setTable((prev) => prev.map((row, idx) => (idx === i ? { ...row, [field]: value } : row)));
   };
 
-  const uploadFileFor = async (i, file) => {
+  const uploadFileFor = async (i, field, file) => {
     try {
       const url = await uploadStageFile(file);
-      setTableField(i, 'fileUrl', url);
+      setTableField(i, field, url);
     } catch (e) {
       setError(apiErrorMessage(e));
     }
@@ -193,7 +193,7 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
                       {!readOnly && (
                         <FileUpload
                           label={row.fileUrl ? 'Replace file' : 'Upload file'}
-                          onSelected={(file) => uploadFileFor(i, file)}
+                          onSelected={(file) => uploadFileFor(i, 'fileUrl', file)}
                         />
                       )}
                     </td>

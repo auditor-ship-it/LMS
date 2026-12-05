@@ -11,3 +11,12 @@ export async function status(req, res) {
   await assertRolesAdmin(req.user.email);
   res.json(await outboxService.getOutboxStatus());
 }
+
+/** Admin-triggered one-more-attempt for a stuck (dead/skipped/failed) entry —
+ *  see outbox.service.js's retryOutboxEntry doc comment. Same admin gate as
+ *  the read-only status view above. */
+export async function retry(req, res) {
+  await assertRolesAdmin(req.user.email);
+  const entry = await outboxService.retryOutboxEntry(req.params.id);
+  res.json({ message: 'Requeued for retry', entry });
+}
