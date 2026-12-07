@@ -92,7 +92,7 @@ import { SLA_MS, parseStamp, humanize, budgetLabel } from './offleaseSla.service
 import { salePersonScopeFor, matchesSalePersonScope, emailForSalePerson } from './salePersonAccess.service.js';
 import { getSalePersonResolver } from './salesCrmLeads.service.js';
 import { _deployedRawValues, _resolveRenewalColumns, DEPLOYED_EMAIL_ID_COL, _ensureDeployedEmailIdHeader } from './expiry.service.js';
-import { getGateFormIndexSync, pickGateFormForClient, isGatedIn, isRepairNotRequired, getGateFormForContainer } from './stage3Form.service.js';
+import { getGateFormIndexSync, pickGateFormForClient, isGatedIn, isRepairNotRequired, getGateFormForContainer, getGateOutFormForContainer } from './stage3Form.service.js';
 import { getDeliveredKeysWithClient, isDeliveredSinceForClient, getAllOffleaseMovementRows, clientMatches, getMatchedFmsForContainer, getStage8MovementByDo, getClientToClientLeaseMovement, getFmsForContainer, readStage9RawRows } from './stage8.service.js';
 import { addMoveHistoryEntry } from './offleaseMoveHistory.service.js';
 import { sanitizeRemarkHtml } from './offleaseRemarks.service.js';
@@ -3885,6 +3885,114 @@ export async function getOffLeaseAgreementPoPdf(containerNo) {
   } catch (e) {
     return { agreementUrl: '', poPdfUrl: '', deployedEmailId: '' };
   }
+}
+
+/* ── Gate-Out photos, Stage 1 / Stage 1A ──────────────────────────────────
+ *
+ * Explicit request 2026-12-07 ("pls add the only show gate out photo pdf
+ * fetch ... all photo show gate out, stage 1 and stage 1A form mai dikhega
+ * bas"), with the depot form's own response row for CRIU4025261 as the
+ * reference: Status "Outward (Gate-Out)", 26-02-2026, ASTEC LIFESCINCE LTD.
+ *
+ * Nothing is read live here — stage3Form.service.js serves this out of the
+ * cache/disk copy its own 5-minute refresh job maintains (see
+ * getGateOutFormForContainer), so opening a Stage 1 form costs no Sheets
+ * quota. Gate-IN is deliberately not included: the ask was gate-out only.
+ */
+
+/** The nine photo questions the depot's Gate Entry Google Form asks, in the
+ *  form's own order, keyed to stage3Form.service.js's `photos` object. */
+const GATE_OUT_PHOTO_FIELDS = [
+  ['left', 'Left Side'],
+  ['right', 'Right Side'],
+  ['back', 'Back View'],
+  ['insideFront', 'Inside – Front'],
+  ['insideRear', 'Inside – Rear'],
+  ['roof', 'Roof'],
+  ['floor', 'Floor'],
+  ['doorLock', 'Door Lock'],
+  ['closeup', 'Container Number (Close-up)']
+];
+
+/** This row's own client, used to pick the right Gate-Out movement when a
+ *  container number has been reused across clients (see
+ *  pickGateFormForClient). Degrades to '' rather than throwing: an ambiguous
+ *  or missing Off-Lease row must not take down a read-only photo panel, and
+ *  '' simply falls back to the latest Gate-Out for that container. */
+async function _gateOutClientName(containerNo, knownRow) {
+  try {
+    const { rows } = await getSheetDataFromMongo(OL_SHEET);
+    const rn = _resolveOlRow(rows, containerNo, knownRow);
+    return rn === -1 ? '' : safeStr((rows[rn - 2] || [])[5]);
+  } catch (e) {
+    return '';
+  }
+}
+
+/** Gate-Out metadata + the list of photos for one container.
+ *
+ *  Each photo carries BOTH its Drive fileId and the form's original Drive
+ *  URL. The fileId is what the frontend renders inline, by fetching the bytes
+ *  through getOffLeaseGateOutFile below on its own authenticated API client
+ *  — a drive.google.com <img src> cannot work, the browser has no Drive
+ *  session for these files.
+ *
+ *  The URL is the fallback, and right now it is doing real work: VERIFIED
+ *  2026-12-07 against CRIU4025261's own nine photos, the service account
+ *  (lms-vishal@nikunj-1687684581951.iam.gserviceaccount.com) gets Drive 404
+ *  "File not found" for every one of them — Google Form uploads land in the
+ *  FORM OWNER's Drive, and that folder has never been shared with this app.
+ *  Until someone shares the form's "(File responses)" folder with the
+ *  service account, inline thumbnails cannot render for anybody, so the
+ *  panel falls back to a Drive link that opens under the VIEWER's own Google
+ *  account — which does have access. Same class of problem, and same
+ *  one-line admin fix, as the STAGE-8/9/10 workbook 403 resolved 2026-08-27.
+ */
+export async function getOffLeaseGateOutPhotos(containerNo, knownRow) {
+  const clientName = await _gateOutClientName(containerNo, knownRow);
+  const gf = getGateOutFormForContainer(containerNo, clientName);
+  if (!gf) return { found: false, photos: [] };
+
+  const photos = GATE_OUT_PHOTO_FIELDS
+    .map(([key, label]) => {
+      const url = safeStr(gf.photos?.[key]).trim();
+      return { key, label, url, fileId: extractFileId(url) };
+    })
+    .filter((p) => p.fileId);
+
+  const mergedPdf = safeStr(gf.photos?.mergedPdf).trim();
+
+  return {
+    found: true,
+    date: gf.date,
+    customer: gf.customer,
+    location: gf.location,
+    transporterName: gf.transporterName,
+    vehicleNumber: gf.vehicleNumber,
+    remarks: gf.remarks,
+    mergedPdfUrl: mergedPdf,
+    mergedPdfFileId: extractFileId(mergedPdf) || '',
+    photos
+  };
+}
+
+/** Raw bytes of ONE file belonging to this container's Gate-Out record.
+ *
+ *  The fileId is checked against that record's own photo/PDF ids before
+ *  anything is fetched. Without that check this route would be a general
+ *  "read any Drive file the service account can see" endpoint for every
+ *  logged-in employee, which is a far wider grant than "show me this
+ *  container's gate-out photos". */
+export async function getOffLeaseGateOutFile(containerNo, knownRow, fileId) {
+  const meta = await getOffLeaseGateOutPhotos(containerNo, knownRow);
+  const allowed = new Set(meta.photos.map((p) => p.fileId));
+  if (meta.mergedPdfFileId) allowed.add(meta.mergedPdfFileId);
+  if (!fileId || !allowed.has(fileId)) {
+    throw new AppError(`That file is not part of ${safeStr(containerNo)}'s Gate-Out record.`, 404);
+  }
+  const buffer = await downloadFromDrive(fileId);
+  if (!buffer) throw new AppError('That file could not be read from Drive — it may have been moved or deleted.', 502);
+  return buffer;
 }
 
 export async function getOffLeaseCardEnrichment(containerNo, user, knownRow) {

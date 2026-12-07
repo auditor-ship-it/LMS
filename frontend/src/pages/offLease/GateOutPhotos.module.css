@@ -1,0 +1,154 @@
+/* Gate-Out photo panel — Stage 1 / Stage 1A, explicit request 2026-12-07.
+   See GateOutPhotos.jsx's own header comment. */
+
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.caret { font-size: 14px; line-height: 1; color: var(--text-3); width: 10px; }
+
+.count {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.note { margin: 0; font-size: 13px; color: var(--text-2); }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+  gap: 12px;
+}
+
+.thumb { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+
+.thumbBtn {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: var(--surface);
+  cursor: zoom-in;
+}
+.thumbBtn:disabled { cursor: default; }
+
+.thumbBtn:not(:disabled):hover { border-color: var(--text-3); }
+.thumbBtn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.thumbPlaceholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.thumb figcaption { font-size: 12px; color: var(--text-2); text-align: center; }
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgb(0 0 0 / 72%);
+}
+
+.lightboxInner {
+  display: flex;
+  flex-direction: column;
+  max-width: min(1100px, 100%);
+  max-height: 100%;
+  background: var(--surface);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+.lightboxBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lightboxBarRight { display: flex; align-items: center; gap: 12px; }
+
+.lightboxDrive { font-size: 12px; font-weight: 600; color: var(--text-2); }
+
+.lightboxClose {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  color: var(--text-2);
+  padding: 2px 6px;
+}
+
+.lightboxInner img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 140px);
+  object-fit: contain;
+}
+
+/* Drive's own /preview embed, used while the service account cannot read
+   these files — see GateOutLightbox. Sized rather than shrink-wrapped: the
+   frame has no intrinsic dimensions, so without this it collapses to 0. */
+.lightboxFrame {
+  display: block;
+  width: min(1100px, 92vw);
+  height: calc(100vh - 160px);
+  border: none;
+  background: var(--surface-2);
+}

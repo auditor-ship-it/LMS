@@ -1,6 +1,7 @@
 import {
   getStageData, getStageDetail, getCardEnrichment, getAgreementPoPdf, saveStage, getNextLeaseId, saveMoveToStage, saveMoveToStageClientToClientPending, saveSendBack, getMoveHistory,
-  saveHold, saveSendBackToStage1, saveSendRejectedToStage1, saveSendBackFromBilling, getSdRefundsForContainer, saveVoucherRaised, savePaymentDone
+  saveHold, saveSendBackToStage1, saveSendRejectedToStage1, saveSendBackFromBilling, getSdRefundsForContainer, saveVoucherRaised, savePaymentDone,
+  getGateOutPhotos, getGateOutFileBlob
 } from '../api/stage.api.js';
 import { invalidate } from '../shared/dataBus.js';
 
@@ -18,6 +19,14 @@ export async function fetchAgreementPoPdf(containerNo) {
 }
 export async function fetchSdRefundsForContainer(containerNo) {
   return getSdRefundsForContainer(containerNo);
+}
+/* Gate-Out photos (Stage 1 / Stage 1A), explicit request 2026-12-07 — read
+   only, so neither of these invalidates anything. */
+export async function fetchGateOutPhotos(containerNo, rowNum) {
+  return getGateOutPhotos(containerNo, rowNum);
+}
+export async function fetchGateOutFileBlob(containerNo, fileId, rowNum) {
+  return getGateOutFileBlob(containerNo, fileId, rowNum);
 }
 /* Every write below invalidates('off-lease') on success — the single choke
    point every stage mutation (form submit, move, hold, send-back) already

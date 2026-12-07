@@ -46,6 +46,12 @@ const S3 = {
 };
 
 const INWARD_STATUS = 'inward (gate-in)';
+/* The other half of the same form. Gate-Out is the container physically
+   LEAVING the depot on lease — i.e. the deployment event, which by definition
+   happens BEFORE the off-lease cycle this app tracks even begins. Its photos
+   are the agreed condition the box went out in, which is exactly what Stage 1
+   (Intimation) and Stage 1A (Approval) need in front of them. */
+const OUTWARD_STATUS = 'outward (gate-out)';
 
 const normContainer = (v) => safeStr(v).toUpperCase().replace(/[^A-Z0-9]/g, '');
 
@@ -259,4 +265,30 @@ export function isRepairNotRequired(row) {
  *  comment. */
 export function getGateFormForContainer(containerNo, clientName, sinceMs) {
   return pickGateFormForClient(rowsForContainer(currentRows(), containerNo), clientName, sinceMs);
+}
+
+/**
+ * The "Outward (Gate-Out)" form row for one container + client — the photos
+ * and merged PDF captured when the box physically went OUT to this client.
+ * Explicit request 2026-12-07 ("only show gate out photo pdf ... stage 1 and
+ * stage 1A form mai dikhega bas").
+ *
+ * Deliberately NO `sinceMs` boundary, unlike getGateFormForContainer above:
+ * that one guards against resolving an EARLIER cycle's gate-IN, using this
+ * cycle's Deployed Date as the floor. A gate-OUT is the deployment itself —
+ * CRIU4025261's own Gate-Out row is dated 26-02-2026, the exact Deployed Date
+ * on its Off-Lease Tracking row — so a `>= deployedAt` filter would be a
+ * coin-flip on timestamp rounding and would drop the very row we want.
+ * Client matching (pickGateFormForClient, see its doc comment) is what keeps
+ * a reused container number from resolving to somebody else's movement; with
+ * only outward rows in play there is nothing a date floor would add.
+ *
+ * Returns null when this container was never gated out under this client —
+ * a genuinely normal state for older records predating the form, so callers
+ * must render "nothing recorded", not an error.
+ */
+export function getGateOutFormForContainer(containerNo, clientName) {
+  const outward = rowsForContainer(currentRows(), containerNo)
+    .filter((r) => safeStr(r.status).trim().toLowerCase() === OUTWARD_STATUS);
+  return pickGateFormForClient(outward, clientName);
 }
