@@ -6394,8 +6394,13 @@ export async function _sendOffLeaseInspectionEmail(mergedRow, row, toOverride) {
    exercised during testing) — they are listed in the test mail's own header
    instead of being mailed, which is what makes the routing verifiable without
    notifying anyone. TO GO LIVE: set OL_4A_EMAIL_TESTING to false. Nothing
-   else needs to change. */
-const OL_4A_EMAIL_TESTING = true;
+   else needs to change.
+
+   WENT LIVE 2026-12-07 ("ab mail kar do jisko jisko bola tha") — testing on
+   CICU4881946 confirmed the two totals, the untouched-line fallback, an
+   approver-added line item and the embedded damage photos all came through
+   correctly. Set back to true if this ever needs testing again. */
+const OL_4A_EMAIL_TESTING = false;
 const OL_4A_TEST_RECIPIENT = 'auditor@crystalgroup.in';
 
 /**
@@ -6497,7 +6502,7 @@ async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatu
 
   const itemsTable = lines.length ? `
     <table style="border-collapse:collapse;font-family:Arial,sans-serif;width:100%;">
-      <tr>${th('#')}${th('Section')}${th('Item')}${th('Condition')}${th('Inspector Estimate')}${th('Approved Amount')}${th('Final Amount')}${th('Photo')}${th('Inspector Remark')}${th('Approver Remark')}</tr>
+      <tr>${th('#')}${th('Section')}${th('Item')}${th('Condition')}${th("Sitaram's Estimate")}${th("Akash Sir's Amount")}${th('Final Amount')}${th('Photo')}${th("Sitaram's Remark")}${th("Akash Sir's Remark")}</tr>
       ${lines.map((l) => `<tr>${td(l.n)}${td(l.section)}${td(l.item)}${td(l.status)}${td(money(l.original))}${td(l.akash === '' ? '<span style="color:#888;">Not changed</span>' : money(l.akash))}${td(l.changed ? `<strong style="color:#b45309;">${money(l.final)}</strong>` : money(l.final))}${tdPhoto(l)}${td(l.inspectorRemark)}${td(l.approverRemark)}</tr>`).join('')}
       <tr>
         <td colspan="4" style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;"><strong>Total</strong></td>
@@ -6518,12 +6523,12 @@ async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatu
       <tr>${th('Decision')}${td(finalStatus)}</tr>
       <tr>${th('Decided By')}${td(approverEmail)}</tr>
       <tr>${th('Remarks')}${td(safeStr(remarks).trim())}</tr>
-      <tr>${th('Inspector Estimate Total')}${td(`₹${_olMoney(originalTotal)}`)}</tr>
-      <tr>${th('Approved Total')}${td(`₹${_olMoney(finalTotal)}`)}</tr>
+      <tr>${th("Sitaram's Estimate Total")}${td(`₹${_olMoney(originalTotal)}`)}</tr>
+      <tr>${th("Akash Sir's Approved Total")}${td(`₹${_olMoney(finalTotal)}`)}</tr>
     </table>
-    <h4 style="font-family:Arial,sans-serif;margin:16px 0 6px;">Line Items — Inspector vs Approved</h4>
+    <h4 style="font-family:Arial,sans-serif;margin:16px 0 6px;">Line Items — Sitaram vs Akash Sir</h4>
     ${itemsTable}
-    <p style="font-family:Arial,sans-serif;font-size:12px;color:#666;">"Not changed" means the approver left the inspector's estimate as it was; that original figure is carried into Final Amount.</p>
+    <p style="font-family:Arial,sans-serif;font-size:12px;color:#666;">"Not changed" means Akash Sir left Sitaram's estimate as it was; that original figure is carried into Final Amount.</p>
   `;
 
   const body = [
@@ -6533,8 +6538,8 @@ async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatu
     `Decision: ${finalStatus}`,
     `Decided By: ${approverEmail || '-'}`,
     `Remarks: ${safeStr(remarks).trim() || '-'}`,
-    `Inspector Estimate Total: ₹${_olMoney(originalTotal)}`,
-    `Approved Total: ₹${_olMoney(finalTotal)}`,
+    `Sitaram's Estimate Total: ₹${_olMoney(originalTotal)}`,
+    `Akash Sir's Approved Total: ₹${_olMoney(finalTotal)}`,
     '',
     'Per-line inspector vs approved amounts and damage photos are in the HTML version of this email.'
   ].join('\n');
