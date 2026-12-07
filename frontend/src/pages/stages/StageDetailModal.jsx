@@ -1999,7 +1999,7 @@ export function FinalConfirmationTableEditor({ containerNo, rowNum, status, tabl
                   </select>
                 </td>
                 <td style={{ padding: '6px 8px' }}>
-                  <input type="number" step="0.01" value={row.correctedAmount} onChange={(e) => setField(i, 'correctedAmount', e.target.value)} style={{ width: 100 }} />
+                  <input type="number" step="0.01" value={row.correctedAmount} onChange={(e) => setField(i, 'correctedAmount', e.target.value)} onWheel={(e) => e.target.blur()} style={{ width: 100 }} />
                 </td>
                 <td style={{ padding: '6px 8px' }}>
                   <select value={row.clientEmailSent} onChange={(e) => setField(i, 'clientEmailSent', e.target.value)}>

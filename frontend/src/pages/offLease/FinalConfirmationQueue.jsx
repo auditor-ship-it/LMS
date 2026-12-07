@@ -164,7 +164,7 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
                     <td>
                       {readOnly
                         ? (row.amount || '—')
-                        : <input type="number" step="0.01" value={row.amount} onChange={(e) => setTableField(i, 'amount', e.target.value)} />}
+                        : <input type="number" step="0.01" value={row.amount} onChange={(e) => setTableField(i, 'amount', e.target.value)} onWheel={(e) => e.target.blur()} />}
                     </td>
                     <td>
                       {readOnly

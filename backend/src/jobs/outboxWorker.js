@@ -13,6 +13,7 @@ import { getCollection } from '../services/mongo.service.js';
 import { resolveReplay } from './outboxRegistry.js';
 import { isGoogleQuotaError } from '../middlewares/errorHandler.js';
 import { OUTBOX_COLLECTION } from '../services/outbox.service.js';
+import { runAsOutboxReplay } from '../utils/replayContext.js';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 
@@ -135,7 +136,10 @@ async function tick() {
       const start = process.hrtime.bigint();
       try {
         const fn = resolveReplay(entry.kind);
-        const result = await fn(...(entry.args || []));
+        // runAsOutboxReplay: the permission check this write already passed
+        // at submit time must not run a second time here — see
+        // utils/replayContext.js for the ACCESS_DENIED failures that fixed.
+        const result = await runAsOutboxReplay(() => fn(...(entry.args || [])));
         if (GUARD_REJECTION_SENTINELS.has(result)) {
           await markSkipped(col, entry, result);
         } else {

@@ -28,6 +28,7 @@ import { PERMISSION_KEYS, SIDEBAR_KEYS } from '../config/permissions.config.js';
 import { safeStr } from '../utils/format.js';
 import { cacheRemove, cacheGetOrLoad } from '../utils/memoryCache.js';
 import { accessDenied } from '../utils/AppError.js';
+import { isOutboxReplay } from '../utils/replayContext.js';
 import { getSheetDataFromMongo, patchMongoMirrorRow, patchMongoMirrorRowByKey, upsertMongoMirrorRowByKey, softDeleteMongoMirrorByKey } from './mongoSheetData.service.js';
 import { normalizeKey } from '../config/mongoSheetMapping.js';
 import { enqueueSheetReplay } from './outbox.service.js';
@@ -91,6 +92,11 @@ export async function isRolesAdmin(email) {
 }
 
 export async function assertRolesAdmin(email) {
+  // Same reasoning as permissions.service.js's checkActionPermission: the
+  // *SheetWrite replay targets below start with this guard, which the
+  // matching fast path already ran at submit time — see
+  // utils/replayContext.js.
+  if (isOutboxReplay()) return;
   if (!(await isRolesAdmin(email))) throw accessDenied('ACCESS_DENIED: Roles & Access is restricted to admins.');
 }
 
