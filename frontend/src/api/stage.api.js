@@ -29,6 +29,28 @@ export const getCardEnrichment = (containerNo, rowNum) =>
 export const getAgreementPoPdf = (containerNo) =>
   apiClient.get(`/offlease/${encodeURIComponent(containerNo)}/agreement-po-pdf`).then((r) => r.data);
 
+/** GET /api/offlease/:containerNo/gate-out-photos — the depot Gate Entry
+ *  form's "Outward (Gate-Out)" photos + merged PDF for this container,
+ *  explicit request 2026-12-07. Metadata only: each photo carries a Drive
+ *  fileId, fetched as bytes by getGateOutFileBlob below. */
+export const getGateOutPhotos = (containerNo, rowNum) =>
+  apiClient.get(`/offlease/${encodeURIComponent(containerNo)}/gate-out-photos`, rowNum ? { params: { rn: rowNum } } : undefined).then((r) => r.data);
+
+/** One Gate-Out photo (or the merged PDF) as a Blob.
+ *
+ *  Goes through apiClient rather than being dropped straight into an
+ *  <img src>, because this app authenticates with a Bearer token from
+ *  localStorage (shared/auth/client.js) — a browser-issued image request
+ *  carries no such header and would come back 401. Callers wrap the Blob in
+ *  URL.createObjectURL and must revoke it on unmount. */
+export const getGateOutFileBlob = (containerNo, fileId, rowNum) =>
+  apiClient
+    .get(`/offlease/${encodeURIComponent(containerNo)}/gate-out-file/${encodeURIComponent(fileId)}`, {
+      responseType: 'blob',
+      ...(rowNum ? { params: { rn: rowNum } } : {})
+    })
+    .then((r) => r.data);
+
 /** POST /api/offlease/:containerNo/stage/:stage — data = { col_N: value, ... }
  *  per stageFields. `rowNum`: see getStageDetail's doc comment above — same
  *  reasoning, this time for the write, where a wrong-row match corrupts

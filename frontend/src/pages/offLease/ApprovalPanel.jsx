@@ -5,6 +5,7 @@ import { useAsync } from '../../hooks/useAsync.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
 import { decideApproval, sendBackToStage1FromApproval, decideClientToClient } from '../../services/offLease.service.js';
 import { fetchAgreementPoPdf } from '../../services/stage.service.js';
+import { GateOutPhotos } from './GateOutPhotos.jsx';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
 import styles from './ContainerDetailPage.module.css';
 
@@ -123,6 +124,14 @@ export function ApprovalPanel({ containerNo, rowNum, status, date, user, remark,
           </div>
         </>
       )}
+
+      {/* Gate-Out photos from the depot's Gate Entry Google Form — explicit
+          request 2026-12-07 ("only show gate out photo pdf ... stage 1 and
+          stage 1A form mai dikhega bas"). Placed above the decision controls
+          deliberately: this is the condition the container physically went
+          out in, which is evidence for the approval, not an afterthought
+          below the buttons. Stage 1's own copy is in StageDetailModal.jsx. */}
+      <GateOutPhotos containerNo={containerNo} rowNum={rowNum} />
 
       {canAct && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>

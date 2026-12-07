@@ -43,6 +43,13 @@ router.get('/:containerNo/enrichment', asyncHandler(offLeaseController.getCardEn
  * enrichment above can trigger. See getOffLeaseAgreementPoPdf's doc comment. */
 router.get('/:containerNo/agreement-po-pdf', asyncHandler(offLeaseController.getAgreementPoPdf));
 
+/* Gate-Out photos + merged PDF from the depot's Gate Entry Google Form,
+ * explicit request 2026-12-07 — shown on the Stage 1 (Intimation) and Stage
+ * 1A (Approval) forms. The second route proxies one file's bytes; see
+ * getGateOutFile's doc comment for why a proxy and not a Drive link. */
+router.get('/:containerNo/gate-out-photos', asyncHandler(offLeaseController.getGateOutPhotos));
+router.get('/:containerNo/gate-out-file/:fileId', asyncHandler(offLeaseController.getGateOutFile));
+
 /* Stage 6 (SD Refunds, internal 11) — this container's own SD Refund
  * entries + HOD/CEO/Accounts status, explicit request 2026-10-01. See
  * getSdRefundsForContainer's own doc comment for why this calls

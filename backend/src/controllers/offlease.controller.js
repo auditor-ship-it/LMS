@@ -168,6 +168,48 @@ export async function getAgreementPoPdf(req, res) {
   res.json(await offLeaseService.getOffLeaseAgreementPoPdf(req.params.containerNo));
 }
 
+/** GET /:containerNo/gate-out-photos — the depot Gate Entry form's
+ *  "Outward (Gate-Out)" photos + merged PDF for this container, explicit
+ *  request 2026-12-07. Shown on the Stage 1 and Stage 1A forms only. Served
+ *  entirely from stage3Form.service.js's cache, so this is cheap enough to
+ *  fire on every form open. Same `?rn=` convention as getStageDetail. */
+export async function getGateOutPhotos(req, res) {
+  const rowNum = req.query.rn ? parseInt(req.query.rn, 10) : undefined;
+  res.json(await offLeaseService.getOffLeaseGateOutPhotos(req.params.containerNo, rowNum));
+}
+
+/** The first bytes of a file say what it is more reliably than Drive's own
+ *  metadata does for Google Form uploads, which arrive with whatever the
+ *  phone that took the photo declared. Only three types can occur here
+ *  (camera upload or the form's own merged PDF); anything else is sent as a
+ *  generic download rather than guessed at. */
+function sniffContentType(buffer) {
+  if (buffer.length >= 4 && buffer.toString('latin1', 0, 4) === '%PDF') return 'application/pdf';
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer.toString('latin1', 1, 4) === 'PNG') return 'image/png';
+  return 'application/octet-stream';
+}
+
+/** GET /:containerNo/gate-out-file/:fileId — raw bytes of one Gate-Out photo
+ *  or the merged PDF, proxied through the service account.
+ *
+ *  A proxy rather than a plain Drive link because the browser has no Drive
+ *  session for these files (they are Google Form uploads owned by the form,
+ *  not shared with staff), so an <img src="drive.google.com/..."> renders a
+ *  sign-in page, not the photo. The service layer checks the fileId really
+ *  belongs to THIS container's Gate-Out row before fetching anything — see
+ *  getOffLeaseGateOutFile's own doc comment.
+ *
+ *  Cached privately for an hour: these files never change once the form is
+ *  submitted, and without it every re-render re-downloads nine photos. */
+export async function getGateOutFile(req, res) {
+  const rowNum = req.query.rn ? parseInt(req.query.rn, 10) : undefined;
+  const buffer = await offLeaseService.getOffLeaseGateOutFile(req.params.containerNo, rowNum, req.params.fileId);
+  res.set('Content-Type', sniffContentType(buffer));
+  res.set('Cache-Control', 'private, max-age=3600');
+  res.send(buffer);
+}
+
 /** GET /:containerNo/sd-refunds — Stage 6 (SD Refunds, internal 11), explicit
  *  request 2026-10-01. Deliberately calls refundsService directly (not
  *  threaded through offlease.service.js) to avoid a circular import —

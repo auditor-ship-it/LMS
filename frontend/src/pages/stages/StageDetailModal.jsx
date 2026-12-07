@@ -12,6 +12,7 @@ import { apiErrorMessage, apiQuotaRetrySeconds } from '../../shared/auth/index.j
 import { fetchStageDetail, fetchCardEnrichment, fetchAgreementPoPdf, fetchNextLeaseId, fetchSdRefundsForContainer, submitStage, submitMoveToStage, submitMoveToStageClientToClientPending, submitSendBack, submitSendBackFromBilling, submitVoucherRaised, submitPaymentDone, submitHold } from '../../services/stage.service.js';
 import { lookupContainer, fetchRemarkThread, postRemark, editRemark, removeRemark, saveFinalConfirmationTableData } from '../../services/offLease.service.js';
 import { RejectModal } from '../offLease/RejectModal.jsx';
+import { GateOutPhotos } from '../offLease/GateOutPhotos.jsx';
 import { HoldModal } from './HoldModal.jsx';
 import { RefundSubmitForm } from '../refunds/RefundSubmitForm.jsx';
 import { exportLookupToPdf } from '../offLease/lookupExport.js';
@@ -812,6 +813,16 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
 
               {stageNumber === 1 && (
                 <OutstandingPanel data={outstanding} loading={outstandingLoading} />
+              )}
+
+              {/* Gate-Out photos from the depot's Gate Entry Google Form —
+                  explicit request 2026-12-07 ("only show gate out photo pdf
+                  ... stage 1 and stage 1A form mai dikhega bas"). Stage 1A
+                  renders its own copy from ApprovalPanel.jsx; this is the
+                  Stage 1 half. Read-only, and cheap (the form log is already
+                  cached server-side), so it is not gated behind a click. */}
+              {stageNumber === 1 && containerNo && (
+                <GateOutPhotos containerNo={containerNo} rowNum={rowNum} />
               )}
 
               {stageNumber === BILLING_STAGE && (
