@@ -16,6 +16,7 @@
  */
 import { dynamicHasPermission, dynamicSidebarVisible } from './roles.service.js';
 import { accessDenied } from '../utils/AppError.js';
+import { isOutboxReplay } from '../utils/replayContext.js';
 import { PERMISSION_KEYS, SIDEBAR_KEYS } from '../config/permissions.config.js';
 
 export async function userHasAction(email, type) {
@@ -23,6 +24,13 @@ export async function userHasAction(email, type) {
 }
 
 export async function checkActionPermission(type, email) {
+  // An outbox replay is re-running a write this same guard ALREADY passed at
+  // submit time, against data already committed to Mongo — re-authorizing it
+  // seconds later only creates a window where a permission edit (or a plain
+  // roles-cache reload) permanently blocks the Sheets half of an action the
+  // user legitimately completed. See utils/replayContext.js for the live
+  // ACCESS_DENIED failures this fixes. Interactive calls are unaffected.
+  if (isOutboxReplay()) return;
   if (!(await userHasAction(email, type))) {
     throw accessDenied();
   }

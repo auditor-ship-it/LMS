@@ -398,6 +398,45 @@ function _olApprovedInspectionTotal(items) {
   return total;
 }
 
+/** The amount ONE Stage 4A line actually carries forward: the approver's
+ *  figure only where he actually typed one, the inspector's own Stage 4
+ *  estimate everywhere he left the cell alone. The single definition of the
+ *  rule _olApprovedInspectionTotal applies in aggregate — and the frontend
+ *  mirrors in utils/inspectionApprovalAmount.js, which must be kept in step
+ *  with this. A typed '0' is a real decision (the line was zeroed) and is
+ *  NOT treated as untouched; only blank/whitespace falls back. */
+function _olFinalLineAmount(it) {
+  // Both sides sanitized through _olEstimateCell so no non-numeric value can
+  // ever be stored as a line's final cost — neither legacy sheet text nor
+  // anything unexpected in a submitted payload. A typed '0' survives it.
+  const akash = _olEstimateCell(it?.akashAmount);
+  if (akash !== '') return akash;
+  return _olEstimateCell(it?.originalEstimate);
+}
+
+/** Items exactly as STORED in OL_INSPECTION_APPROVAL_ITEMS_COL — the
+ *  approver's submitted list plus an explicit `finalAmount` per line.
+ *
+ *  Explicit follow-up 2026-12-07 ("akash sir ka all change yah json format
+ *  mai aayege na?"): without this, an untouched line is stored as
+ *  `"akashAmount": ""` and anyone reading that JSON out of the sheet has to
+ *  know the fallback rule to work out that the line is still worth the
+ *  inspector's 3000 — the exact ambiguity this whole request came from.
+ *  Writing the resolved figure alongside the two inputs makes the cell
+ *  self-explanatory without losing either original value: originalEstimate
+ *  (inspector), akashAmount (approver, blank = untouched) and finalAmount
+ *  (what counts) are all three present on every line.
+ *
+ *  Purely additive — every existing reader of this column (the review-link
+ *  entry loader, _olApprovedInspectionTotal, the Stage 4.5 seeder) keys off
+ *  akashAmount/originalEstimate and is unaffected by the extra field. */
+function _withFinalAmounts(items) {
+  return (Array.isArray(items) ? items : []).map((it) => ({
+    ...it,
+    finalAmount: _olFinalLineAmount(it)
+  }));
+}
+
 /** Indian-grouped money, e.g. 1234567 -> "12,34,567" — same convention
  *  lookupModel.js's own `money()` uses for this exact report. */
 function _olMoney(v) {
@@ -1065,6 +1104,29 @@ function fmtNumCell(val) {
   if (s === '') return '';
   const n = Number(s.replace(/,/g, ''));
   return Number.isFinite(n) ? String(n) : s;
+}
+/** An estimate/amount cell as a NUMBER or nothing at all.
+ *
+ *  Unlike fmtNumCell above, which deliberately passes unparseable text
+ *  through unchanged (right for a general display cell), a money column has
+ *  no sensible non-numeric value — so anything that isn't a number is
+ *  dropped rather than shown as if it were a figure.
+ *
+ *  BUG FOUND AND FIXED 2026-12-07 (explicit report: Stage 4A showed
+ *  "Marked" in both Original Estimate and Final Amount for CICU4881946's
+ *  "Inside and Outside Doors" line). That point's estimate lives at column
+ *  EK/140, whose header still reads "Marked (legacy, unused)" — it was a
+ *  "Marked" flag column before the Aug-2026 manual column deletions shifted
+ *  the inspection block onto it, and the old text was never cleared. 21 of
+ *  112 container rows still carry it. The sheet data is the real defect, but
+ *  a money field must never render arbitrary leftover text regardless, and
+ *  without this the junk would be stored into finalAmount and mailed out as
+ *  a cost. */
+function _olEstimateCell(val) {
+  const s = safeStr(val).trim();
+  if (s === '') return '';
+  const n = Number(s.replace(/,/g, ''));
+  return Number.isFinite(n) ? String(n) : '';
 }
 /** Frontend date inputs send "yyyy-MM-dd"; build via local Y/M/D components rather than
  *  `new Date(string)` (UTC parse -> possible day-roll). Falls back to a raw Date parse,
@@ -6320,6 +6382,192 @@ export async function _sendOffLeaseInspectionEmail(mergedRow, row, toOverride) {
   console.log(`[OL-STAGE3-INSPECTION-EMAIL] sent to ${to} for ${containerNo}`);
 }
 
+/* TESTING MODE — explicit instruction 2026-12-07 ("stage 4a abhi tetsing kar
+   raha hu mai tho iska mails hai na audtior ko hi bhjen ahaa abhi ke liye"):
+   while Stage 4A is being tested, the decision notification goes to
+   auditor@crystalgroup.in ALONE, with no CC, so a real desk is never mailed
+   on a test approval. Same convention renewalReminderDigest.service.js's own
+   TO_RECIPIENTS already uses for exactly this reason.
+
+   The production recipients below are fully wired and still resolved on every
+   send (including the Sales CRM sale-person lookup, so that path is genuinely
+   exercised during testing) — they are listed in the test mail's own header
+   instead of being mailed, which is what makes the routing verifiable without
+   notifying anyone. TO GO LIVE: set OL_4A_EMAIL_TESTING to false. Nothing
+   else needs to change. */
+const OL_4A_EMAIL_TESTING = true;
+const OL_4A_TEST_RECIPIENT = 'auditor@crystalgroup.in';
+
+/**
+ * Stage 4A (Inspection Approval) decision notification — explicit request
+ * 2026-12-07 ("dono ka value shivani maam ko mail jayega samjhe and pushpa
+ * and mansi ... sitaram filed add hoga yah bhi jayega and image bhi").
+ *
+ * Shows BOTH figures side by side on every line: the inspector's own Stage 4
+ * estimate (what Sitaram costed) and the approver's amount (what Akash
+ * typed), plus the Final Amount actually carried forward. That last column
+ * follows the SAME rule _olApprovedInspectionTotal already uses for the
+ * Stage 4.5 prefill — Akash's number only where he actually typed one, the
+ * inspector's original everywhere he left the cell alone. A line he never
+ * touched therefore reads 3000 / — / 3000, not a blank or a zero, which is
+ * the exact confusion this request came from.
+ *
+ * Stage 4's own inspector-side fields (condition, remark, damage photo) are
+ * read back out of the live sheet row by item name rather than trusted from
+ * the submitted `items` payload — that payload is seeded once and then owned
+ * by the approver's browser, so the sheet is the better source for anything
+ * the approver does not edit. Photos are embedded inline as cid: attachments,
+ * identical to _sendOffLeaseInspectionEmail above.
+ *
+ * Best-effort by contract: every caller wraps it in try/catch, because a mail
+ * failure must never roll back or block an approval that is already written.
+ */
+async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatus, items, approverEmail, remarks) {
+  const clientName = safeStr(row[5]);
+  const leaseId = safeStr(row[1]);
+
+  /* Inspector-side lookup by item name — OL_INSPECTION_POINTS and
+     OL_MACHINE_POINTS are the same two lists _seedInspectionApprovalItems
+     built the approver's grid from, so every seeded line finds its match;
+     a line Akash ADDED himself simply has no inspector side, and falls
+     through to blanks rather than borrowing another item's photo. */
+  const inspectorByItem = new Map();
+  for (const [points, section] of [[OL_INSPECTION_POINTS, 'Inspection'], [OL_MACHINE_POINTS, 'Machine Check']]) {
+    for (const p of points) {
+      inspectorByItem.set(`${section}||${p.item}`, {
+        status: safeStr(row[p.status]).trim(),
+        estimate: fmtNumCell(row[p.estimate]),
+        photo: safeStr(row[p.photo]).trim(),
+        remark: safeStr(row[p.remark]).trim()
+      });
+    }
+  }
+
+  const num = (v) => {
+    const n = Number(safeStr(v).trim().replace(/,/g, ''));
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  const lines = (Array.isArray(items) ? items : []).map((it, i) => {
+    const section = safeStr(it?.section).trim();
+    const item = safeStr(it?.item).trim();
+    const insp = inspectorByItem.get(`${section}||${item}`) || {};
+    const original = safeStr(it?.originalEstimate).trim() || insp.estimate || '';
+    const akash = safeStr(it?.akashAmount).trim();
+    return {
+      n: i + 1,
+      section,
+      item,
+      status: safeStr(it?.status).trim() || insp.status || '',
+      original,
+      akash,
+      // One rule, one definition — same helper the stored JSON uses, so the
+      // mail can never disagree with the sheet about a line's final figure.
+      final: _olFinalLineAmount({ akashAmount: akash, originalEstimate: original }),
+      changed: akash !== '' && num(akash) !== num(original),
+      inspectorRemark: insp.remark || '',
+      approverRemark: safeStr(it?.remark).trim(),
+      photo: safeStr(it?.photo).trim() || insp.photo || ''
+    };
+  }).filter((l) => l.item);
+
+  const originalTotal = lines.reduce((s, l) => s + num(l.original), 0);
+  const finalTotal = lines.reduce((s, l) => s + num(l.final), 0);
+
+  // Damage photos embedded inline, same mechanism/fallback as _sendOffLeaseInspectionEmail.
+  const attachments = [];
+  await Promise.all(lines.map(async (l) => {
+    if (!l.photo) return;
+    const fileId = extractFileId(l.photo);
+    const buffer = fileId ? await downloadFromDrive(fileId) : null;
+    if (buffer) attachments.push({ filename: `appr-photo-${l.n}.jpg`, content: buffer, cid: `appr-photo-${l.n}` });
+  }));
+  const embeddedCids = new Set(attachments.map((a) => a.cid));
+
+  const th = (s) => `<th style="padding:6px 10px;border:1px solid #ddd;background:#f4f4f4;font-size:12.5px;text-align:left;white-space:nowrap;">${s}</th>`;
+  const td = (s) => `<td style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;">${s === '' || s == null ? '-' : s}</td>`;
+  const tdPhoto = (l) => {
+    if (!l.photo) return `<td style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;">-</td>`;
+    if (embeddedCids.has(`appr-photo-${l.n}`)) {
+      return `<td style="padding:6px 10px;border:1px solid #ddd;"><img src="cid:appr-photo-${l.n}" alt="Damage photo" style="max-width:120px;max-height:90px;border-radius:4px;display:block;" /></td>`;
+    }
+    return `<td style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;"><a href="${l.photo}" target="_blank">View</a></td>`;
+  };
+  const money = (v) => (safeStr(v).trim() === '' ? '-' : `₹${_olMoney(v)}`);
+
+  const itemsTable = lines.length ? `
+    <table style="border-collapse:collapse;font-family:Arial,sans-serif;width:100%;">
+      <tr>${th('#')}${th('Section')}${th('Item')}${th('Condition')}${th('Inspector Estimate')}${th('Approved Amount')}${th('Final Amount')}${th('Photo')}${th('Inspector Remark')}${th('Approver Remark')}</tr>
+      ${lines.map((l) => `<tr>${td(l.n)}${td(l.section)}${td(l.item)}${td(l.status)}${td(money(l.original))}${td(l.akash === '' ? '<span style="color:#888;">Not changed</span>' : money(l.akash))}${td(l.changed ? `<strong style="color:#b45309;">${money(l.final)}</strong>` : money(l.final))}${tdPhoto(l)}${td(l.inspectorRemark)}${td(l.approverRemark)}</tr>`).join('')}
+      <tr>
+        <td colspan="4" style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;"><strong>Total</strong></td>
+        ${td(`<strong>₹${_olMoney(originalTotal)}</strong>`)}
+        ${td('')}
+        ${td(`<strong>₹${_olMoney(finalTotal)}</strong>`)}
+        <td colspan="3" style="padding:6px 10px;border:1px solid #ddd;"></td>
+      </tr>
+    </table>` : '<p style="font-family:Arial,sans-serif;font-size:13px;">No costed line items were recorded for this container.</p>';
+
+  const subject = `Inspection Approval ${finalStatus} – ${containerNo}`;
+  const html = `
+    <p style="font-family:Arial,sans-serif;">Stage 4A (Inspection Approval) for <strong>${containerNo}</strong> has been <strong>${finalStatus}</strong>.</p>
+    <table style="border-collapse:collapse;font-family:Arial,sans-serif;">
+      <tr>${th('Container No')}${td(containerNo)}</tr>
+      <tr>${th('Lease ID')}${td(leaseId)}</tr>
+      <tr>${th('Client Name')}${td(clientName)}</tr>
+      <tr>${th('Decision')}${td(finalStatus)}</tr>
+      <tr>${th('Decided By')}${td(approverEmail)}</tr>
+      <tr>${th('Remarks')}${td(safeStr(remarks).trim())}</tr>
+      <tr>${th('Inspector Estimate Total')}${td(`₹${_olMoney(originalTotal)}`)}</tr>
+      <tr>${th('Approved Total')}${td(`₹${_olMoney(finalTotal)}`)}</tr>
+    </table>
+    <h4 style="font-family:Arial,sans-serif;margin:16px 0 6px;">Line Items — Inspector vs Approved</h4>
+    ${itemsTable}
+    <p style="font-family:Arial,sans-serif;font-size:12px;color:#666;">"Not changed" means the approver left the inspector's estimate as it was; that original figure is carried into Final Amount.</p>
+  `;
+
+  const body = [
+    `Container No: ${containerNo}`,
+    `Lease ID: ${leaseId || '-'}`,
+    `Client Name: ${clientName || '-'}`,
+    `Decision: ${finalStatus}`,
+    `Decided By: ${approverEmail || '-'}`,
+    `Remarks: ${safeStr(remarks).trim() || '-'}`,
+    `Inspector Estimate Total: ₹${_olMoney(originalTotal)}`,
+    `Approved Total: ₹${_olMoney(finalTotal)}`,
+    '',
+    'Per-line inspector vs approved amounts and damage photos are in the HTML version of this email.'
+  ].join('\n');
+
+  // Same recipient set as every other Off-Lease notification (explicit
+  // request 2026-12-07: "shivani mansi pushpa crm and sale person").
+  const resolveSalePerson = await getSalePersonResolver();
+  const salePersonName = resolveSalePerson(row[5]) || '';
+  const salePersonEmail = salePersonName ? emailForSalePerson(salePersonName) : null;
+  const liveTo = 'shivani.dhall@crystalgroup.in';
+  const liveCc = ['pushpa.shetty@crystalgroup.in', 'crm@crystalgroup.in', 'mansi.agarwal@crystalgroup.in', salePersonEmail].filter(Boolean);
+
+  // See OL_4A_EMAIL_TESTING above — auditor only until Stage 4A testing ends.
+  const to = OL_4A_EMAIL_TESTING ? OL_4A_TEST_RECIPIENT : liveTo;
+  const cc = OL_4A_EMAIL_TESTING ? '' : liveCc.join(',');
+  const testBanner = OL_4A_EMAIL_TESTING
+    ? `<div style="font-family:Arial,sans-serif;font-size:12.5px;background:#fff7ed;border:1px solid #fdba74;border-radius:4px;padding:10px;margin-bottom:14px;">
+         <strong>TEST MODE — this mail was sent only to ${OL_4A_TEST_RECIPIENT}.</strong><br />
+         In production it would go to <strong>${liveTo}</strong>, CC ${liveCc.join(', ') || '(none)'}.
+       </div>`
+    : '';
+
+  await sendMail({
+    to,
+    cc,
+    subject: OL_4A_EMAIL_TESTING ? `[TEST] ${subject}` : subject,
+    body: OL_4A_EMAIL_TESTING ? `*** TEST MODE — would go to ${liveTo}, CC ${liveCc.join(', ') || '(none)'} ***\n\n${body}` : body,
+    html: `${testBanner}${html}`,
+    attachments
+  });
+  console.log(`[OL-4A-EMAIL] Inspection Approval ${finalStatus} notification sent for ${containerNo} -> ${to}${OL_4A_EMAIL_TESTING ? ' (TEST MODE)' : ''} (sale person: ${salePersonName || 'unresolved'} -> ${salePersonEmail || 'no CC'})`);
+}
+
 /* =============================================
    FILL BLANKS FROM DEPLOYED SHEET
 ============================================= */
@@ -7956,7 +8204,10 @@ function _seedInspectionApprovalItems(row) {
   for (const [points, section] of [[OL_INSPECTION_POINTS, 'Inspection'], [OL_MACHINE_POINTS, 'Machine Check']]) {
     for (const p of points) {
       const status = safeStr(row[p.status]).trim();
-      const originalEstimate = fmtNumCell(row[p.estimate]);
+      // _olEstimateCell, not fmtNumCell — see its doc comment: legacy text
+      // still sits in some of these estimate columns and must not surface
+      // as a figure.
+      const originalEstimate = _olEstimateCell(row[p.estimate]);
       if (!status && !originalEstimate) continue;
       const photo = safeStr(row[p.photo]).trim();
       items.push({ section, item: p.item, status, originalEstimate, photo, akashAmount: '', remark: '' });
@@ -8116,7 +8367,19 @@ export async function relinkInspectionApprovalSheetWrite(rowNum, containerNo, ne
  *  Approval column, in one pass — covers every link gone stale for any
  *  reason (a secret rotation, the historical triple-mint bug) at once. */
 export async function relinkAllPendingInspectionApprovals() {
-  const { rows } = await getSheetData(OL_SHEET);
+  /* BUG FOUND AND FIXED 2026-12-07 (explicit report: the button ran, said
+     nothing, and the sheet still held the old links — confirmed by decoding
+     every link's `iat`: 18 of 20 unchanged). This read used to be
+     getSheetData — a LIVE Sheets call — so whenever the app was inside its
+     Google quota lockout the read threw and the whole function aborted
+     before writing a single cell. All-or-nothing, and the one moment you
+     most want to repair links in bulk (lots of rows, lots of recent API
+     traffic) is exactly when that lockout is most likely to be active.
+     Nothing here needs live data: container number and the Pending label
+     both live in the Mongo mirror, which is position-keyed `row_<i>` — the
+     same index this loop already uses for rn (i + 2) and the mirror patch
+     key, so the mapping is unchanged. Only the WRITE needs the API now. */
+  const { rows } = await getSheetDataFromMongo(OL_SHEET);
   const cellUpdates = [];
   const mongoPatches = [];
   for (let i = 0; i < rows.length; i++) {
@@ -8229,7 +8492,7 @@ export async function saveOffLeaseInspectionApprovalAction(containerNo, status, 
     if (safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
 
     const stamp = dmyTime(new Date());
-    const itemsJson = JSON.stringify(Array.isArray(items) ? items : []);
+    const itemsJson = JSON.stringify(_withFinalAmounts(items));
     const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Approved';
     const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
     const cellUpdates = [
@@ -8286,6 +8549,21 @@ export async function saveOffLeaseInspectionApprovalAction(containerNo, status, 
     });
     cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
 
+    /* Decision notification — explicit request 2026-12-07. Sent from the
+       LIVE function rather than the Fast path on purpose: this is the one
+       place that runs exactly once in BOTH modes (directly under
+       DATA_SOURCE=central, and via the outbox replay otherwise), so the mail
+       can neither be sent twice nor skipped. A retry of a half-failed replay
+       re-enters through the ALREADY_PROCESSED guard above and returns before
+       reaching here, so a retry cannot duplicate the mail either.
+       Best-effort — an approval that is already written to the sheet must
+       never be rolled back by a mail-server problem. */
+    try {
+      await _sendInspectionApprovalDecisionEmail(row, safeStr(row[0]) || containerNo, finalStatus, items, userEmail, finalRemark);
+    } catch (e) {
+      console.error('[OL-4A-EMAIL]', e?.message || e);
+    }
+
     return 'OK';
   });
 }
@@ -8304,7 +8582,7 @@ export async function saveOffLeaseInspectionApprovalActionFast(containerNo, stat
   if (safeStr(found.row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
 
   const stamp = dmyTime(new Date());
-  const itemsJson = JSON.stringify(Array.isArray(items) ? items : []);
+  const itemsJson = JSON.stringify(_withFinalAmounts(items));
   const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Approved';
   const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
   const patch = {

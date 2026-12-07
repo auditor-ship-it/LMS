@@ -24,6 +24,7 @@ import { StageDetailModal } from '../stages/StageDetailModal.jsx';
 import { isReadOnlyStage, ALL_STAGES } from '../../constants/stages.js';
 import { usePermission } from '../../hooks/usePermission.js';
 import { ROUTES } from '../../constants/routes.js';
+import { finalAmountOf } from '../../utils/inspectionApprovalAmount.js';
 import styles from './ContainerDetailPage.module.css';
 
 /**
@@ -1103,7 +1104,7 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
                     <td>
                       {readOnly
                         ? (row.amount || '—')
-                        : <input type="number" step="0.01" value={row.amount} onChange={(e) => setTableField(i, 'amount', e.target.value)} />}
+                        : <input type="number" step="0.01" value={row.amount} onChange={(e) => setTableField(i, 'amount', e.target.value)} onWheel={(e) => e.target.blur()} />}
                     </td>
                     <td>
                       {readOnly
@@ -1247,6 +1248,13 @@ function InspectionApprovalRecordPanel({ stageForm, container, rowNum, estimateT
               <th>Original Estimate</th>
               <th>Photo</th>
               <th>Akash's Amount</th>
+              {/* Final Amount — explicit request 2026-12-07. Leaving the
+                  Akash cell blank does NOT zero the line: the inspector's
+                  original estimate is what carries forward (same rule
+                  _olApprovedInspectionTotal uses on the server). Showing it
+                  live here is what makes that visible while reviewing,
+                  instead of only after submit. */}
+              <th>Final Amount</th>
               <th>Remark</th>
               <th />
             </tr>
@@ -1272,8 +1280,15 @@ function InspectionApprovalRecordPanel({ stageForm, container, rowNum, estimateT
                 <td>{it.originalEstimate || '—'}</td>
                 <td>{it.photo ? renderCellValue(it.photo) : '—'}</td>
                 <td>
-                  <input type="number" step="0.01" value={it.akashAmount} onChange={(e) => setItemField(i, 'akashAmount', e.target.value)} />
+                  {/* onWheel blur — see the same fix on StageDetailModal's own
+                      number field (explicit request 2026-10-29, "not scolling
+                      amout increse and descre"). Missed on this grid at the
+                      time and re-reported 2026-12-07 with a live case: a row
+                      Sitaram had costed at 3000 came back as -0.1 because the
+                      wheel scrolled over the focused cell during review. */}
+                  <input type="number" step="0.01" value={it.akashAmount} onChange={(e) => setItemField(i, 'akashAmount', e.target.value)} onWheel={(e) => e.target.blur()} />
                 </td>
+                <td>{finalAmountOf(it)}</td>
                 <td>
                   <input type="text" value={it.remark} onChange={(e) => setItemField(i, 'remark', e.target.value)} />
                 </td>

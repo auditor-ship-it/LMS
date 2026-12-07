@@ -5,6 +5,7 @@ import { apiErrorMessage } from '../../shared/auth/index.js';
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
 import { EstimateSummaryTable } from '../offLease/LookupResult.jsx';
 import { fetchInspectionApprovalReviewEntry, decideInspectionApprovalViaReview } from '../../services/offLease.service.js';
+import { finalAmountOf } from '../../utils/inspectionApprovalAmount.js';
 import inspStyles from '../offLease/InspectionApprovalQueue.module.css';
 import refundReviewStyles from '../refundReview/RefundReviewPage.module.css';
 import wrapStyles from '../sso/EmbedShell.module.css';
@@ -125,6 +126,9 @@ export function InspectionApprovalReviewPage() {
                       <th>Original Estimate</th>
                       <th>Photo</th>
                       <th>Akash's Amount</th>
+                      {/* Final Amount — see utils/inspectionApprovalAmount.js:
+                          a blank approver cell keeps the inspector's estimate. */}
+                      <th>Final Amount</th>
                       <th>Remark</th>
                       <th />
                     </tr>
@@ -150,8 +154,9 @@ export function InspectionApprovalReviewPage() {
                         <td>{it.originalEstimate || '—'}</td>
                         <td>{it.photo ? renderCellValue(it.photo) : '—'}</td>
                         <td>
-                          <input type="number" step="0.01" value={it.akashAmount} onChange={(e) => setItemField(i, 'akashAmount', e.target.value)} />
+                          <input type="number" step="0.01" value={it.akashAmount} onChange={(e) => setItemField(i, 'akashAmount', e.target.value)} onWheel={(e) => e.target.blur()} />
                         </td>
+                        <td>{finalAmountOf(it)}</td>
                         <td>
                           <input type="text" value={it.remark} onChange={(e) => setItemField(i, 'remark', e.target.value)} />
                         </td>
