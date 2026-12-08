@@ -62,13 +62,30 @@ export const saveStage = (containerNo, stage, data, rowNum) =>
 export const getNextLeaseId = () => apiClient.get('/offlease/next-lease-id').then((r) => r.data.leaseId);
 
 /** POST /api/offlease/:containerNo/move-to-stage — Stage 2 (Transportation)
- *  manual alternate-disposition move. `reason` is 'Client to Client' or
- *  'Other'. Both need `date` + `moveToStage` (a display stage number: 3, 4
- *  or 5). Client to Client needs `newClientName` (`clientScope` and
- *  `arrivalDate` optional); Other needs `commentType`. `remarks` is common
- *  to both. `rowNum`: see getStageDetail's doc comment. */
-export const saveMoveToStage = (containerNo, { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, rowNum }) =>
-  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/move-to-stage`, { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, rowNum })
+ *  manual alternate-disposition move. `reason` is 'Client Scope', 'Other' or
+ *  'Purchased' ('Client to Client' has its own pending endpoint below).
+ *  `date` + `moveToStage` (a display stage number: 3, 4 or 5) are the common
+ *  fields; Client Scope needs `clientScope`, Other takes an optional
+ *  `commentType`, Purchased needs `newOrderNo` + `proofFileUrl`. `remarks`
+ *  is common to all. `rowNum`: see getStageDetail's doc comment.
+ *
+ *  BUG FOUND AND FIXED 2026-12-08 (live report: "iam or no daal raha hu tho
+ *  yah no file bhi upload nahi ho raha hai", Order No "OR631" typed and a
+ *  proof PDF attached, yet the form answered "New Order No is required"):
+ *  this function destructures the payload field by field and rebuilds the
+ *  POST body from those names, so the two fields the 'Purchased' reason
+ *  added on 2026-10-30 — newOrderNo and proofFileUrl — were silently
+ *  dropped here, having never been added to either list. MoveToStageSection
+ *  validated both, uploaded the file, and passed them in; they simply never
+ *  left the browser. The error text was the giveaway: the UI's own check
+ *  reads "New Order No is required." WITH a full stop, the server's
+ *  _prepareMoveToStage throws it WITHOUT one, and the screenshot showed no
+ *  full stop — so the request had reached the server with the field already
+ *  empty. 'Purchased' could therefore never have completed a single move
+ *  since it shipped; the proof upload ran first, so orphaned files may exist
+ *  in Drive from earlier attempts. */
+export const saveMoveToStage = (containerNo, { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, rowNum }) =>
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/move-to-stage`, { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, rowNum })
     .then((r) => r.data.message);
 
 /** POST /api/offlease/:containerNo/send-back — reverses an active Move To
