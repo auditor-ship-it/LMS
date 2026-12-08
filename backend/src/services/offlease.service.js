@@ -5029,6 +5029,30 @@ export const OL_MOVE_REASONS = ['Client to Client', 'Client Scope', 'Other', 'Pu
  *  never disagree about which reasons stop at 4.5. */
 const OL_FINAL_CONFIRMATION_MOVE_REASONS = new Set(['Purchased', 'Location Change']);
 
+/**
+ * Is this row sitting at Stage 4.5 (Final Confirmation) right now?
+ *
+ * The single source of truth for that question — live report 2026-12-08
+ * ("yah stage 4.5 mai aana chhaiye hai na, yah maine purchase kiya tha"):
+ * three Purchased containers (CRIU1025057, CRIU9913354, TRLU5253890) were
+ * correctly IN the Final Confirmation queue, yet the record page and the
+ * pipeline row both showed them as "Released". Holding them out of Billing
+ * left no stage queue claiming them at all, and the dashboard's
+ * stage-display fallback reads "no pending stage" as "completed".
+ *
+ * Two ways to be here, matching getOffLeaseFinalConfirmationData exactly:
+ * the normal door (Stage 4A Approved) or an FC-landing move reason, which
+ * skips Inspection entirely and so never gets a 4A approval at all.
+ * Scoped to a BLANK status — 'Sent Back' is its own tracking tab, and
+ * 'Confirmed' means done.
+ */
+function _isPendingFinalConfirmation(row) {
+  if (safeStr(row[OL_STAGE_INFO[5].statusCol]).trim() === 'Completed') return false;
+  if (safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== '') return false;
+  return safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved'
+    || OL_FINAL_CONFIRMATION_MOVE_REASONS.has(safeStr(row[OL_MOVE_REASON_COL]).trim());
+}
+
 /** DISPLAY stage number (what the UI and this Move To Stage dropdown show,
  *  e.g. 4/5/6) -> INTERNAL stage number (what selects the sheet column
  *  range everywhere else in this file) — the reverse of displayStageNum.
@@ -7225,6 +7249,20 @@ export async function getOffLeaseDashboardData(user) {
         const nextStage = OL_ACTIVE_STAGE_NUMS.slice(1).find((s) => pending?.has(s));
         if (nextStage) {
           currentStage = stageCaption(nextStage); stageClass = 'stage'; currentStageNum = nextStage; completed = false;
+        } else if (_isPendingFinalConfirmation(row)) {
+          /* No stage queue claims this row, but it is NOT finished — it is
+             waiting at Stage 4.5. Only reachable by an FC-landing move
+             reason (Purchased / Location Change): those are held out of
+             Billing until confirmed, which empties every queue for them, and
+             without this branch the fallback below declared them "Completed
+             — container released" (live report 2026-12-08, three Purchased
+             containers showing Released on the pipeline).
+             Checked AFTER nextStage deliberately: an ordinary 4A-approved
+             row is pending Final Confirmation AND pending Billing at the
+             same time, and must keep reading as Billing exactly as before.
+             No currentStageNum — 4.5 has no internal stage number, the same
+             reason it is modelled as a gate rather than a jump target. */
+          currentStage = 'Stage 4.5 · Final Confirmation'; stageClass = 'stage'; currentStageNum = null; completed = false;
         } else if (c.approvalStatus.toLowerCase() === 'rejected') {
           currentStage = 'Rejected — container stays on lease'; stageClass = 'rejected'; currentStageNum = null; completed = false;
         } else {
@@ -7281,7 +7319,11 @@ export async function getOffLeaseDashboardData(user) {
        still counted in this KPI and still showing in the dashboard's
        "Stage finalConfirmation" filtered list. */
     const pastFinalConfirmation = safeStr(row[OL_STAGE_INFO[5].statusCol]).trim() === 'Completed';
-    const pendingFinalConfirmation = !pastFinalConfirmation && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved' && fcStatusRaw === '';
+    /* Now via _isPendingFinalConfirmation (2026-12-08) so the KPI tile, the
+       Stage 4.5 queue and the current-stage label can never disagree — in
+       particular it counts the FC-landing move reasons (Purchased /
+       Location Change), which reach 4.5 without a Stage 4A approval. */
+    const pendingFinalConfirmation = _isPendingFinalConfirmation(row);
     const finalConfirmationSentBack = !pastFinalConfirmation && fcStatusRaw === 'Sent Back';
     /* Explicit follow-up 2026-12-05 ("jo skipped huye hai yah green kyu nahi
      * hua... na 4.5 hai na pending hi dikhe"): a container caught by the
