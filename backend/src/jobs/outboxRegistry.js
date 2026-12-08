@@ -17,6 +17,7 @@ import {
 } from '../services/offlease.service.js';
 import { saveExpiryAction, completeDocumentStage, saveExpiryRemark, sendExpiryToPending, saveRenewalDraft, completeDocStage, decideRenewalApproval } from '../services/expiry.service.js';
 import { writeHistoryRowToSheet } from '../services/poAgreementHistory.service.js';
+import { writeStage3PendingTab } from '../services/offLeaseStagePendingTab.service.js';
 import { addOffLeaseRemarkSheetWrite, updateOffLeaseRemarkSheetWrite, deleteOffLeaseRemarkSheetWrite } from '../services/offleaseRemarks.service.js';
 import { decideRefundApproval, decideRefundSendBack, addRefundEntrySheetWrite } from '../services/refunds.service.js';
 import {
@@ -56,6 +57,7 @@ export const OUTBOX_REGISTRY = {
   'expiry.completeDocStage': completeDocStage,
   'expiry.decideRenewalApproval': decideRenewalApproval,
   'poAgreementHistory.writeRowToSheet': writeHistoryRowToSheet,
+  'offleaseStage3Tab.writeStage3PendingTab': writeStage3PendingTab,
   'offleaseRemarks.addOffLeaseRemarkSheetWrite': addOffLeaseRemarkSheetWrite,
   'offleaseRemarks.updateOffLeaseRemarkSheetWrite': updateOffLeaseRemarkSheetWrite,
   'offleaseRemarks.deleteOffLeaseRemarkSheetWrite': deleteOffLeaseRemarkSheetWrite,

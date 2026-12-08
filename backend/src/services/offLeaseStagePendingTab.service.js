@@ -51,6 +51,8 @@ import { getOffLeaseData, OL_STAGE3_INTERNAL } from './offlease.service.js';
 import { getDeliveredKeysWithClient } from './stage8.service.js';
 import { getGateFormIndexSync } from './stage3Form.service.js';
 import { insertSheetIfMissing, updateRange, getRange, colLetter } from './googleSheets.service.js';
+import { getCollection } from './mongo.service.js';
+import { enqueueSheetReplay } from './outbox.service.js';
 import { dmyTime } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
 
@@ -96,7 +98,40 @@ export async function publishStage3PendingTab() {
      is the point — this tab is a shared operational view. */
   const { headers, data } = await getOffLeaseData(OL_STAGE3_INTERNAL, { deliveredKeys, gateFormIndex });
   const rows = data.map((d) => d.row);
+  const stamp = dmyTime(new Date());
 
+  /* MONGO FIRST, THEN SHEET — explicit instruction 2026-12-08 ("pls chcek
+     first mango then sheet pls solve this"), the same ordering
+     poAgreementHistory.service.js was rebuilt to use after a slow live
+     Sheets call blocked a whole save (see its header). The snapshot lands
+     in Mongo immediately; the Sheets write goes through the outbox, so a
+     Sheets outage or quota hit delays the published tab instead of losing
+     the run, and the outbox worker retries it on its own.
+     Idempotent by design: this is a full-grid REPLACE keyed to one
+     document, not an append, so a retry — or two runs overlapping — writes
+     the same grid rather than duplicating rows. */
+  await getCollection(STAGE3_PENDING_TAB).updateOne(
+    { key: 'snapshot' },
+    { $set: { key: 'snapshot', headers, rows, rowCount: rows.length, updatedAt: new Date(), stamp } },
+    { upsert: true }
+  );
+
+  await enqueueSheetReplay('offleaseStage3Tab.writeStage3PendingTab', [{ headers, rows, stamp }], { actor: 'system' });
+
+  logger.info(`[STAGE3-TAB] ${rows.length} pending Gate-In row(s) stored in Mongo; Sheets write queued for '${STAGE3_PENDING_TAB}'`);
+  return { published: true, rows: rows.length };
+}
+
+/**
+ * OUTBOX REPLAY TARGET — the live-Sheets half of the publish above, and the
+ * ONLY place this tab is written. Never touches Mongo, so the two halves
+ * can never disagree or double up; registered in jobs/outboxRegistry.js.
+ *
+ * Takes the already-computed grid rather than recomputing it: a retry must
+ * publish the queue as it was when the run succeeded in Mongo, not a fresh
+ * one, so Mongo and the tab describe the same moment.
+ */
+export async function writeStage3PendingTab({ headers, rows, stamp }) {
   await insertSheetIfMissing(STAGE3_PENDING_TAB, headers);
 
   /* Pad with blank rows down to whatever the last publish wrote, so a queue
@@ -115,8 +150,8 @@ export async function publishStage3PendingTab() {
 
   const lastCol = colLetter(headers.length - 1);
   await updateRange(STAGE3_PENDING_TAB, `A1:${lastCol}${body.length}`, body);
-  await updateRange(STAGE3_PENDING_TAB, STAMP_RANGE, [['Updated', dmyTime(new Date())]]);
+  await updateRange(STAGE3_PENDING_TAB, STAMP_RANGE, [['Updated', stamp || dmyTime(new Date())]]);
 
-  logger.info(`[STAGE3-TAB] published ${rows.length} pending Gate-In row(s) to '${STAGE3_PENDING_TAB}'`);
-  return { published: true, rows: rows.length };
+  logger.info(`[STAGE3-TAB] wrote ${rows.length} pending Gate-In row(s) to '${STAGE3_PENDING_TAB}'`);
+  return 'OK';
 }
