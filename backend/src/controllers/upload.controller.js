@@ -2,6 +2,7 @@ import { uploadToDrive } from '../services/googleDrive.service.js';
 import { queuePendingUpload } from '../services/pendingUpload.service.js';
 import { SHEETS } from '../config/sheets.config.js';
 import { SIGNED_COPY_COL, DRAFT_PO_FILE_COL, DRAFT_OTHER_FILE_COL } from '../services/expiry.service.js';
+import { OL_MOVE_PROOF_FILE_COL } from '../services/offlease.service.js';
 
 /** `attach`/`rowNum` -> the real {sheet, col, mongoCollection, mongoField}
  *  a background-retried upload patches back in later (see
@@ -32,6 +33,19 @@ const ATTACH_TARGETS = {
     sheet: SHEETS.OFF_LEASE_TRACKING,
     mongoCollection: SHEETS.OFF_LEASE_TRACKING,
     dynamicField: true
+  },
+  /* Stage 2 "Move To Stage", Reason = Purchased — the proof document
+     (invoice / sale confirmation). A NAMED target, not the
+     column-numbered `offleaseStage` one above: explicit request
+     2026-12-08 ("col_355 PLS NAME"). This is a fixed, single field, so it
+     belongs in the same shape as leaseExpiryDraft — the frontend asks for
+     'proofFile' and the real column stays here, imported from the module
+     that owns it, rather than a bare 355 travelling through the browser
+     where nothing would catch it if that column ever moved. */
+  offleaseMoveProof: {
+    sheet: SHEETS.OFF_LEASE_TRACKING,
+    mongoCollection: SHEETS.OFF_LEASE_TRACKING,
+    fields: { proofFile: OL_MOVE_PROOF_FILE_COL }
   }
 };
 

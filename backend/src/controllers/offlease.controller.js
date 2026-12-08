@@ -245,10 +245,10 @@ export async function nextLeaseId(req, res) {
  *  Permission ('offlease6') is checked inside the service, same as saveStage
  *  above. */
 export async function saveMoveToStage(req, res) {
-  const { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, rowNum } = req.body || {};
+  const { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, proofPending, rowNum } = req.body || {};
   const message = await offLeaseService.saveOffLeaseMoveToStageFast(
     req.params.containerNo,
-    { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl },
+    { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, proofPending },
     req.user.email, rowNum
   );
   res.json({ message });
