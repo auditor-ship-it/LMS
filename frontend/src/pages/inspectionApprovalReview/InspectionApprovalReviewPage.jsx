@@ -30,6 +30,13 @@ export function InspectionApprovalReviewPage() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  /* A 403 here means the token itself did not verify. Re-sending the same
+     token can only fail the same way, so the Retry button is withheld —
+     explicit report 2026-12-08, with two identical 403s in the console from
+     one page and one Retry. Every other failure (network, 5xx, the Mongo
+     mirror briefly missing the row) IS worth retrying, so the button stays
+     for those. */
+  const [tokenRejected, setTokenRejected] = useState(false);
 
   const load = useCallback(async () => {
     if (!rowNum || !containerNo || !token) {
@@ -39,11 +46,13 @@ export function InspectionApprovalReviewPage() {
     }
     setLoading(true);
     setError('');
+    setTokenRejected(false);
     try {
       const res = await fetchInspectionApprovalReviewEntry({ rowNum, containerNo, token });
       setEntry(res.entry);
       setItems(res.entry.items.map((it) => ({ ...it })));
     } catch (e) {
+      setTokenRejected(e?.response?.status === 403);
       setError(apiErrorMessage(e));
     } finally {
       setLoading(false);
@@ -86,7 +95,7 @@ export function InspectionApprovalReviewPage() {
       <PageHeader title="Inspection Approval Review" subtitle="Stage 4A" />
 
       {loading && <LoadingState label="Loading…" />}
-      {!loading && error && <ErrorState message={error} onRetry={load} />}
+      {!loading && error && <ErrorState message={error} onRetry={tokenRejected ? undefined : load} />}
 
       {!loading && !error && entry && (
         <Card title={`Container ${entry.container || containerNo}`}>

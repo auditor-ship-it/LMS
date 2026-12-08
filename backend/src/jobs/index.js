@@ -67,7 +67,7 @@ import { copyApprovedData } from '../services/offlease.service.js';
 import { runSheetsReconciliation } from './sheetsReconcile.job.js';
 import { refreshStage3FormCache } from '../services/stage3Form.service.js';
 import { warmFmsCache } from '../services/stage8.service.js';
-import { checkPendingClientToClientMoves } from '../services/offlease.service.js';
+import { checkPendingClientToClientMoves, healStalePendingInspectionApprovalLinks } from '../services/offlease.service.js';
 import { sendLeaseExpiryDigest } from '../services/leaseExpiryDigest.service.js';
 import { sendMonthlyReport } from '../services/monthlyReport.service.js';
 import { runSlaEscalation } from '../services/slaEscalation.service.js';
@@ -220,6 +220,21 @@ const CTC_PENDING_CHECK_MINUTES = '5,10,15,20,25,30,35,40,45,50,55,0';
    `_runtime_config.featureFlags.slaEscalation` inside runSlaEscalation
    itself — safe to register unconditionally here. */
 const SLA_ESCALATION_MINUTES = '2,7,12,17,22,27,32,37,42,47,52,57';
+/* Stage 4A review-link healer (2026-12-08) — answers "why do I have to
+   click that button in Sync Status again and again": nothing kept these
+   links working on a schedule, so a dead link was always found by Akash
+   rather than by the server. Every 15 min is plenty: a link only has to be
+   valid at the moment someone opens it, and the alternative it replaces was
+   "whenever a human remembers".
+   Minute list, not range+step — see this file's own header for why
+   '6-59/15' would not mean what it looks like. :06 puts it one minute
+   after CTC_PENDING_CHECK_MINUTES, at the END of the 5-minute chain, so it
+   never contends with reconcile's own Sheets reads. It normally issues ZERO
+   API calls anyway: the scan is Mongo + a local signature check, and it
+   writes only the cells that are genuinely broken. Self-disables on a dev
+   box via env.reviewLinkWritesDisabled — see
+   healStalePendingInspectionApprovalLinks' own doc comment. */
+const REVIEW_LINK_HEAL_MINUTES = '6,21,36,51';
 
 export function registerSheetsSync() {
   // STAGE-8/9/10 (2026-08-28): now part of runSheetsReconciliation's own
@@ -232,11 +247,13 @@ export function registerSheetsSync() {
   cron.schedule(`${WARM_FMS_CACHE_MINUTES} * * * *`, safeRun('warmFmsCache', warmFmsCache));
   cron.schedule(`${CTC_PENDING_CHECK_MINUTES} * * * *`, safeRun('checkPendingClientToClientMoves', checkPendingClientToClientMoves));
   cron.schedule(`${SLA_ESCALATION_MINUTES} * * * *`, safeRun('slaEscalation', () => runSlaEscalation()));
+  cron.schedule(`${REVIEW_LINK_HEAL_MINUTES} * * * *`, safeRun('healInspectionApprovalLinks', healStalePendingInspectionApprovalLinks));
   logger.info('[SYNC] Sheets<->Mongo reconciliation registered (every 5 min, offset :01) — now includes STAGE-8/9/10');
   logger.info('[SYNC] Stage 3 Gate-In form refresh registered (every 5 min, offset :03)');
   logger.info('[SYNC] STAGE-8/9/10 application cache warm registered (every 5 min, offset :04)');
   logger.info('[SYNC] Transportation "Client to Client" pending-DO check registered (every 5 min, offset :05)');
   logger.info('[SYNC] L7 SLA-escalation scan registered (every 5 min, offset :02 — 1 min after reconcile; no-ops until featureFlags.slaEscalation is on)');
+  logger.info('[SYNC] Stage 4A review-link healer registered (every 15 min at :06/:21/:36/:51 — writes only broken links)');
 }
 
 /**
