@@ -110,12 +110,55 @@ function ModalBody({ target, containerNo, rowNum, canApprove, onDecided }) {
         })}
       </div>
 
+      <TrackerSection entries={item.trackerEntries} />
+
       {canApprove ? (
         <DecisionSection containerNo={containerNo} rowNum={rowNum} onDecided={onDecided} />
       ) : (
         <p className={styles.meta}>View only — you do not have Renew Approval permission.</p>
       )}
     </div>
+  );
+}
+
+/**
+ * Every PO / Agreement period the PO & Agreement Tracker holds for THIS
+ * container and THIS client — explicit request 2026-12-08 ("conatiner and
+ * clicnt name wise po and sgremnet shoe pick data po & agreemnet tracker").
+ *
+ * The record block above shows only the container's ONE current PO and ONE
+ * current Agreement, which is why PO PDF so often reads "—" here: documents
+ * from earlier coverage periods have nowhere to live on the Deployed sheet.
+ * This lists them, newest coverage first, so a reviewer can see what was
+ * actually on file before approving.
+ *
+ * Rendered only when there is something to show — an empty section would
+ * read as "no documents exist", when the honest meaning is "nothing has
+ * been backfilled into the Tracker for this container yet". The matching is
+ * done server-side (_trackerEntriesFor in expiry.service.js); client names
+ * must agree, so a container re-leased to someone else never shows the
+ * previous client's paperwork.
+ */
+function TrackerSection({ entries }) {
+  if (!entries?.length) return null;
+  return (
+    <>
+      <p className={styles.sectionTitle}>PO &amp; Agreement Tracker</p>
+      <div className={styles.detail}>
+        {entries.map((e, i) => (
+          <div className={styles.detailRow} key={`${e.type}-${e.startDate}-${e.poNo}-${i}`}>
+            <span className={styles.detailLabel}>
+              {e.type}
+              {e.poNo ? ` · ${e.poNo}` : ''}
+            </span>
+            <span className={styles.detailValue}>
+              {[e.startDate, e.endDate].filter(Boolean).join(' → ') || '—'}
+              {e.fileUrl ? <> · {renderCellValue(e.fileUrl)}</> : ''}
+            </span>
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 

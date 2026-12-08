@@ -57,7 +57,7 @@ import { normKey as _normKey, splitContainers as _splitContainers } from '../uti
 import { salePersonScopeFor, matchesSalePersonScope, canonicalSalePersonName, emailForSalePerson } from './salePersonAccess.service.js';
 import { getSalePersonResolver } from './salesCrmLeads.service.js';
 import { sendMail } from './email.service.js';
-import { addPoAgreementHistoryEntry } from './poAgreementHistory.service.js';
+import { addPoAgreementHistoryEntry, getPoAgreementHistoryByContainer } from './poAgreementHistory.service.js';
 
 /* =============================================
    getExpiryDataByFilter — LMS.js 1358-1406
@@ -354,6 +354,62 @@ export async function _deployedRawValues() {
   }, { degradeOnError: true });
 }
 
+/** Lower-cased alphanumerics only — the Tracker is typed by hand, so the
+ *  same client reaches it as "Sai Life Science", "SAI LIFE SCIENCE" or
+ *  "Sai Life Sciences Ltd." on different rows. */
+const _nameKey = (v) => safeStr(v).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** Tolerant client comparison: exact after normalising, or either name
+ *  contained in the other (so "ITC Ltd" matches "ITC Ltd Food Division").
+ *  Deliberately NOT the fuzzy edit-distance match stage8.service.js uses —
+ *  this decides which client's PO document a reviewer is shown, so a near
+ *  miss must fail rather than guess. Short keys are rejected outright: a
+ *  3-character name would be "contained in" almost anything. */
+function _clientNamesAgree(a, b) {
+  const x = _nameKey(a);
+  const y = _nameKey(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (Math.min(x.length, y.length) < 5) return false;
+  return x.includes(y) || y.includes(x);
+}
+
+/**
+ * This container's PO & Agreement Tracker periods for THIS client, newest
+ * coverage first. See the poAgrByContainer load in getExpiryDataByFilter
+ * for why this join exists at all.
+ *
+ * Sorted by end date descending, with undated entries last rather than
+ * dropped — a backfilled row with a missing end date is still a real
+ * document somebody uploaded, and hiding it would recreate the very gap
+ * the Tracker was built to close.
+ */
+function _trackerEntriesFor(byContainer, containerNo, clientName) {
+  if (!byContainer) return [];
+  const entries = byContainer.get(safeStr(containerNo).trim().toUpperCase());
+  if (!entries?.length) return [];
+  return entries
+    .filter((e) => _clientNamesAgree(e.clientName, clientName))
+    .map((e) => ({
+      type: e.type,
+      isPo: safeStr(e.type).trim().toLowerCase() === 'po',
+      poNo: e.poNo,
+      startDate: e.startDate,
+      endDate: e.endDate,
+      fileUrl: e.fileUrl,
+      enteredBy: e.enteredBy,
+      timestamp: e.timestamp
+    }))
+    .sort((a, b) => {
+      const da = parseDate(a.endDate);
+      const db = parseDate(b.endDate);
+      if (da && db) return db - da;
+      if (da) return -1;
+      if (db) return 1;
+      return 0;
+    });
+}
+
 export async function getExpiryDataByFilter(filterType, user) {
   const { values, _stale, _staleSince } = await _deployedRawValues();
   if (values.length < 2) return { headers: [], data: [], validColIdx: -1 };
@@ -434,6 +490,27 @@ export async function getExpiryDataByFilter(filterType, user) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const ordMap = await _expiryOrderNoMap(); // ★ Order No joined by container
+
+  /* PO & Agreement Tracker join — explicit request 2026-12-08 ("conatiner
+     and clicnt name wise po and sgremnet shoe pick data po & agreemnet
+     tracker"), from the Approval Pending detail modal, where PO PDF and
+     Agreement PDF often read "—": the Deployed sheet carries only ONE
+     current PO and ONE current Agreement per container (cols 24/25), so
+     any document belonging to an EARLIER coverage period is invisible
+     here. The Tracker's own backfill store holds exactly those periods —
+     see poAgreementHistory.service.js's header for why it exists.
+     Loaded ONCE for the whole request, not per row (one Mongo read against
+     a tab of a few hundred rows), and only for the two filters whose UI
+     actually shows documents. Best-effort: a failure here must never take
+     down the renewal list itself, which is this function's real job. */
+  let poAgrByContainer = null;
+  if (filterType === 'documents' || filterType === 'approval') {
+    try {
+      poAgrByContainer = await getPoAgreementHistoryByContainer();
+    } catch (e) {
+      poAgrByContainer = null;
+    }
+  }
 
   const finalData = [];
   for (let ri = 0; ri < allRows.length; ri++) {
@@ -689,6 +766,15 @@ export async function getExpiryDataByFilter(filterType, user) {
       item.draftPoRenewDate = safeStr(row[DRAFT_PO_RENEW_DATE_COL]);
       item.draftOtherFileUrl = safeStr(row[DRAFT_OTHER_FILE_COL]);
       item.submittedBy = safeStr(row[SUBMITTED_BY_COL]);
+      /* Container + client name, as asked — never container alone. The same
+         box is re-leased to different clients over its life, so a
+         container-only match would show one client's PO against another
+         client's renewal. */
+      const tracker = _trackerEntriesFor(poAgrByContainer, row[0], row[1]);
+      item.trackerEntries = tracker;
+      item.trackerPoUrl = tracker.find((t) => t.isPo && t.fileUrl)?.fileUrl || '';
+      item.trackerPoNo = tracker.find((t) => t.isPo && t.poNo)?.poNo || '';
+      item.trackerAgreementUrl = tracker.find((t) => !t.isPo && t.fileUrl)?.fileUrl || '';
     }
     finalData.push(item);
   }
