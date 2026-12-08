@@ -2922,8 +2922,31 @@ export async function getOffLeaseData(stage, opts = {}, user) {
        container appears at 4.5 first, then at Billing once confirmed.
        'Sent Back' and blank both hold it; only 'Confirmed' releases it. */
     if (Number(stage) === OL_BILLING_INTERNAL
-        && safeStr(row[OL_MOVE_REASON_COL]).trim() === 'Purchased'
+        && OL_FINAL_CONFIRMATION_MOVE_REASONS.has(safeStr(row[OL_MOVE_REASON_COL]).trim())
         && safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== 'Confirmed') continue;
+    /* A container still waiting on Stage 4A (Inspection Approval) is NOT
+       pending at Final Billing — live report 2026-12-08 ("estimate stage 4A
+       pending hai tho stage 5 mai kyu dikh rahe hai"), confirmed: 5 of the
+       10 rows in Stage 5's queue were sitting in Stage 4A's queue at the
+       same time, MSCU9692143/OF0028 among them. Stage 5's generic gate is
+       its previous ACTIVE stage (Inspection, internal 3) being non-blank,
+       and 4A is a sub-gate AFTER that with no stage of its own in
+       OL_ACTIVE_STAGE_NUMS — so nothing here ever consulted it, exactly
+       like the Final Confirmation gap found on 2026-12-05.
+
+       Scoped to rows that genuinely HAVE an estimate, as asked ("jiske
+       estimate hai woh dekh ke stage se hatao") — NOT to every blank
+       approval. A no-estimate container is auto-approved the moment Stage 4
+       is submitted (see autoApproveNoEstimate above), but rows submitted
+       BEFORE that auto-approval shipped can sit with a permanently blank
+       approval column and no estimate to approve; gating on blankness
+       alone would strand those out of Billing forever. Mirrors Stage 4A's
+       own queue (getOffLeaseInspectionApprovalData): inspection Completed
+       plus a blank approval status, with the estimate test added. */
+    if (Number(stage) === OL_BILLING_INTERNAL
+        && safeStr(row[OL_STAGE_INFO[OL_INSPECTION_INTERNAL].statusCol]).trim().toLowerCase() === 'completed'
+        && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === ''
+        && _olInspectionEstimateTotal(row) != null) continue;
     /* Stage 7 (Payment Status)'s own Pending/Completed tabs — explicit
        request 2026-10-03. Every other stage/filter combination here only
        ever shows PENDING rows (blank statusVal); this is the one place that
@@ -4948,7 +4971,11 @@ const OL_MOVE_ARRIVAL_DATE_COL = 299;
    OL_SD_AMOUNT_COL (353), same reasoning OL_FINAL_BILLING_REMARK_COL's own
    doc comment gives for landing outside its stage's contiguous range. */
 const OL_MOVE_NEW_ORDER_NO_COL = 354;
-const OL_MOVE_PROOF_FILE_COL = 355;
+/* Exported for upload.controller.js's ATTACH_TARGETS, so a proof upload
+   deferred to the pending-upload worker names its destination
+   ('offleaseMoveProof' / 'proofFile') instead of the frontend carrying a
+   raw column index — explicit request 2026-12-08 ("col_355 PLS NAME"). */
+export const OL_MOVE_PROOF_FILE_COL = 355;
 const OL_MOVE_ALL_COLS = [
   OL_MOVE_REASON_COL, OL_MOVE_NEW_CLIENT_COL, OL_MOVE_REMARKS_COL, OL_MOVE_BY_COL,
   OL_MOVE_TIMESTAMP_COL, OL_MOVE_COMMENT_TYPE_COL, OL_MOVE_DATE_COL, OL_MOVE_JUMP_TARGET_COL,
@@ -4982,7 +5009,25 @@ const OL_CTC_PENDING_TIMESTAMP_COL = 344;
  * own like Client Scope/Other have — just the fields every reason already
  * captures (Remarks, Date, Move To Stage). See _prepareMoveToStage's own
  * branch for the shape this writes. */
-export const OL_MOVE_REASONS = ['Client to Client', 'Client Scope', 'Other', 'Purchased'];
+/* 'Location Change' added 2026-12-08 (explicit request: "add the location
+ * change ... and move stge 4.5"): the container is being relocated rather
+ * than returned, and lands at Stage 4.5 (Final Confirmation) — the amounts
+ * a relocation still has to settle with the client are the same ones that
+ * stage exists for. Carries no reason-specific field of its own: Remarks
+ * only, same minimal shape 'Other' was reduced to on 2026-10-30. If the NEW
+ * location itself needs recording as structured data, that needs a column
+ * of its own — none is reused here, deliberately. */
+export const OL_MOVE_REASONS = ['Client to Client', 'Client Scope', 'Other', 'Purchased', 'Location Change'];
+
+/** Reasons that land at Stage 4.5 (Final Confirmation) instead of going
+ *  straight to Final Billing. Both still carry jump target 5 (Billing) —
+ *  see the Purchased hold in getOffLeaseData for why 4.5 is modelled as a
+ *  gate in front of Billing rather than a jump destination of its own.
+ *  Shared by getOffLeaseFinalConfirmationData (which admits these rows into
+ *  that queue without a Stage 4A approval) and getOffLeaseData (which holds
+ *  them out of Billing until the confirmation is made), so the two can
+ *  never disagree about which reasons stop at 4.5. */
+const OL_FINAL_CONFIRMATION_MOVE_REASONS = new Set(['Purchased', 'Location Change']);
 
 /** DISPLAY stage number (what the UI and this Move To Stage dropdown show,
  *  e.g. 4/5/6) -> INTERNAL stage number (what selects the sheet column
@@ -5183,7 +5228,7 @@ function _jumpSkipsStage(jumpTargetInternal, s) {
  * duplication is fine), getting one of these two branches subtly out of
  * sync would silently write inconsistent columns.
  */
-function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl }) {
+function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, proofPending }) {
   const r = safeStr(reason).trim();
   if (!OL_MOVE_REASONS.includes(r)) throw new AppError(`Reason must be one of: ${OL_MOVE_REASONS.join(', ')}`);
   const rmk = safeStr(remarks).trim();
@@ -5198,7 +5243,9 @@ function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, 
   // event of its own to date) and 'Other' (explicit request 2026-10-30,
   // "other add the only remaks" — see that reason's own doc comment below).
   const d = safeStr(date).trim();
-  if (r !== 'Purchased' && r !== 'Other' && !d) throw new AppError('Date is required');
+  // 'Location Change' joins Purchased/Other's exemption (2026-12-08) — it
+  // captures Remarks only, so there is no lifting event of its own to date.
+  if (r !== 'Purchased' && r !== 'Other' && r !== 'Location Change' && !d) throw new AppError('Date is required');
 
   // 'Purchased' ALWAYS lands on Billing directly — explicit request
   // 2026-10-30 ("stage to mved stage 5 dircet"): a sold container has no
@@ -5209,12 +5256,41 @@ function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, 
   if (r === 'Purchased') {
     const orderNo = safeStr(newOrderNo).trim();
     if (!orderNo) throw new AppError('New Order No is required');
+    /* `proofPending` — live report 2026-12-08 ("pls chcek this", three
+       attempts in a row): Drive's shared quota was exhausted at submit
+       time, so uploadToDrive returned null, the browser received no URL
+       and this check rejected the whole move — three times, while the
+       background retry worker quietly uploaded all three files to Drive a
+       minute later with nowhere to put the URL (attachTo was null). The
+       file was never the problem; the timing was.
+       The frontend now sets this flag ONLY when it has a real file that
+       went into the pending-upload queue, and passes an attach target so
+       that worker patches OL_MOVE_PROOF_FILE_COL itself once Drive
+       accepts. Proof stays mandatory — "no file chosen" is still refused
+       below, because `proofPending` without a file is never sent. What
+       changes is that a quota outage now delays the proof instead of
+       blocking the sale. */
     const proof = safeStr(proofFileUrl).trim();
-    if (!proof) throw new AppError('Proof file is required');
+    const pending = !proof && !!proofPending;
+    if (!proof && !pending) throw new AppError('Proof file is required');
     return {
       reason: r, newClientName: '', clientScope: '', arrivalDate: '',
       remarks: rmk, commentType: '', date: d, jumpTargetInternal: OL_BILLING_INTERNAL,
-      newOrderNo: orderNo, proofFileUrl: proof
+      newOrderNo: orderNo, proofFileUrl: proof, proofPending: pending
+    };
+  }
+
+  /* 'Location Change' ALWAYS lands on Stage 4.5 (Final Confirmation) —
+     explicit request 2026-12-08. Same treatment as Purchased just above:
+     the passed `moveToStage` is ignored entirely rather than defaulted, and
+     the jump target stays Billing (5) because 4.5 is a gate in front of
+     Billing, not a destination of its own — see the hold in
+     getOffLeaseData. Remarks only; no Order No, no proof, no date. */
+  if (r === 'Location Change') {
+    return {
+      reason: r, newClientName: '', clientScope: '', arrivalDate: '',
+      remarks: rmk, commentType: '', date: d, jumpTargetInternal: OL_BILLING_INTERNAL,
+      newOrderNo: '', proofFileUrl: ''
     };
   }
 
@@ -5267,9 +5343,18 @@ function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, 
 }
 
 function _moveColumnValues(shaped, userEmail, stamp) {
+  /* When the proof upload was deferred to the pending-upload worker, this
+     move must NOT write the proof cell at all — not even blank. The worker
+     patches that exact cell as soon as Drive accepts the file, and the two
+     writes race: blanking it here could land AFTER the worker's patch and
+     wipe the URL it just recovered. Leaving the key out entirely means the
+     cell keeps whatever is there and the worker is the only writer. */
+  const proofCell = shaped.proofPending
+    ? {}
+    : { [OL_MOVE_PROOF_FILE_COL]: shaped.proofFileUrl };
   return {
     [OL_MOVE_NEW_ORDER_NO_COL]: shaped.newOrderNo,
-    [OL_MOVE_PROOF_FILE_COL]: shaped.proofFileUrl,
+    ...proofCell,
     [OL_MOVE_REASON_COL]: shaped.reason,
     [OL_MOVE_NEW_CLIENT_COL]: shaped.newClientName,
     [OL_MOVE_CLIENT_SCOPE_COL]: shaped.clientScope,
@@ -5340,7 +5425,10 @@ async function _assertStage8MovementFound(containerNo, clientName) {
  * Client to Client — kept as a named predicate rather than inverted,
  * because which reasons are exempt is the thing that keeps changing. */
 function _skipsStage8Gate(reason) {
-  return reason === 'Purchased' || reason === 'Other' || reason === 'Client Scope';
+  // 'Location Change' added 2026-12-08 — a relocation has no STAGE-8
+  // movement of its own to match, same structural reason as Purchased.
+  return reason === 'Purchased' || reason === 'Other' || reason === 'Client Scope'
+    || reason === 'Location Change';
 }
 
 /**
@@ -8895,9 +8983,9 @@ export async function getOffLeaseFinalConfirmationData(user, preFetchedSheetData
        Transport Bill / SD / Outstanding) are exactly what a sale still
        needs agreed with the client, which is why this is the right queue
        for it rather than a shortcut straight to billing. */
-    const purchasedMove = safeStr(row[OL_MOVE_REASON_COL]).trim() === 'Purchased';
+    const landsHereByMove = OL_FINAL_CONFIRMATION_MOVE_REASONS.has(safeStr(row[OL_MOVE_REASON_COL]).trim());
     const apprStatus = safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim();
-    if (apprStatus !== 'Approved' && !purchasedMove) continue;
+    if (apprStatus !== 'Approved' && !landsHereByMove) continue;
     const fcStatus = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
     if (fcStatus !== '' && fcStatus !== 'Sent Back') continue; // 'Confirmed' — fully done, drop from both tabs
 

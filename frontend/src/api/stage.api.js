@@ -84,8 +84,8 @@ export const getNextLeaseId = () => apiClient.get('/offlease/next-lease-id').the
  *  empty. 'Purchased' could therefore never have completed a single move
  *  since it shipped; the proof upload ran first, so orphaned files may exist
  *  in Drive from earlier attempts. */
-export const saveMoveToStage = (containerNo, { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, rowNum }) =>
-  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/move-to-stage`, { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, rowNum })
+export const saveMoveToStage = (containerNo, { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, proofPending, rowNum }) =>
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/move-to-stage`, { reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, proofPending, rowNum })
     .then((r) => r.data.message);
 
 /** POST /api/offlease/:containerNo/send-back — reverses an active Move To

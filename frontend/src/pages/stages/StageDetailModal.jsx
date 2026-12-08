@@ -2347,7 +2347,11 @@ function FmsSteps({ steps, onRetry }) {
    transported onward. No field of its own like Client Scope/Other have;
    Remarks (already generic to every reason below) is the only context it
    needs. */
-const MOVE_REASON_OPTIONS = ['Client to Client', 'Client Scope', 'Other', 'Purchased'];
+/* 'Location Change' added 2026-12-08 (explicit request) — a relocation
+   rather than a return; lands at Stage 4.5, Final Confirmation. Remarks
+   only, no fields of its own. Must stay in step with OL_MOVE_REASONS in
+   offlease.service.js, which validates this list server-side. */
+const MOVE_REASON_OPTIONS = ['Client to Client', 'Client Scope', 'Other', 'Purchased', 'Location Change'];
 
 /** Display stage number (submitted to the backend) -> friendly label. Only
  *  Gate In / Inspection / Final Billing are valid direct-jump destinations
@@ -2464,6 +2468,7 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
      the read-only field below is a convenience, not the guarantee. */
   useEffect(() => {
     if (reason === 'Purchased') setMoveToStage('5');
+    if (reason === 'Location Change') setMoveToStage('5'); // displays as Stage 4.5 — see the select below
     if (reason === 'Client Scope') setMoveToStage('3');
   }, [reason]);
 
@@ -2519,7 +2524,7 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
     if (!reason) { setError('Select a Reason first.'); return; }
     setError('');
 
-    if (reason !== 'Purchased' && reason !== 'Other' && !date) { setError('Date is required.'); return; }
+    if (reason !== 'Purchased' && reason !== 'Other' && reason !== 'Location Change' && !date) { setError('Date is required.'); return; }
     if (!moveToStage) { setError('Select a Move To Stage destination.'); return; }
     const target = MOVE_JUMP_TARGET_OPTIONS.find((o) => o.value === moveToStage);
     const destLabel = target?.label || `Stage ${moveToStage}`;
@@ -2530,9 +2535,29 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
       if (!proofFile) { setError('Proof file is required.'); return; }
       setBusy(true);
       try {
-        const proofFileUrl = await uploadStageFile(proofFile);
-        await submitMoveToStage(containerNo, { reason, remarks: remarks.trim(), date, moveToStage: '5', newOrderNo: orderNo, proofFileUrl, rowNum });
-        setDone({ label: `Purchased (Order No ${orderNo}) — moved directly to Stage 4.5 – Final Confirmation` });
+        /* Attach target added 2026-12-08 after a live failure: Drive's
+           shared quota was exhausted, uploadStageFile returned no URL and
+           the move was refused three times in a row, while the background
+           retry worker uploaded all three files successfully a minute
+           later — with attachTo null, so every recovered URL was thrown
+           away. The destination is named, not numbered: 'offleaseMoveProof'
+           resolves to OL_MOVE_PROOF_FILE_COL inside upload.controller.js,
+           so the real column never travels through the browser. */
+        const proofFileUrl = await uploadStageFile(proofFile, {
+          attach: 'offleaseMoveProof', field: 'proofFile', rowNum
+        });
+        /* No URL means the upload was queued, not lost. Go ahead with the
+           move and let that worker fill the proof cell in when Drive
+           accepts — a rate-limited Drive should delay the paperwork, not
+           block the sale. */
+        await submitMoveToStage(containerNo, {
+          reason, remarks: remarks.trim(), date, moveToStage: '5', newOrderNo: orderNo,
+          proofFileUrl: proofFileUrl || '', proofPending: !proofFileUrl, rowNum
+        });
+        setDone({
+          label: `Purchased (Order No ${orderNo}) — moved directly to Stage 4.5 – Final Confirmation`
+            + (proofFileUrl ? '' : ' · proof upload queued, it will attach itself shortly')
+        });
       } catch (e) {
         setError(apiErrorMessage(e));
       } finally {
@@ -2560,7 +2585,12 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
 
     const payload = { reason, remarks: remarks.trim(), date, moveToStage, rowNum };
     let successLabel = '';
-    if (reason === 'Client Scope') {
+    if (reason === 'Location Change') {
+      /* Remarks only — no scope, no comment/type, no date. destLabel is not
+         used: it resolves '5' to "Stage 5 – Final Billing", which is the
+         jump target but NOT where this reason stops. */
+      successLabel = 'Location Change — moved to Stage 4.5 – Final Confirmation';
+    } else if (reason === 'Client Scope') {
       const scope = clientScope.trim();
       if (!scope) { setError('Scope is required.'); return; }
       payload.clientScope = scope;
@@ -2614,8 +2644,12 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
      unchanged: it still needs its DO Number, because that number IS what
      the background job later matches against STAGE-8 to finalize the jump. */
   const isClientScope = reason === 'Client Scope';
-  const locked = busy || !canMove || (!isCtc && !isPurchased && !isOther && !isClientScope && (!fmsChecked || !fmsFound));
-  const reasonOptions = doFetched ? MOVE_REASON_OPTIONS : ['Client Scope', 'Purchased', 'Other'];
+  // 'Location Change' (2026-12-08): no DO, no STAGE-8 record, no fields of
+  // its own — same exemptions as Other, with a fixed Stage 4.5 destination.
+  const isLocationChange = reason === 'Location Change';
+  const locked = busy || !canMove
+    || (!isCtc && !isPurchased && !isOther && !isClientScope && !isLocationChange && (!fmsChecked || !fmsFound));
+  const reasonOptions = doFetched ? MOVE_REASON_OPTIONS : ['Client Scope', 'Purchased', 'Other', 'Location Change'];
 
   return (
     <div className={styles.fmsWrap}>
@@ -2691,7 +2725,7 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
               onChange={setRemarks}
               disabled={locked}
             />
-            {reason !== 'Purchased' && reason !== 'Other' && (
+            {reason !== 'Purchased' && reason !== 'Other' && reason !== 'Location Change' && (
               <Field
                 field={{ key: 'moveDate', label: 'Lifting Date', type: 'date', required: true }}
                 value={date}
@@ -2711,18 +2745,23 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
                 key: 'moveToStage',
                 label: 'Move To Stage',
                 type: 'select',
-                options: isPurchased ? [{ value: '5', label: 'Stage 4.5 – Final Confirmation' }] : MOVE_JUMP_TARGET_OPTIONS,
+                options: (isPurchased || isLocationChange)
+                  ? [{ value: '5', label: 'Stage 4.5 – Final Confirmation' }]
+                  : MOVE_JUMP_TARGET_OPTIONS,
                 required: true
               }}
               value={moveToStage}
               onChange={setMoveToStage}
-              disabled={locked || isPurchased || isClientScope}
+              disabled={locked || isPurchased || isClientScope || isLocationChange}
             />
             {isPurchased && (
               <p className={styles.sectionHint}>A purchased container always moves directly to Stage 4.5 – Final Confirmation, then on to Final Billing once confirmed.</p>
             )}
             {isClientScope && (
               <p className={styles.sectionHint}>A "Client Scope" move always goes directly to Stage 3 – Gate In.</p>
+            )}
+            {isLocationChange && (
+              <p className={styles.sectionHint}>A "Location Change" always goes to Stage 4.5 – Final Confirmation, then on to Final Billing once confirmed.</p>
             )}
           </>
         )}
