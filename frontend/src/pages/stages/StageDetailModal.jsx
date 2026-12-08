@@ -2455,8 +2455,16 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
   // which ignores whatever moveToStage is sent for this reason anyway).
   // Kept in sync here too so the "Move To Stage" field below can just
   // display it read-only rather than needing its own separate codepath.
+  /* 'Client Scope' always lands on Stage 3 — Gate In — explicit request
+     2026-12-08 ("move stage direct stage 3 not opetion any mire stage"),
+     the same fixed-destination treatment 'Purchased' already has. The box
+     is coming back into the depot, so Inspection and Final Billing were
+     never real choices for this reason. Enforced server-side too
+     (_prepareMoveToStage ignores whatever moveToStage is sent for it), so
+     the read-only field below is a convenience, not the guarantee. */
   useEffect(() => {
     if (reason === 'Purchased') setMoveToStage('5');
+    if (reason === 'Client Scope') setMoveToStage('3');
   }, [reason]);
 
   // Already recorded (this modal was reopened after a Move) — show what was
@@ -2594,19 +2602,28 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
   const isCtc = reason === 'Client to Client';
   const isPurchased = reason === 'Purchased';
   const isOther = reason === 'Other';
-  const locked = busy || !canMove || (!isCtc && !isPurchased && !isOther && (!fmsChecked || !fmsFound));
-  // 'Client Scope' stays restricted until a DO Number is on file — see the
-  // doFetched doc comment above. 'Purchased' and 'Other' are both exempt
-  // (explicit request 2026-10-30, "other add the only remaks").
-  const reasonOptions = doFetched ? MOVE_REASON_OPTIONS : ['Purchased', 'Other'];
+  /* CHANGED 2026-12-08 (explicit request: "add the client scope", with a
+     screenshot of this dropdown showing only Purchased/Other): Client Scope
+     is now offered — and genuinely usable — with no DO Number on file,
+     joining Purchased/Other's exemption from BOTH gates. Offering it in the
+     list without also lifting the fmsChecked/fmsFound lock below would have
+     put a selectable option in front of users that leaves every field
+     disabled, so the two move together. Mirrored server-side in
+     _skipsStage8Gate (offlease.service.js) — the UI gate was only ever a
+     convenience; the write path is the real check. Client to Client is
+     unchanged: it still needs its DO Number, because that number IS what
+     the background job later matches against STAGE-8 to finalize the jump. */
+  const isClientScope = reason === 'Client Scope';
+  const locked = busy || !canMove || (!isCtc && !isPurchased && !isOther && !isClientScope && (!fmsChecked || !fmsFound));
+  const reasonOptions = doFetched ? MOVE_REASON_OPTIONS : ['Client Scope', 'Purchased', 'Other'];
 
   return (
     <div className={styles.fmsWrap}>
       <h3 className={styles.sectionTitle}>Move To Stage</h3>
       {!doFetched && (
         <p className={styles.sectionHint}>
-          Locked for "Client Scope" and "Client to Client" until this container's DO Number is fetched into
-          Transportation — "Purchased" (sold outright) and "Other" can both move without one.
+          Locked for "Client to Client" until this container's DO Number is fetched into Transportation —
+          "Client Scope", "Purchased" (sold outright) and "Other" can all move without one.
         </p>
       )}
       <div className={styles.fieldGrid}>
@@ -2686,10 +2703,13 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
               field={{ key: 'moveToStage', label: 'Move To Stage', type: 'select', options: MOVE_JUMP_TARGET_OPTIONS, required: true }}
               value={moveToStage}
               onChange={setMoveToStage}
-              disabled={locked || isPurchased}
+              disabled={locked || isPurchased || isClientScope}
             />
             {isPurchased && (
               <p className={styles.sectionHint}>A purchased container always moves directly to Stage 5 – Final Billing.</p>
+            )}
+            {isClientScope && (
+              <p className={styles.sectionHint}>A "Client Scope" move always goes directly to Stage 3 – Gate In.</p>
             )}
           </>
         )}
@@ -2697,8 +2717,8 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
 
       {error && <div className={styles.error}>{error}</div>}
       {!canMove && <p className={styles.sectionHint}>You don't have permission to move this stage.</p>}
-      {canMove && !isCtc && !isPurchased && !isOther && !fmsChecked && <p className={styles.sectionHint}>Checking STAGE-8 for this container — Move To Stage unlocks once that finishes.</p>}
-      {canMove && !isCtc && !isPurchased && !isOther && fmsChecked && !fmsFound && (
+      {canMove && !isCtc && !isPurchased && !isOther && !isClientScope && !fmsChecked && <p className={styles.sectionHint}>Checking STAGE-8 for this container — Move To Stage unlocks once that finishes.</p>}
+      {canMove && !isCtc && !isPurchased && !isOther && !isClientScope && fmsChecked && !fmsFound && (
         <p className={styles.sectionHint}>
           No STAGE-8 movement record found for this container yet — Move To Stage stays locked until one is fetched.
         </p>

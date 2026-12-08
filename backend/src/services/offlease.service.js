@@ -5201,6 +5201,25 @@ function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, 
     };
   }
 
+  /* 'Client Scope' ALWAYS lands on Gate In directly — explicit request
+     2026-12-08 ("move stage direct stage 3 not opetion any mire stage").
+     Handled HERE, above the generic destination parse, for the same reason
+     'Purchased' is just above: the passed `moveToStage` must be ignored
+     entirely, not merely defaulted, so a stale or tampered value can never
+     land this reason anywhere else. The asymmetry with Purchased is
+     deliberate — a sold container skips to Billing because there is nothing
+     physical left to do with it, while a Client Scope container is still
+     coming back into the depot, so Gate In is exactly where it belongs. */
+  if (r === 'Client Scope') {
+    const scope = safeStr(clientScope).trim();
+    if (!scope) throw new AppError('Scope is required');
+    return {
+      reason: r, newClientName: '', clientScope: scope, arrivalDate: safeStr(arrivalDate).trim(),
+      remarks: rmk, commentType: '', date: d, jumpTargetInternal: OL_STAGE3_INTERNAL,
+      newOrderNo: '', proofFileUrl: ''
+    };
+  }
+
   const display = parseInt(moveToStage, 10);
   const jumpTargetInternal = OL_INTERNAL_BY_DISPLAY.get(display);
   if (!OL_JUMP_TARGET_INTERNALS.includes(jumpTargetInternal)) {
@@ -5213,16 +5232,6 @@ function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, 
     const arrival = safeStr(arrivalDate).trim();
     return {
       reason: r, newClientName: clientName, clientScope: '', arrivalDate: arrival,
-      remarks: rmk, commentType: '', date: d, jumpTargetInternal, newOrderNo: '', proofFileUrl: ''
-    };
-  }
-
-  if (r === 'Client Scope') {
-    const scope = safeStr(clientScope).trim();
-    if (!scope) throw new AppError('Scope is required');
-    const arrival = safeStr(arrivalDate).trim();
-    return {
-      reason: r, newClientName: '', clientScope: scope, arrivalDate: arrival,
       remarks: rmk, commentType: '', date: d, jumpTargetInternal, newOrderNo: '', proofFileUrl: ''
     };
   }
@@ -5296,11 +5305,25 @@ async function _assertStage8MovementFound(containerNo, clientName) {
  * Reason = "Other" is ALSO exempt — explicit follow-up request the same
  * day ("other add the only remaks"): a genuinely miscellaneous move, with
  * nothing on file for it either, shouldn't be blocked on a STAGE-8 match
- * that may never come. Client Scope / Client to Client keep the gate
- * unchanged (Client to Client never needed it in the first place — see
- * this function's only caller's own doc comment). */
+ * that may never come.
+ *
+ * Reason = "Client Scope" is ALSO exempt — explicit request 2026-12-08
+ * ("add the client scope", with a screenshot of the Reason dropdown showing
+ * only Purchased/Other on a container with no DO Number). The frontend now
+ * offers Client Scope with no DO on file (MoveToStageSection's own
+ * reasonOptions), so this gate had to move with it: left in place it would
+ * have accepted the selection in the UI and then refused the write here,
+ * which is the worst of both. Client to Client is the ONLY reason still
+ * gated — and it was never gated on STAGE-8 either (see this function's
+ * only caller's own doc comment); what it needs is its DO Number, because
+ * that number is what the background job matches against STAGE-8 later to
+ * finalize the jump. Client Scope has no such deferred match: it jumps
+ * immediately on submit, so there is nothing for a STAGE-8 record to
+ * confirm. Note this leaves _skipsStage8Gate true for every reason except
+ * Client to Client — kept as a named predicate rather than inverted,
+ * because which reasons are exempt is the thing that keeps changing. */
 function _skipsStage8Gate(reason) {
-  return reason === 'Purchased' || reason === 'Other';
+  return reason === 'Purchased' || reason === 'Other' || reason === 'Client Scope';
 }
 
 /**

@@ -68,6 +68,7 @@ import { runSheetsReconciliation } from './sheetsReconcile.job.js';
 import { refreshStage3FormCache } from '../services/stage3Form.service.js';
 import { warmFmsCache } from '../services/stage8.service.js';
 import { checkPendingClientToClientMoves, healStalePendingInspectionApprovalLinks } from '../services/offlease.service.js';
+import { publishStage3PendingTab, STAGE3_PENDING_TAB } from '../services/offLeaseStagePendingTab.service.js';
 import { sendLeaseExpiryDigest } from '../services/leaseExpiryDigest.service.js';
 import { sendMonthlyReport } from '../services/monthlyReport.service.js';
 import { runSlaEscalation } from '../services/slaEscalation.service.js';
@@ -235,6 +236,18 @@ const SLA_ESCALATION_MINUTES = '2,7,12,17,22,27,32,37,42,47,52,57';
    box via env.reviewLinkWritesDisabled — see
    healStalePendingInspectionApprovalLinks' own doc comment. */
 const REVIEW_LINK_HEAL_MINUTES = '6,21,36,51';
+/* Stage 3 (Gate In) pending -> published tab (2026-12-08, explicit request
+   for an IMPORTRANGE-able view of that queue). Runs at :07, three minutes
+   after WARM_FMS_CACHE_MINUTES (:04) and two after the CTC check (:05), so
+   the STAGE-8/9/10 caches this queue's delivery gate depends on are already
+   warm — a cold read here would not just be slow, it would make the job
+   skip (see publishStage3PendingTab's fail-closed guards). Every 15 min,
+   not every 5: this one DOES spend Sheets write quota on each run, unlike
+   the Mongo-only jobs above, and a pending queue that moves a handful of
+   rows a day does not need 5-minute resolution.
+   Minute list, not range+step — see this file's own header for why
+   '7-59/15' would not mean what it looks like. */
+const STAGE3_PENDING_TAB_MINUTES = '7,22,37,52';
 
 export function registerSheetsSync() {
   // STAGE-8/9/10 (2026-08-28): now part of runSheetsReconciliation's own
@@ -248,12 +261,14 @@ export function registerSheetsSync() {
   cron.schedule(`${CTC_PENDING_CHECK_MINUTES} * * * *`, safeRun('checkPendingClientToClientMoves', checkPendingClientToClientMoves));
   cron.schedule(`${SLA_ESCALATION_MINUTES} * * * *`, safeRun('slaEscalation', () => runSlaEscalation()));
   cron.schedule(`${REVIEW_LINK_HEAL_MINUTES} * * * *`, safeRun('healInspectionApprovalLinks', healStalePendingInspectionApprovalLinks));
+  cron.schedule(`${STAGE3_PENDING_TAB_MINUTES} * * * *`, safeRun('publishStage3PendingTab', publishStage3PendingTab));
   logger.info('[SYNC] Sheets<->Mongo reconciliation registered (every 5 min, offset :01) — now includes STAGE-8/9/10');
   logger.info('[SYNC] Stage 3 Gate-In form refresh registered (every 5 min, offset :03)');
   logger.info('[SYNC] STAGE-8/9/10 application cache warm registered (every 5 min, offset :04)');
   logger.info('[SYNC] Transportation "Client to Client" pending-DO check registered (every 5 min, offset :05)');
   logger.info('[SYNC] L7 SLA-escalation scan registered (every 5 min, offset :02 — 1 min after reconcile; no-ops until featureFlags.slaEscalation is on)');
   logger.info('[SYNC] Stage 4A review-link healer registered (every 15 min at :06/:21/:36/:51 — writes only broken links)');
+  logger.info(`[SYNC] Stage 3 pending tab publisher registered (every 15 min at :07/:22/:37/:52 -> '${STAGE3_PENDING_TAB}')`);
 }
 
 /**
