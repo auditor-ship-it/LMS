@@ -2907,6 +2907,23 @@ export async function getOffLeaseData(stage, opts = {}, user) {
        (Container Lookup's own history display still shows what the Gate-In
        form said), just never again as a queue-bypass signal. */
     if (Number(stage) === OL_STAGE3_INTERNAL && gatedIn) continue;
+    /* A "Purchased" move is held OUT of Final Billing until Stage 4.5
+       (Final Confirmation) has actually been confirmed — explicit request
+       2026-12-08 ("stage 4.5 mai jayega stage 5 mai nahi"). The jump target
+       column still reads Billing (5), deliberately: Billing IS where the
+       record ends up, and target 5 produces exactly the right skip set
+       (Gate In and Inspection, via _jumpSkipsStage). Stage 4.5 is a GATE in
+       front of Billing, not a separate jump destination — it has no
+       OL_STAGE_INFO entry, no column range and no position in
+       OL_ACTIVE_STAGE_NUMS, so inventing an internal stage number for it
+       here would have to be special-cased by every one of those. Gating
+       instead of re-targeting keeps the whole existing jump machinery
+       untouched and leaves exactly one new rule to reason about: a sold
+       container appears at 4.5 first, then at Billing once confirmed.
+       'Sent Back' and blank both hold it; only 'Confirmed' releases it. */
+    if (Number(stage) === OL_BILLING_INTERNAL
+        && safeStr(row[OL_MOVE_REASON_COL]).trim() === 'Purchased'
+        && safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== 'Confirmed') continue;
     /* Stage 7 (Payment Status)'s own Pending/Completed tabs — explicit
        request 2026-10-03. Every other stage/filter combination here only
        ever shows PENDING rows (blank statusVal); this is the one place that
@@ -8865,8 +8882,22 @@ export async function getOffLeaseFinalConfirmationData(user, preFetchedSheetData
     if (!row[0] || String(row[0]).trim() === '') continue;
     if (gate && !gate(safeStr(row[5]))) continue;
 
+    /* A "Purchased" Move To Stage lands HERE, not at Final Billing —
+       explicit request 2026-12-08 ("stage 4.5 mai jayega stage 5 mai nahi,
+       Stage 4.5 Final Confirmation ismai haa"). It cannot arrive through
+       the normal door: that door is Stage 4A Approved, and a sold container
+       deliberately skips Gate In and Inspection entirely (see
+       _prepareMoveToStage), so its Inspection Approval status stays blank
+       forever and the check below would exclude it permanently. This is a
+       SECOND, independent way into the same queue — not a relaxation of the
+       4A rule for anyone else.
+       Note the amounts Stage 4.5 exists to settle (Repair Estimate /
+       Transport Bill / SD / Outstanding) are exactly what a sale still
+       needs agreed with the client, which is why this is the right queue
+       for it rather than a shortcut straight to billing. */
+    const purchasedMove = safeStr(row[OL_MOVE_REASON_COL]).trim() === 'Purchased';
     const apprStatus = safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim();
-    if (apprStatus !== 'Approved') continue;
+    if (apprStatus !== 'Approved' && !purchasedMove) continue;
     const fcStatus = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
     if (fcStatus !== '' && fcStatus !== 'Sent Back') continue; // 'Confirmed' — fully done, drop from both tabs
 

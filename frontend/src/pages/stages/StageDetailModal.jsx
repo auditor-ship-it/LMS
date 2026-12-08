@@ -2532,7 +2532,7 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
       try {
         const proofFileUrl = await uploadStageFile(proofFile);
         await submitMoveToStage(containerNo, { reason, remarks: remarks.trim(), date, moveToStage: '5', newOrderNo: orderNo, proofFileUrl, rowNum });
-        setDone({ label: `Purchased (Order No ${orderNo}) — moved directly to Stage 5 – Final Billing` });
+        setDone({ label: `Purchased (Order No ${orderNo}) — moved directly to Stage 4.5 – Final Confirmation` });
       } catch (e) {
         setError(apiErrorMessage(e));
       } finally {
@@ -2700,13 +2700,26 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
               />
             )}
             <Field
-              field={{ key: 'moveToStage', label: 'Move To Stage', type: 'select', options: MOVE_JUMP_TARGET_OPTIONS, required: true }}
+              /* Purchased is shown its real destination — Stage 4.5, Final
+                 Confirmation (explicit request 2026-12-08). The stored
+                 value stays '5': the jump target column genuinely still
+                 says Billing, because that is where the record ends up and
+                 it gives the correct skip set. Stage 4.5 is a gate in
+                 front of Billing, not a jump destination of its own — see
+                 the Purchased hold in getOffLeaseData. */
+              field={{
+                key: 'moveToStage',
+                label: 'Move To Stage',
+                type: 'select',
+                options: isPurchased ? [{ value: '5', label: 'Stage 4.5 – Final Confirmation' }] : MOVE_JUMP_TARGET_OPTIONS,
+                required: true
+              }}
               value={moveToStage}
               onChange={setMoveToStage}
               disabled={locked || isPurchased || isClientScope}
             />
             {isPurchased && (
-              <p className={styles.sectionHint}>A purchased container always moves directly to Stage 5 – Final Billing.</p>
+              <p className={styles.sectionHint}>A purchased container always moves directly to Stage 4.5 – Final Confirmation, then on to Final Billing once confirmed.</p>
             )}
             {isClientScope && (
               <p className={styles.sectionHint}>A "Client Scope" move always goes directly to Stage 3 – Gate In.</p>
