@@ -142,6 +142,26 @@ export const env = {
      give it its own, as every other link flow here already has. */
   inspectionApprovalLinkSecret: process.env.INSPECTION_APPROVAL_LINK_SECRET || process.env.REFUND_REVIEW_SECRET || '',
 
+  /* "Never rewrite a review link in the shared live Sheet from this server."
+     Set OL_REVIEW_LINK_READONLY=true in a DEVELOPER's backend/.env.
+     BUG FOUND AND FIXED 2026-12-08 (explicit report, with the production
+     403 on screen: "mai alag deployed kiya tho yah chalta hai, and mai kuch
+     change localhost mai karne jata hu tho yah error aate hai").
+     Localhost and production sign these tokens with DIFFERENT secrets but
+     write their links into the SAME live Off-Lease Tracking sheet. The
+     stale-link self-heal then turns a one-off mismatch into a tug-of-war:
+     a dev opening a link re-mints it with the dev secret and overwrites the
+     sheet cell, which breaks that row for Akash on production; production's
+     own self-heal overwrites it back, which breaks it for the dev. Whoever
+     looked last wins, and the row flips between working and 403.
+     Default FALSE, so production behaviour is exactly unchanged whether or
+     not it sets NODE_ENV — the dev machine opts itself out, rather than the
+     guard trying to guess which server it is running on and risking a
+     silent loss of the self-heal in production. The real fix is still to
+     give localhost the SAME INSPECTION_APPROVAL_LINK_SECRET as production;
+     this only stops a mismatch from damaging shared data. */
+  reviewLinkWritesDisabled: String(process.env.OL_REVIEW_LINK_READONLY || '').toLowerCase() === 'true',
+
   mongoUri: process.env.MONGODB_URI,
   mongoDbName: process.env.MONGO_DB_NAME,
   enableSheetsSync: String(process.env.ENABLE_SHEETS_SYNC || '').toLowerCase() === 'true',

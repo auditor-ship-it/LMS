@@ -8492,6 +8492,13 @@ export async function relinkAllPendingInspectionApprovals() {
      both live in the Mongo mirror, which is position-keyed `row_<i>` — the
      same index this loop already uses for rn (i + 2) and the mirror patch
      key, so the mapping is unchanged. Only the WRITE needs the API now. */
+  /* Same guard as the per-row self-heal: on a dev server this would rewrite
+     EVERY pending row's link with dev-signed tokens in one pass — the worst
+     possible version of the localhost/production tug-of-war this flag
+     exists to stop. See env.reviewLinkWritesDisabled. */
+  if (env.reviewLinkWritesDisabled) {
+    throw new AppError('This server is configured not to rewrite shared review links (OL_REVIEW_LINK_READONLY). Run this on production.', 409);
+  }
   const { rows } = await getSheetDataFromMongo(OL_SHEET);
   const cellUpdates = [];
   const mongoPatches = [];
@@ -8511,6 +8518,87 @@ export async function relinkAllPendingInspectionApprovals() {
     try { await patchMongoMirrorRowByKey(OL_SHEET, p.key, { [OL_INSPECTION_APPROVAL_REVIEW_LINK_COL]: p.link }); } catch (e) { /* best-effort, matches every other mirror patch in this file */ }
   }
   return `Refreshed ${cellUpdates.length} pending Inspection Approval review link(s).`;
+}
+
+/**
+ * Keeps every pending Stage 4A row's review link WORKING, without anyone
+ * pressing anything.
+ *
+ * Explicit question 2026-12-08: "but why i have to click that button in sync
+ * status again and again". Because nothing did this on a schedule — the
+ * bulk relink (above) and the per-row self-heal were the only two repair
+ * paths, and both need a human to notice a link is dead first. Akash is the
+ * one who notices, which means the failure is always discovered by the
+ * person it blocks.
+ *
+ * A link goes bad for three reasons, and this one job covers all three:
+ *
+ *  1. SIGNED BY A DIFFERENT SERVER. localhost and production hold different
+ *     INSPECTION_APPROVAL_LINK_SECRET values but write to the SAME live
+ *     sheet — proved 2026-12-08 by verifying every pending row's token
+ *     locally: 15 of 20 were dev-signed and therefore dead for Akash.
+ *  2. THE ROW MOVED. The token carries rowNum, and
+ *     _verifyInspectionApprovalReviewToken rejects it if the row no longer
+ *     holds that container. Insert or delete one row in the sheet and every
+ *     link below it breaks at once.
+ *  3. RE-OPENED WITHOUT A LINK. A row decided and then sent back to Pending
+ *     can land with an empty link cell (seen 2026-12-07 on row 6 /
+ *     CICU4881946).
+ *
+ * Cheap enough to run often: the scan is pure Mongo + local HMAC, no Sheets
+ * read at all, and it writes ONLY the cells that are actually broken — a
+ * healthy sheet costs zero API calls. Mirrors relinkAllPendingInspectionApprovals'
+ * single batched write for the repairs it does make.
+ */
+export async function healStalePendingInspectionApprovalLinks() {
+  if (!env.inspectionApprovalLinkSecret) return { checked: 0, repaired: 0, skipped: 'no secret configured' };
+  /* Never from a dev box — re-minting here is cause (1) above, not a cure. */
+  if (env.reviewLinkWritesDisabled) return { checked: 0, repaired: 0, skipped: 'OL_REVIEW_LINK_READONLY' };
+
+  const { rows } = await getSheetDataFromMongo(OL_SHEET);
+  const cellUpdates = [];
+  const mongoPatches = [];
+  let checked = 0;
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (safeStr(row[OL_INSPECTION_APPROVAL_PENDING_LABEL_COL]).trim() !== 'Pending') continue;
+    const containerNo = safeStr(row[0]).trim();
+    if (!containerNo) continue;
+    checked++;
+
+    const rn = i + 2;
+    const link = safeStr(row[OL_INSPECTION_APPROVAL_REVIEW_LINK_COL]).trim();
+
+    /* Healthy means: there IS a link, its token verifies under the secret
+       THIS server signs with, and its payload still points at this exact
+       row and container. Anything else gets replaced. */
+    let healthy = false;
+    if (link) {
+      const m = link.match(/[?&]token=([^&]+)/);
+      if (m) {
+        try {
+          const payload = verifyJwt(decodeURIComponent(m[1]), env.inspectionApprovalLinkSecret);
+          healthy = Number(payload.rowNum) === rn && safeStr(payload.containerNo).trim() === containerNo;
+        } catch (e) { healthy = false; }
+      }
+    }
+    if (healthy) continue;
+
+    const freshLink = _mintInspectionApprovalReviewLink(rn, containerNo);
+    if (!freshLink) continue;
+    cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(OL_INSPECTION_APPROVAL_REVIEW_LINK_COL)}${rn}`, values: [[freshLink]] });
+    mongoPatches.push({ key: `row_${i}`, link: freshLink, rn, containerNo });
+  }
+
+  if (!cellUpdates.length) return { checked, repaired: 0 };
+
+  await batchUpdateValues(cellUpdates);
+  for (const p of mongoPatches) {
+    try { await patchMongoMirrorRowByKey(OL_SHEET, p.key, { [OL_INSPECTION_APPROVAL_REVIEW_LINK_COL]: p.link }); } catch (e) { /* best-effort, as everywhere else here */ }
+  }
+  console.log(`[INSPECTION-APPROVAL-LINK] healed ${cellUpdates.length}/${checked} pending review link(s): ${mongoPatches.map((p) => `${p.rn}/${p.containerNo}`).join(', ')}`);
+  return { checked, repaired: cellUpdates.length };
 }
 
 /** GET for the no-login review page — mirrors getRefundEntryForReview's own
@@ -8543,6 +8631,13 @@ export async function getInspectionApprovalEntryForReview(rowNum, containerNo, t
       && safeStr(row[0]).trim() === safeStr(containerNo).trim()
       && safeStr(row[OL_INSPECTION_APPROVAL_PENDING_LABEL_COL]).trim() === 'Pending';
     if (stillPending) {
+      /* A dev server must not re-mint into the SHARED live sheet — it signs
+         with a different secret, so "healing" the cell here is what breaks
+         the row for Akash on production. See env.reviewLinkWritesDisabled. */
+      if (env.reviewLinkWritesDisabled) {
+        console.warn(`[INSPECTION-APPROVAL-LINK] self-heal SKIPPED for row ${rowNum}/${containerNo} — OL_REVIEW_LINK_READONLY is set on this server.`);
+        throw accessDenied('This link was signed by a different server than the one serving this page, so it cannot be verified here. Open it on production instead — this server is configured not to rewrite shared review links.');
+      }
       try {
         const freshLink = _mintInspectionApprovalReviewLink(rowNum, containerNo);
         if (freshLink) {
@@ -8552,7 +8647,11 @@ export async function getInspectionApprovalEntryForReview(rowNum, containerNo, t
       } catch (healErr) {
         console.warn(`[INSPECTION-APPROVAL-LINK] self-heal failed for row ${rowNum}/${containerNo}: ${healErr?.message || healErr}`);
       }
-      throw accessDenied('This link had gone stale. A fresh one was just written to the Off-Lease Tracking sheet for this container — reopen it from there (give it a few seconds to sync) and it will work.');
+      /* Deliberately NOT returning the fresh token in this response: the
+         token IS the credential, so handing a working one to whoever just
+         presented an unverifiable one would make the signature check
+         decorative. It goes to the sheet, which only staff can read. */
+      throw accessDenied('This link had gone stale. A fresh one was just written to the Off-Lease Tracking sheet for this container — reopen it from there (give it a few seconds to sync) and it will work. Retrying this same link will keep failing.');
     }
     throw verifyErr;
   }
