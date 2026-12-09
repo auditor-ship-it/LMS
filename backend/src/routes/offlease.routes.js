@@ -71,6 +71,9 @@ router.get('/:containerNo/move-history', asyncHandler(offLeaseController.getMove
    duplicate" shape as Move To Stage above, declared alongside it for the
    same reason (see saveOffLeaseHold's doc comment in offlease.service.js). */
 router.post('/:containerNo/hold', asyncHandler(offLeaseController.saveHold));
+/* Dispute — Hold's sibling, added 2026-12-08. Same parking behaviour, its
+   own columns, shares the Hold view. Stages 1-3 only. */
+router.post('/:containerNo/dispute', asyncHandler(offLeaseController.saveDispute));
 router.post('/:containerNo/hold/send-back', asyncHandler(offLeaseController.saveSendBackToStage1));
 
 /* Stage 7 (Payment Status)'s own "Voucher Raised" step — explicit request

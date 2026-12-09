@@ -21,7 +21,8 @@
  * overwritten, every entry keeps who wrote it and when.
  */
 import { getSheetData, appendRow, insertSheetIfMissing, updateRange, deleteRows } from './googleSheets.service.js';
-import { getSheetDataFromMongo, appendMongoMirrorRow } from './mongoSheetData.service.js';
+import { getSheetDataFromMongo, appendMongoMirrorRow, getMongoRowsWithKeys, patchMongoMirrorRowByKey, softDeleteMongoMirrorByKey } from './mongoSheetData.service.js';
+import { enqueueSheetReplay } from './outbox.service.js';
 import { SHEETS } from '../config/sheets.config.js';
 import { safeStr } from '../utils/format.js';
 import { AppError, accessDenied, notFound } from '../utils/AppError.js';
@@ -144,6 +145,21 @@ function newRemarkId() {
   return `R${Date.now().toString(36)}${remarkSeq.toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
 }
 
+/* MONGO-FIRST — explicit report 2026-12-09 ("this issue I am facing again
+   and again... they should be able to submit the form within a second or
+   two and after submitting the form it should get stored in the mongo DB
+   and if the sheet API limit is hit then there should be a sync which will
+   fill the sheet afterwards... the user should not be able to see this
+   error, they can submit and move ahead... whenever sheets API is hit for
+   any other feature as well it should add the data afterwards").
+
+   This service is the Renew-side twin of offleaseRemarks.service.js, which
+   got exactly this treatment on 2026-11-10 (add) and 2026-11-23
+   (edit/delete). All three writes here were missed both times and still
+   went straight to live Sheets, so a quota hit surfaced the raw error and
+   lost the remark — on the same Renew Approval Pending page whose Approve
+   button prompted this report. Mirrored on the proven twin deliberately,
+   function for function, so the two stay comparable. */
 export async function addRenewRemark({ containerNo, rowNum, html }, userEmail, user) {
   await assertCanRemark(userEmail);
   await assertVisible(containerNo, rowNum, user);
@@ -155,6 +171,23 @@ export async function addRenewRemark({ containerNo, rowNum, html }, userEmail, u
   const id = newRemarkId();
   const row = [id, container, safeStr(rowNum).trim(), clean, text, dmyTime(new Date()), userEmail || '', ''];
 
+  // The mirror is what every reader already reads (readAllFromMirror), so
+  // the remark is visible the moment this returns.
+  await appendMongoMirrorRow(R_SHEET, row);
+  invalidateIndex();
+  await enqueueSheetReplay('renewRemarks.addRenewRemarkSheetWrite', [row], { actor: userEmail });
+
+  return {
+    message: 'SAVED',
+    remark: { id, containerNo: container, rowNum: row[2], html: clean, text, timestamp: row[5], enteredBy: row[6] }
+  };
+}
+
+/** The outbox replay target for addRenewRemark — the live-Sheets append
+ *  only. The Mongo mirror is already written above, so this never touches
+ *  Mongo; the scheduled reconcile is what settles any drift between the
+ *  mirror's synthetic key and where this append actually lands. */
+export async function addRenewRemarkSheetWrite(row) {
   return withSheetLock(R_SHEET, async () => {
     try {
       await appendRow(R_SHEET, row);
@@ -163,12 +196,6 @@ export async function addRenewRemark({ containerNo, rowNum, html }, userEmail, u
       await insertSheetIfMissing(R_SHEET, R_HEADERS);
       await appendRow(R_SHEET, row);
     }
-    await appendMongoMirrorRow(R_SHEET, row);
-    invalidateIndex();
-    return {
-      message: 'SAVED',
-      remark: { id, containerNo: container, rowNum: row[2], html: clean, text, timestamp: row[5], enteredBy: row[6] }
-    };
   });
 }
 
@@ -189,28 +216,78 @@ async function findById(id) {
   return hit;
 }
 
+/** Finds a remark by id in the Mongo mirror, keeping the mirror `key`
+ *  (position-keyed row_N, stable even when a later row is soft-deleted) —
+ *  what the Mongo-first edit/delete below patch directly, instead of
+ *  resolving a live-sheet row number up front. Twin of
+ *  offleaseRemarks.service.js's findInMirrorById. */
+async function findInMirrorById(id) {
+  const wanted = safeStr(id).trim().toUpperCase();
+  if (!wanted) throw new AppError('Remark ID is required');
+  const entries = await getMongoRowsWithKeys(R_SHEET);
+  const entry = entries.find((d) => safeStr(d.row[0]).trim().toUpperCase() === wanted);
+  if (!entry) throw new AppError(`Remark not found: ${id}`, 404);
+  return {
+    key: entry.key,
+    id: safeStr(entry.row[0]),
+    containerNo: safeStr(entry.row[1]),
+    rowNum: safeStr(entry.row[2]),
+    html: safeStr(entry.row[3]),
+    text: safeStr(entry.row[4]),
+    timestamp: safeStr(entry.row[5]),
+    enteredBy: safeStr(entry.row[6]),
+    editedOn: safeStr(entry.row[7])
+  };
+}
+
+// MONGO-FIRST — see addRenewRemark's own doc comment above.
 export async function updateRenewRemark(id, html, userEmail) {
   await assertCanRemark(userEmail);
   const { clean, text } = prepareBody(html);
 
+  const hit = await findInMirrorById(id);
+  await assertOwns(hit, userEmail);
+
+  const timestamp = dmyTime(new Date());
+  // Body columns (D:E, 0-based 3:4) plus the edited stamp (H, 0-based 7) —
+  // the original author and creation time are the record, never rewritten.
+  await patchMongoMirrorRowByKey(R_SHEET, hit.key, { 3: clean, 4: text, 7: timestamp });
+  invalidateIndex();
+  await enqueueSheetReplay('renewRemarks.updateRenewRemarkSheetWrite', [id, clean, text, timestamp], { actor: userEmail });
+
+  return { message: 'UPDATED', remark: { ...hit, html: clean, text } };
+}
+
+/** The outbox replay target for updateRenewRemark — the live-Sheets write
+ *  only. Resolves the row fresh from a live read (findById), because the
+ *  live sheet's row numbering is its own and may have shifted since. */
+export async function updateRenewRemarkSheetWrite(id, clean, text, timestamp) {
   return withSheetLock(R_SHEET, async () => {
     const hit = await findById(id);
-    await assertOwns(hit, userEmail);
     await updateRange(R_SHEET, `D${hit._rowNum}:E${hit._rowNum}`, [[clean, text]]);
-    await updateRange(R_SHEET, `H${hit._rowNum}:H${hit._rowNum}`, [[dmyTime(new Date())]]);
-    invalidateIndex();
-    return { message: 'UPDATED', remark: { ...hit, html: clean, text } };
+    await updateRange(R_SHEET, `H${hit._rowNum}:H${hit._rowNum}`, [[timestamp]]);
   });
 }
 
+// MONGO-FIRST — see addRenewRemark's own doc comment above.
 export async function deleteRenewRemark(id, userEmail) {
   await assertCanRemark(userEmail);
 
+  const hit = await findInMirrorById(id);
+  await assertOwns(hit, userEmail);
+
+  await softDeleteMongoMirrorByKey(R_SHEET, hit.key);
+  invalidateIndex();
+  await enqueueSheetReplay('renewRemarks.deleteRenewRemarkSheetWrite', [id], { actor: userEmail });
+
+  return { message: 'DELETED', id: hit.id };
+}
+
+/** The outbox replay target for deleteRenewRemark — see
+ *  updateRenewRemarkSheetWrite's own comment just above. */
+export async function deleteRenewRemarkSheetWrite(id) {
   return withSheetLock(R_SHEET, async () => {
     const hit = await findById(id);
-    await assertOwns(hit, userEmail);
     await deleteRows(R_SHEET, [hit._rowNum]);
-    invalidateIndex();
-    return { message: 'DELETED', id: hit.id };
   });
 }

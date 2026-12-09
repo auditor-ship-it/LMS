@@ -8,7 +8,7 @@ import { Pagination } from '../../components/ui/Pagination.jsx';
 import { DataGrid } from '../../components/ui/DataGrid.jsx';
 import { StatusBadge } from '../../components/ui/StatusBadge.jsx';
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
-import { ALL_STAGES, stageDisplayNumber, stageCaption, isReadOnlyStage } from '../../constants/stages.js';
+import { ALL_STAGES, stageDisplayNumber, stageCaption, isReadOnlyStage, PARK_STAGES } from '../../constants/stages.js';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
 import { useAsync } from '../../hooks/useAsync.js';
 import { usePolling } from '../../hooks/usePolling.js';
@@ -16,7 +16,7 @@ import { useAutoRefresh } from '../../hooks/useAutoRefresh.js';
 import { usePagination } from '../../hooks/usePagination.js';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue.js';
 import { usePermission } from '../../hooks/usePermission.js';
-import { fetchStageList, submitHold, submitSendBackToStage1, submitSendRejectedToStage1 } from '../../services/stage.service.js';
+import { fetchStageList, submitHold, submitDispute, submitSendBackToStage1, submitSendRejectedToStage1 } from '../../services/stage.service.js';
 import { isRateOrAmountHeader } from '../../utils/isRateOrAmountHeader.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
 import { StageDetailModal } from './StageDetailModal.jsx';
@@ -135,6 +135,17 @@ export function StagePageBase({ stageNumber, embedded }) {
   const readOnly = isReadOnlyStage(stageNumber);
   const canEdit = !readOnly && canAct(permKey);
   const stage1Extras = stageNumber === STAGE1_EXTRAS_STAGE;
+  /* Hold / Dispute live on Stages 1-3; Reject stays Stage 1's alone (it
+     mirrors a Stage 1A approval decision and means nothing elsewhere). */
+  const parkExtras = PARK_STAGES.has(stageNumber);
+  /* Hold / Dispute are NOT editing this stage's data — they annotate the
+     record — so they must not inherit canEdit's read-only-stage veto.
+     Stage 2 (Transportation) is a READ_ONLY_STAGE because its fields come
+     from FMS and nothing here fills them in, which made canEdit false and
+     hid both buttons on exactly one of the three stages that is supposed
+     to have them (reported 2026-12-09). Move To Stage already works on
+     that stage for the same reason. The permission check itself stays. */
+  const canPark = parkExtras && canAct(permKey);
   const paymentStatusExtras = stageNumber === PAYMENT_STATUS_EXTRAS_STAGE;
 
   /* 'pending' (the normal queue), 'hold'/'reject' (Stage 1's own Hold /
@@ -145,8 +156,8 @@ export function StagePageBase({ stageNumber, embedded }) {
      stageNumber+filter combination. */
   const [subTab, setSubTab] = useState('pending');
   const { data, loading, error, reload } = useAsync(
-    () => fetchStageList(stageNumber, (stage1Extras || paymentStatusExtras) && subTab !== 'pending' ? subTab : undefined),
-    [stageNumber, stage1Extras, paymentStatusExtras, subTab]
+    () => fetchStageList(stageNumber, (parkExtras || stage1Extras || paymentStatusExtras) && subTab !== 'pending' ? subTab : undefined),
+    [stageNumber, parkExtras, stage1Extras, paymentStatusExtras, subTab]
   );
   /* Catches a container becoming eligible from OUTSIDE this app — a Gate-In
      form submission, an FMS sheet update — without the user clicking
@@ -169,6 +180,10 @@ export function StagePageBase({ stageNumber, embedded }) {
   const [holdTarget, setHoldTarget] = useState(null);
   const [holdBusy, setHoldBusy] = useState(false);
   const [holdError, setHoldError] = useState('');
+  /* 'hold' | 'dispute' — which action the open modal is capturing a remark
+     for. One piece of state, not two parallel copies: the two actions are
+     mutually exclusive (one modal at a time) and share every field. */
+  const [holdMode, setHoldMode] = useState('hold');
 
   const switchSubTab = (key) => { setSubTab(key); setSearch(''); resetPage(); };
 
@@ -177,9 +192,14 @@ export function StagePageBase({ stageNumber, embedded }) {
     setHoldBusy(true);
     setHoldError('');
     try {
-      const result = await submitHold(containerNo, remarks, holdTarget?._rowNum);
+      const submit = holdMode === 'dispute' ? submitDispute : submitHold;
+      const result = await submit(containerNo, remarks, holdTarget?._rowNum, stageNumber);
       if (result === 'ALREADY_PROCESSED') {
-        setActionError(`${containerNo} was already put on hold by someone else.`);
+        setActionError(
+          holdMode === 'dispute'
+            ? `${containerNo} was already marked disputed by someone else.`
+            : `${containerNo} was already put on hold by someone else.`
+        );
       }
       setHoldTarget(null);
       await reload();
@@ -195,7 +215,7 @@ export function StagePageBase({ stageNumber, embedded }) {
     setBusyKey(containerNo);
     setActionError('');
     try {
-      await submitSendBackToStage1(containerNo, item._rowNum);
+      await submitSendBackToStage1(containerNo, item._rowNum, stageNumber);
       await reload();
     } catch (e) {
       setActionError(apiErrorMessage(e));
@@ -269,7 +289,7 @@ export function StagePageBase({ stageNumber, embedded }) {
             drops out of the normal queue and appears here instead, same
             row, no duplicate. See saveOffLeaseHold's and
             saveOffLeaseSendRejectedToStage1's doc comments on the backend. */}
-        {stage1Extras && (
+        {parkExtras && (
           <div className={styles.tabRow}>
             <button
               type="button"
@@ -285,13 +305,15 @@ export function StagePageBase({ stageNumber, embedded }) {
             >
               Hold
             </button>
-            <button
-              type="button"
-              className={`${styles.tab} ${subTab === 'reject' ? styles.tabActive : ''}`}
-              onClick={() => switchSubTab('reject')}
-            >
-              Reject
-            </button>
+            {stage1Extras && (
+              <button
+                type="button"
+                className={`${styles.tab} ${subTab === 'reject' ? styles.tabActive : ''}`}
+                onClick={() => switchSubTab('reject')}
+              >
+                Reject
+              </button>
+            )}
           </div>
         )}
 
@@ -321,7 +343,7 @@ export function StagePageBase({ stageNumber, embedded }) {
         <div className={styles.toolbar}>
           <SearchBar value={search} onChange={setSearch} placeholder="Search by container, lease ID, client…" />
           <span className={styles.count}>
-            {filteredRows.length} {stage1Extras && subTab !== 'pending' ? subTab : 'pending'} record{filteredRows.length === 1 ? '' : 's'}
+            {filteredRows.length} {parkExtras && subTab !== 'pending' ? subTab : 'pending'} record{filteredRows.length === 1 ? '' : 's'}
           </span>
         </div>
 
@@ -343,7 +365,7 @@ export function StagePageBase({ stageNumber, embedded }) {
             ...visibleHeaders,
             /* The remark captured in the Hold/Reject dialog — only
                meaningful, and only ever shown, on that same Stage 1 sub-tab. */
-            ...(stage1Extras && subTab === 'hold' ? ['Hold Remarks'] : []),
+            ...(parkExtras && subTab === 'hold' ? ['Parked', 'Remarks'] : []),
             ...(stage1Extras && subTab === 'reject' ? ['Reject Remarks'] : []),
             ...(readOnly ? ['Status'] : []),
             /* Budget in the header, so every cell below reads as "elapsed"
@@ -355,8 +377,8 @@ export function StagePageBase({ stageNumber, embedded }) {
           error={error}
           onRetry={reload}
           emptyMessage={
-            stage1Extras && subTab === 'hold'
-              ? 'No records on hold'
+            parkExtras && subTab === 'hold'
+              ? 'No records on hold or disputed'
               : stage1Extras && subTab === 'reject'
               ? 'No rejected records'
               : `No pending records for ${stageCaption(stageNumber)}`
@@ -364,8 +386,14 @@ export function StagePageBase({ stageNumber, embedded }) {
           rowKey={(r) => r._rowNum}
           renderRow={(values, item) => [
             ...visibleIdx.map((i) => <td key={i}>{renderCellValue(values[i] ?? '')}</td>),
-            ...(stage1Extras && subTab === 'hold'
-              ? [<td key="holdRemarks">{item?.holdRemarks || '—'}</td>]
+            /* Which of the two parked states this row is in, and that
+               state's own remark — a Hold view carrying both needs to say
+               which, or "on hold" and "disputed" become indistinguishable. */
+            ...(parkExtras && subTab === 'hold'
+              ? [
+                <td key="parked">{item?.onDispute ? 'Disputed' : 'On Hold'}</td>,
+                <td key="holdRemarks">{(item?.onDispute ? item?.disputeRemarks : item?.holdRemarks) || '—'}</td>
+              ]
               : []),
             ...(stage1Extras && subTab === 'reject'
               ? [<td key="rejectRemarks">{item?.rejectRemarks || '—'}</td>]
@@ -428,14 +456,42 @@ export function StagePageBase({ stageNumber, embedded }) {
                 <Button size="sm" variant={canEdit ? 'primary' : 'secondary'} onClick={() => setActiveRow(r)} disabled={isBusy}>
                   {canEdit ? 'Open' : 'View'}
                 </Button>
-                {stage1Extras && canEdit && subTab === 'pending' && (
-                  <Button size="sm" variant="secondary" disabled={isBusy} onClick={() => setHoldTarget(r)}>
-                    Hold
-                  </Button>
+                {/* A flagged record now STAYS in this pending list (see the
+                    annotation note in getOffLeaseData), so the flag has to
+                    be visible right here — otherwise the only clue would be
+                    on a tab nobody has open. Flagged rows swap the two
+                    buttons for the state plus a way to clear it. */}
+                {canPark && subTab === 'pending' && (
+                  (r?.onHold || r?.onDispute) ? (
+                    <>
+                      <span className={styles.parkedTag}>{r.onDispute ? 'Disputed' : 'On Hold'}</span>
+                      <Button size="sm" variant="secondary" loading={isBusy} disabled={isBusy} onClick={() => handleSendBackToStage1(r)}>
+                        {r.onDispute ? 'Remove Dispute' : 'Remove Hold'}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button
+                        size="sm" variant="secondary" disabled={isBusy}
+                        onClick={() => { setHoldMode('hold'); setHoldError(''); setHoldTarget(r); }}
+                      >
+                        Hold
+                      </Button>
+                      <Button
+                        size="sm" variant="secondary" disabled={isBusy}
+                        onClick={() => { setHoldMode('dispute'); setHoldError(''); setHoldTarget(r); }}
+                      >
+                        Dispute
+                      </Button>
+                    </>
+                  )
                 )}
-                {stage1Extras && canEdit && subTab === 'hold' && (
+                {canPark && subTab === 'hold' && (
                   <Button size="sm" variant="secondary" loading={isBusy} disabled={isBusy} onClick={() => handleSendBackToStage1(r)}>
-                    Send Back to Stage 1
+                    {/* "Send Back to Stage 1" no longer describes this: the
+                        record never left its stage, so all this does is
+                        clear the flag. */}
+                    {r?.onDispute ? 'Remove Dispute' : 'Remove Hold'}
                   </Button>
                 )}
                 {stage1Extras && canEdit && subTab === 'reject' && (
@@ -469,10 +525,11 @@ export function StagePageBase({ stageNumber, embedded }) {
         />
       )}
 
-      {stage1Extras && (
+      {parkExtras && (
         <HoldModal
           open={!!holdTarget}
           item={holdTarget}
+          mode={holdMode}
           submitting={holdBusy}
           error={holdError}
           onClose={() => { setHoldTarget(null); setHoldError(''); }}

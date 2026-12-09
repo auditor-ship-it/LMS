@@ -1721,86 +1721,130 @@ export async function decideRenewalSubmissionLog(logId, decision, remarks, calle
     return 'Sent back';
   }
 
-  // Approved — promote THIS log entry's own values into the real columns,
-  // same shape decideRenewalApproval's Approved branch already uses.
-  return withSheetLock(SHEETS.DEPLOYED, async () => {
-    const { headers, rows } = await getSheetData(SHEETS.DEPLOYED);
-    if (!rows.length) throw new AppError('No data rows');
-    const hdrs0 = headers.slice();
-    const targetRow = _resolveDeployedRow(logDoc.containerNo, rows, logDoc.rowNum);
-    if (targetRow === -1) throw notFound(`Not found: ${logDoc.containerNo}`);
-    const matchedRow = rows[targetRow - 2];
+  /* Approved — promote THIS log entry's own values into the real columns,
+     same shape decideRenewalApproval's Approved branch already uses.
 
-    const { agrCol, poCol, poPdfCol, cycleCol, poValidityCol, poValueCol, agreementValueCol } = _resolveRenewalColumns(hdrs0);
-    const [oldAgrCell, oldPoNoCell, oldPoPdfCell] = await Promise.all([
-      getRange(SHEETS.DEPLOYED, `${colLetter(agrCol)}${targetRow}:${colLetter(agrCol)}${targetRow}`),
-      getRange(SHEETS.DEPLOYED, `${colLetter(poCol)}${targetRow}:${colLetter(poCol)}${targetRow}`),
-      getRange(SHEETS.DEPLOYED, `${colLetter(poPdfCol)}${targetRow}:${colLetter(poPdfCol)}${targetRow}`)
-    ]);
-    const oldAgr = safeStr(oldAgrCell?.[0]?.[0]);
-    const oldPoNo = safeStr(oldPoNoCell?.[0]?.[0]);
-    const oldPoPdf = safeStr(oldPoPdfCell?.[0]?.[0]);
-    const oldPoDate = fmtCellDate(matchedRow[poValidityCol]);
-    const oldValidTill = fmtCellDate(matchedRow[7]);
+     MONGO-FIRST since 2026-12-09, for the same reason and in the same sweep
+     as decideRenewalApprovalApproveFast ("the user should not be able to
+     see this error, they can submit and move ahead"): this branch used to
+     read the live sheet and write it synchronously, so a quota hit surfaced
+     the raw "Google Sheets API rate limit was hit" banner and lost the
+     decision. Everything is resolved from the Mongo mirror and the live
+     Sheets work is handed to the outbox.
 
-    const { renewedDate, validTill, signedCopyUrl, poNo, poFileUrl, billingCycle, poValidity, poValue, agreementValue, poRenewDate } = logDoc;
+     Unlike decideRenewalApprovalApproveFast, this one CANNOT replay itself:
+     re-entering this function would hit the `status !== 'Pending'` guard
+     above — which reads Mongo, already set to 'Approved' by then — and
+     return ALREADY_DECIDED without ever writing the sheet. Hence the
+     dedicated replay target below, carrying the resolved cells with it. */
+  const docs = await getMongoRowsWithKeys(SHEETS.DEPLOYED);
+  const { headers: hdrs0 } = await getSheetDataFromMongo(SHEETS.DEPLOYED);
+  const found = _resolveDeployedMongoDoc(logDoc.containerNo, docs, logDoc.rowNum);
+  if (!found) throw notFound(`Not found: ${logDoc.containerNo}`);
+  const matchedRow = found.row;
+  const targetRow = logDoc.rowNum ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
 
-    const updates = [];
-    if (signedCopyUrl) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(agrCol)}${targetRow}`, values: [[signedCopyUrl]] });
-    if (poNo) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(poCol)}${targetRow}`, values: [[poNo]] });
-    if (poFileUrl) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(poPdfCol)}${targetRow}`, values: [[poFileUrl]] });
-    if (billingCycle) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(cycleCol)}${targetRow}`, values: [[billingCycle]] });
-    if (poValidity) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(poValidityCol)}${targetRow}`, values: [[poValidity]] });
-    if (poValue && poValueCol >= 0) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(poValueCol)}${targetRow}`, values: [[poValue]] });
-    if (agreementValue && agreementValueCol >= 0) updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(agreementValueCol)}${targetRow}`, values: [[agreementValue]] });
-    if (validTill) {
-      updates.push({ range: `'${SHEETS.DEPLOYED}'!H${targetRow}`, values: [[validTill]] });
-      updates.push({ range: `'${SHEETS.DEPLOYED}'!X${targetRow}`, values: [[validTill]] });
-    }
+  const { agrCol, poCol, poPdfCol, cycleCol, poValidityCol, poValueCol, agreementValueCol } = _resolveRenewalColumns(hdrs0);
+  /* The three "old" values the Renewal Log records. Read from the mirror
+     rather than with three live getRange calls, which is both faster and
+     the whole point of this change — and correct, because the mirror still
+     holds the pre-approval values at the moment the user clicks. They are
+     captured HERE and carried to the replay, so the log records what was
+     actually replaced even if the replay runs minutes later. */
+  const oldAgr = safeStr(matchedRow[agrCol]);
+  const oldPoNo = safeStr(matchedRow[poCol]);
+  const oldPoPdf = safeStr(matchedRow[poPdfCol]);
+  const oldPoDate = fmtCellDate(matchedRow[poValidityCol]);
+  const oldValidTill = fmtCellDate(matchedRow[7]);
 
-    // Still the live draft (nobody resubmitted since this entry was made)?
-    // Only then does approving it ALSO clear this container's Pending/
-    // Approval Pending status — a superseded entry's approval must not
-    // disturb whatever newer submission currently owns those columns.
-    const stillLive = safeStr(matchedRow[RENEWAL_SUBMITTED_DATE_COL]) === safeStr(logDoc.renewalSubmittedStamp);
-    if (stillLive) {
-      updates.push({ range: `'${SHEETS.DEPLOYED}'!V${targetRow}`, values: [['']] });
-      updates.push({ range: `'${SHEETS.DEPLOYED}'!W${targetRow}`, values: [['']] });
-      updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(APPROVAL_STATUS_COL)}${targetRow}`, values: [['']] });
-      updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(APPROVAL_REMARKS_COL)}${targetRow}`, values: [['']] });
-      updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(APPROVAL_DATE_COL)}${targetRow}`, values: [['']] });
-      updates.push({ range: `'${SHEETS.DEPLOYED}'!${colLetter(APPROVER_COL)}${targetRow}`, values: [['']] });
-    }
+  const { renewedDate, validTill, signedCopyUrl, poNo, poFileUrl, billingCycle, poValidity, poValue, agreementValue, poRenewDate } = logDoc;
 
-    await batchUpdateValues(updates);
-    await patchMongoMirrorRow(SHEETS.DEPLOYED, targetRow, updates);
-    cacheRemove(DEPLOYED_RAW_CACHE_KEY);
-    cacheRemoveByPrefix('mytasks_v1');
+  // col index -> value, in place of the old range-keyed updates array: the
+  // replay re-resolves the row itself, so a row number must not be baked
+  // into the cell addresses here.
+  const cells = {};
+  if (signedCopyUrl) cells[agrCol] = signedCopyUrl;
+  if (poNo) cells[poCol] = poNo;
+  if (poFileUrl) cells[poPdfCol] = poFileUrl;
+  if (billingCycle) cells[cycleCol] = billingCycle;
+  if (poValidity) cells[poValidityCol] = poValidity;
+  if (poValue && poValueCol >= 0) cells[poValueCol] = poValue;
+  if (agreementValue && agreementValueCol >= 0) cells[agreementValueCol] = agreementValue;
+  if (validTill) { cells[7] = validTill; cells[23] = validTill; } // H and X
 
-    await col.updateOne({ _id: logDoc._id }, { $set: {
-      status: 'Approved', approvalRemarks: remarks || '', approvalDate: stamp, approver: callerEmail || ''
-    } });
+  // Still the live draft (nobody resubmitted since this entry was made)?
+  // Only then does approving it ALSO clear this container's Pending/
+  // Approval Pending status — a superseded entry's approval must not
+  // disturb whatever newer submission currently owns those columns.
+  const stillLive = safeStr(matchedRow[RENEWAL_SUBMITTED_DATE_COL]) === safeStr(logDoc.renewalSubmittedStamp);
+  if (stillLive) {
+    cells[21] = ''; // V
+    cells[22] = ''; // W
+    cells[APPROVAL_STATUS_COL] = '';
+    cells[APPROVAL_REMARKS_COL] = '';
+    cells[APPROVAL_DATE_COL] = '';
+    cells[APPROVER_COL] = '';
+  }
 
-    await _logRenewal({
+  const mongoPatch = {};
+  for (const [c, v] of Object.entries(cells)) mongoPatch[`row.${c}`] = v;
+  await getCollection(SHEETS.DEPLOYED).updateOne({ key: found.key }, { $set: { ...mongoPatch, updatedAt: new Date() } });
+  cacheRemove(DEPLOYED_RAW_CACHE_KEY);
+  cacheRemoveByPrefix('mytasks_v1');
+
+  await col.updateOne({ _id: logDoc._id }, { $set: {
+    status: 'Approved', approvalRemarks: remarks || '', approvalDate: stamp, approver: callerEmail || ''
+  } });
+
+  await enqueueSheetReplay('expiry.decideRenewalSubmissionLogSheetWrite', [
+    logDoc.containerNo, targetRow, cells,
+    {
       container: logDoc.containerNo, clientName: logDoc.clientName,
       poNo, poFileUrl, agreementUrl: signedCopyUrl,
       oldPoNo, oldPoFileUrl: oldPoPdf, oldAgreementUrl: oldAgr,
       validTill, userEmail: logDoc.submittedBy, source: 'Renewal Approval (Pushpa) — Submission Log',
       renewedDate, poValidDate: poValidity, oldValidTill, oldPoDate, poRenewDate,
       poValue, agreementValue, billingCycle
-    });
-
-    await _autoLogRenewalHistory({
+    },
+    {
       containerNo: logDoc.containerNo, clientName: logDoc.clientName, approverEmail: callerEmail,
       renewedDateIso: _cellToIso(renewedDate),
       agreementEndIso: validTill ? _cellToIso(validTill) : null,
       agreementUrl: signedCopyUrl,
       poEndIso: poValidity ? _cellToIso(poValidity) : null,
       poNo, poFileUrl
-    });
+    }
+  ], { actor: callerEmail });
 
-    return 'Approved — renewal applied';
+  return 'Approved — renewal applied';
+}
+
+/** The outbox replay target for decideRenewalSubmissionLog's Approved
+ *  branch — the live-Sheets half only; the Mongo mirror and the log entry's
+ *  own status are already written by the time this runs.
+ *
+ *  `cells` is col-index -> value (not pre-built ranges) so the row is
+ *  re-resolved live here: between the click and the replay the sheet may
+ *  have gained or lost rows, and writing a stale row number would land the
+ *  renewal on the wrong container. _logRenewal/_autoLogRenewalHistory live
+ *  here too, not in the request path — both already swallow their own
+ *  errors, so neither can fail this replay or cause a retry to double-log
+ *  the cells. */
+export async function decideRenewalSubmissionLogSheetWrite(containerNo, knownRow, cells, logInfo, historyInfo) {
+  await withSheetLock(SHEETS.DEPLOYED, async () => {
+    const rows = await getRange(SHEETS.DEPLOYED, 'A2:A');
+    if (!rows.length) throw new AppError('No data rows');
+    const targetRow = _resolveDeployedRow(containerNo, rows, knownRow);
+    if (targetRow === -1) throw notFound(`Not found: ${containerNo}`);
+    const updates = Object.entries(cells).map(([c, v]) => ({
+      range: `'${SHEETS.DEPLOYED}'!${colLetter(Number(c))}${targetRow}`, values: [[v]]
+    }));
+    if (updates.length) await batchUpdateValues(updates);
+    cacheRemove(DEPLOYED_RAW_CACHE_KEY);
   });
+
+  await _logRenewal(logInfo);
+  await _autoLogRenewalHistory(historyInfo);
 }
 
 /**
@@ -2346,6 +2390,104 @@ export async function decideRenewalApprovalRejectFast(containerNo, remarks, call
   await enqueueSheetReplay('expiry.decideRenewalApproval', [containerNo, 'rejected', remarks, callerEmail, resolvedRow, true], { actor: callerEmail });
 
   return 'Sent Back — sent back to Pending';
+}
+
+/**
+ * Mongo-first fast path for decideRenewalApproval's APPROVED branch —
+ * explicit report 2026-12-09, with a screenshot of this exact modal showing
+ * "Google Sheets API rate limit was hit. Please wait a few minutes before
+ * trying again." above the Approve / Send Back buttons: "this issue I am
+ * facing again and again... they should be able to submit the form within a
+ * second or two and after submitting the form it should get stored in the
+ * mongo DB and if the sheet API limit is hit then there should be a sync
+ * which will fill the sheet afterwards... the user should not be able to see
+ * this error, they can submit and move ahead".
+ *
+ * This completes the pair. decideRenewalApprovalRejectFast (above) covered
+ * Send Back on 2026-10-29 and its doc comment deliberately left Approve on
+ * the live path, reasoning that Approve was "a materially bigger,
+ * financial-document-adjacent write" and "not the action failing in the
+ * report that prompted this fix". That reasoning no longer holds: Approve IS
+ * now the failing action, and leaving one of two side-by-side buttons able
+ * to throw a raw quota error is exactly the inconsistency being reported.
+ * The size of the write is an argument for replaying it reliably, not for
+ * running it synchronously — a quota hit mid-way through the live path
+ * loses the approval outright, whereas the outbox retries until it lands.
+ *
+ * The live decideRenewalApproval is reused UNCHANGED as the replay (already
+ * registered as 'expiry.decideRenewalApproval'), so the Renewal Log append
+ * and the PO/Agreement history auto-log happen there, exactly once, with the
+ * old cell values read fresh off the sheet at replay time — the sheet still
+ * holds the pre-approval values then, because only Mongo has been patched.
+ * That is also why the replay's own `pending` guard still passes.
+ */
+export async function decideRenewalApprovalApproveFast(containerNo, remarks, callerEmail, knownRow) {
+  await checkActionPermission('renewApproval', callerEmail);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+
+  // Headers for the name-based column resolution, rows for the target doc —
+  // both pure Mongo, and both for the same reasons spelled out in
+  // decideRenewalApprovalRejectFast's own comment (getSheetDataFromMongo's
+  // rows are NOT row-ordered; getMongoRowsWithKeys' are).
+  const [{ headers: hdrs0 }, docs] = await Promise.all([
+    getSheetDataFromMongo(SHEETS.DEPLOYED),
+    getMongoRowsWithKeys(SHEETS.DEPLOYED)
+  ]);
+  const found = _resolveDeployedMongoDoc(containerNo, docs, knownRow);
+  if (!found) throw notFound(`Not found: ${containerNo}`);
+  const matchedRow = found.row;
+  if (String(matchedRow[APPROVAL_STATUS_COL] || '').trim().toLowerCase() !== 'pending') return 'INVALID_STATE';
+
+  /* The same promotion the live Approved branch performs, written to the
+     mirror instead of the sheet. Kept deliberately in lockstep with that
+     branch — if a column is added there it must be added here too, or the
+     UI would show a half-applied renewal until the replay lands. */
+  const { agrCol, poCol, poPdfCol, cycleCol, poValidityCol, poValueCol, agreementValueCol } = _resolveRenewalColumns(hdrs0);
+  const validTillDraft = safeStr(matchedRow[27]);   // AB, staged by Submit
+  const signedCopyUrl = safeStr(matchedRow[28]);    // AC
+  const poNo = safeStr(matchedRow[DRAFT_PO_NO_COL]);
+  const poFileUrl = safeStr(matchedRow[DRAFT_PO_FILE_COL]);
+  const billingCycle = safeStr(matchedRow[DRAFT_BILLING_CYCLE_COL]);
+  const poValidity = safeStr(matchedRow[DRAFT_PO_VALIDITY_COL]);
+  const poValue = safeStr(matchedRow[DRAFT_PO_VALUE_COL]);
+  const agreementValue = safeStr(matchedRow[DRAFT_AGREEMENT_VALUE_COL]);
+
+  const stamp = dmyTime(new Date());
+  const patch = {
+    [`row.${APPROVAL_STATUS_COL}`]: 'Approved',
+    [`row.${APPROVAL_REMARKS_COL}`]: remarks || '',
+    [`row.${APPROVAL_DATE_COL}`]: stamp,
+    [`row.${APPROVER_COL}`]: callerEmail || ''
+  };
+  // Each guarded exactly as the live branch guards it: an empty draft value
+  // must not blank a real column that already holds something.
+  if (signedCopyUrl) patch[`row.${agrCol}`] = signedCopyUrl;
+  if (poNo) patch[`row.${poCol}`] = poNo;
+  if (poFileUrl) patch[`row.${poPdfCol}`] = poFileUrl;
+  if (billingCycle) patch[`row.${cycleCol}`] = billingCycle;
+  if (poValidity) patch[`row.${poValidityCol}`] = poValidity;
+  // -1 on most sheets today — no real column exists yet, so nothing to set.
+  if (poValue && poValueCol >= 0) patch[`row.${poValueCol}`] = poValue;
+  if (agreementValue && agreementValueCol >= 0) patch[`row.${agreementValueCol}`] = agreementValue;
+  if (validTillDraft) {
+    patch['row.7'] = validTillDraft;    // H — Agreement Valid Upto
+    patch['row.23'] = validTillDraft;   // X — the renewal-tracking mirror of H
+  }
+  patch['row.21'] = '';  // V — clears 'documents pending'
+  patch['row.22'] = '';  // W
+
+  await getCollection(SHEETS.DEPLOYED).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+  cacheRemove(DEPLOYED_RAW_CACHE_KEY);
+  cacheRemoveByPrefix('mytasks_v1');
+
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  /* skipEmail=true is passed for symmetry with the reject path, but it is
+     inert here: the Approved branch sends no email of its own. Keeping the
+     argument list identical to the reject enqueue above means the one
+     registered replay kind takes the same shape from both callers. */
+  await enqueueSheetReplay('expiry.decideRenewalApproval', [containerNo, 'approved', remarks, callerEmail, resolvedRow, true], { actor: callerEmail });
+
+  return 'Approved — renewal applied';
 }
 
 /* ★★★ RENEWAL LOG — every renewal (Update Lease Period + Complete Document

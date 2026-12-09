@@ -9,11 +9,19 @@ import { apiErrorMessage } from '../../shared/auth/index.js';
 import { fetchDeployedSummary, fetchDeployedDetail, fetchDeployedSummaryExport, fetchDeployedSummaryExportMonthCategories } from '../../services/deployedSummary.service.js';
 import styles from './DeployedSummaryPage.module.css';
 
+/* 'finalBilling' sits between Net and Closing so the column still reads as
+   arithmetic: Opening + Net + Final Billing = Closing. Closing began
+   including off-leased containers whose Final Billing Date falls in that
+   month on 2026-12-09 (explicit request), which by itself would have left
+   Opening + Net silently short of Closing with nothing on screen to explain
+   the gap. Its own detail panel is the SAME 'finalBilling' category the
+   "Final Billing Due" KPI card opens. */
 const GROUPS = [
   { key: 'opening', label: 'Opening Deployed' },
   { key: 'addition', label: 'Addition' },
   { key: 'deletion', label: 'Deletion' },
   { key: 'net', label: 'Net Movement' },
+  { key: 'finalBilling', label: 'Final Billing (Off-Lease)' },
   { key: 'closing', label: 'Closing Deployed' }
 ];
 
@@ -437,6 +445,8 @@ function MovementTable({ groups, months, rows, types, typeVal, sizeVal, selectio
   const cellTone = (key, val) => {
     if (key === 'addition' && val > 0) return styles.pos;
     if (key === 'deletion' && val > 0) return styles.neg;
+    // Same red the final-billing rows carry in the detail table and Excel.
+    if (key === 'finalBilling' && val > 0) return styles.neg;
     if (key === 'net' && val < 0) return styles.neg;
     if (val === 0) return styles.zero;
     return '';
@@ -544,8 +554,26 @@ function DeployedDetailPanel({ selection, onClose }) {
        already highlights with. Kept off `row` itself (not a visible column)
        and matched against DETAIL_HEADERS by index in renderRow below. */
     changedFields: new Set(c.changedFields || []),
-    lastUpdated: c.lastUpdated
+    lastUpdated: c.lastUpdated,
+    /* Off-leased, but its Final Billing Date falls in THIS month — these now
+       appear inside Closing as well as in their own "Final Billing Due"
+       card (explicit request 2026-12-09). Shown with a red row BACKGROUND,
+       never red text, so every cell stays readable — the same ask as the
+       Excel export's own red fill ("data shoe ho par background row red
+       dikhe", 2026-10-27; repeated 2026-12-09 "red hona chhaoye pura data
+       ... par data dikh na chhaiye hai"). */
+    finalBillingDue: !!c.finalBillingDue,
+    finalBillingDate: c.finalBillingDate || ''
   }));
+
+  const finalBillingInList = containers.reduce((n, c) => n + (c.finalBillingDue ? 1 : 0), 0);
+  /* On the "Final Billing (Off-Lease)" panel only: how many of these the
+     Closing column was already counting by itself. The month-wise table's
+     cell is an ADDEND, so it deliberately excludes these — without saying
+     so, a cell reading 20 opening a list of 24 looks like a bug. */
+  const alreadyInClosing = selection.category === 'finalBilling'
+    ? containers.reduce((n, c) => n + (c.countedInClosingAlready ? 1 : 0), 0)
+    : 0;
 
   const fileStamp = `${selection.monthLabel.replace(' ', '-')}-${selection.category}`;
 
@@ -587,7 +615,24 @@ function DeployedDetailPanel({ selection, onClose }) {
         </>
       )}
     >
-      <p className={styles.hint}>{filterLabel} · {containers.length} container{containers.length === 1 ? '' : 's'}</p>
+      <p className={styles.hint}>
+        {filterLabel} · {containers.length} container{containers.length === 1 ? '' : 's'}
+        {/* Closing now carries the off-leased rows whose Final Billing Date
+            falls in this month (request 2026-12-09), so this list is larger
+            than the month-wise table's own Closing KPI, which stays pure
+            arithmetic (opening + net). Spelling the split out here is what
+            keeps the two numbers from looking like a bug. */}
+        {selection.category === 'closing' && finalBillingInList > 0 && (
+          <> · <span className={styles.hintFinalBilling}>
+            {finalBillingInList} off-leased, final billing due this month (red)
+          </span> · {containers.length - finalBillingInList} deployed</>
+        )}
+        {alreadyInClosing > 0 && (
+          <> · <span className={styles.hintFinalBilling}>
+            {containers.length - alreadyInClosing} added to Closing
+          </span> · {alreadyInClosing} already counted in Closing</>
+        )}
+      </p>
       {!loading && error ? (
         <ErrorState message={error} onRetry={reload} />
       ) : !loading && containers.length === 0 ? (
@@ -598,8 +643,13 @@ function DeployedDetailPanel({ selection, onClose }) {
           rows={rows}
           loading={loading}
           rowKey={(r) => r._rowNum}
+          rowClassName={(r) => (r.finalBillingDue ? styles.finalBillingRow : '')}
           renderRow={(values, r) => values.map((v, i) => {
-            const changed = r.changedFields.has(DETAIL_HEADERS[i]?.toLowerCase());
+            /* A final-billing row is already tinted red as a whole; don't
+               also box individual cells yellow on top of it — two overlapping
+               highlights read as neither. Same precedence the Excel export
+               uses (defaultFillFor wins over the changed-cell fill). */
+            const changed = !r.finalBillingDue && r.changedFields.has(DETAIL_HEADERS[i]?.toLowerCase());
             return (
               <td key={i} className={changed ? styles.recentCell : ''} title={changed ? `Changed — last updated ${r.lastUpdated}` : undefined}>
                 {renderCellValue(v)}

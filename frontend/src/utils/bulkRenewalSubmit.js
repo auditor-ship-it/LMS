@@ -13,7 +13,8 @@ export const RESULT_CODE_TEXT = {
   INVALID_STATE: 'not in the document-upload stage',
   MISSING_PO: 'PO number/file required',
   MISSING_AGR: 'signed agreement copy required',
-  ALREADY_PENDING_APPROVAL: 'already awaiting Pushpa\'s approval from an earlier submission'
+  ALREADY_PENDING_APPROVAL: 'already awaiting Pushpa\'s approval from an earlier submission',
+  ALREADY_PROCESSED: 'already completed by an earlier submission — nothing was written'
 };
 
 /**
@@ -48,15 +49,32 @@ export async function settleSequentially(items, fn) {
 }
 
 /* Bulk Save/Submit failure summary — groups containers by the actual
-   reason (server message or result code) instead of listing bare numbers. */
+   reason (server message or result code) instead of listing bare numbers.
+
+   A REJECTED promise is not the only way one of these fails. The services
+   behind them answer HTTP 200 with a plain result STRING for the "I
+   understood you, and deliberately wrote nothing" cases — 'ALREADY_PROCESSED'
+   from saveOffLeaseStage(Fast), 'INVALID_STATE' and
+   'ALREADY_PENDING_APPROVAL' from the renewal paths. Those arrived here as
+   fulfilled values and were counted as successes, so a bulk run could report
+   "all submitted" while silently writing nothing for some of them. Treated
+   as failures now, which is what RESULT_CODE_TEXT was always for — it just
+   only ever got consulted on the thrown path. */
 export function describeBulkFailures(results, items, doneVerb, apiErrorMessage) {
   const byReason = new Map();
-  results.forEach((r, i) => {
-    if (r.status !== 'rejected') return;
-    const e = r.reason;
-    const reason = RESULT_CODE_TEXT[e?.message] || apiErrorMessage(e) || 'Unknown error';
+  const addFailure = (reason, i) => {
     if (!byReason.has(reason)) byReason.set(reason, []);
     byReason.get(reason).push(items[i].row?.[0]);
+  };
+  results.forEach((r, i) => {
+    if (r.status === 'rejected') {
+      const e = r.reason;
+      addFailure(RESULT_CODE_TEXT[e?.message] || apiErrorMessage(e) || 'Unknown error', i);
+      return;
+    }
+    // Fulfilled, but the server said it wrote nothing.
+    const code = typeof r.value === 'string' ? r.value.trim() : '';
+    if (code && RESULT_CODE_TEXT[code]) addFailure(RESULT_CODE_TEXT[code], i);
   });
   const failedCount = [...byReason.values()].reduce((n, list) => n + list.length, 0);
   if (!failedCount) return '';

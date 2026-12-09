@@ -81,8 +81,10 @@ export async function getDeployedSummaryData() {
     const size = safeStr(row[2]).trim() || 'Unknown'; // C = Size
 
     containers.push({
+      containerNo: safeStr(row[0]).trim(),
       deployDate,
       offLeaseDate: (actionStatus === 'off-lease' && actionTimestamp) ? actionTimestamp : null,
+      offLeased: actionStatus === 'off-lease',
       type, size
     });
     typeSet[type] = true;
@@ -132,15 +134,53 @@ export async function getDeployedSummaryData() {
     return map;
   }
 
+  /* Final Billing Date per container, so Closing below can include the
+     off-leased containers being billed out this month — explicit request
+     2026-12-09, the same merge getDeployedDetailData's 'closing' category
+     does for the LIST. Built from the one shared helper both sides use, so
+     the KPI and the list can never drift apart. */
+  const fbdByContainer = await _finalBillingDateByContainer();
+
   const summaryRows = [];
   for (const mObj of months) {
     const ms = mObj.start.getTime(), me = mObj.end.getTime();
     const opening = emptyStat(), addition = emptyStat(), deletion = emptyStat();
     const openingTs = emptyTsMap(), additionTs = emptyTsMap(), deletionTs = emptyTsMap();
+    const finalBilling = emptyStat(), finalBillingTs = emptyTsMap();
+
+    /* Containers the Closing scan already returns this month. Built as a
+       FIRST pass because the final-billing count below must skip them
+       entirely — getDeployedDetailData flags such a container in place
+       rather than appending a second row, so counting it here would put the
+       KPI one ahead of the list. The Deployed sheet repeats a container
+       across rows (renewal cycles, re-deployments), and those rows can fall
+       on OPPOSITE sides of this test: row A inside the closing window, row B
+       outside it. Keyed on the container, not the row, so row B can't
+       sneak the container back into the count. */
+    const closingSet = new Set();
+    for (const ct of containers) {
+      const dt = ct.deployDate.getTime();
+      const ot = ct.offLeaseDate ? ct.offLeaseDate.getTime() : null;
+      if (dt < me && (ot === null || ot >= me)) closingSet.add(_containerKey(ct.containerNo));
+    }
+    const fbCounted = new Set();
 
     for (const ct of containers) {
       const dt = ct.deployDate.getTime();
       const ot = ct.offLeaseDate ? ct.offLeaseDate.getTime() : null;
+
+      // Off-leased, billed out THIS month, not already in Closing, counted once.
+      if (ct.offLeased) {
+        const key = _containerKey(ct.containerNo);
+        const fbd = fbCounted.has(key) || closingSet.has(key) ? null : fbdByContainer.get(key);
+        const ft = fbd ? fbd.getTime() : null;
+        if (ft !== null && ft >= ms && ft < me) {
+          fbCounted.add(key);
+          finalBilling.total++; finalBilling[ct.type] = (finalBilling[ct.type] || 0) + 1;
+          finalBillingTs[ct.type].total++;
+          finalBillingTs[ct.type][ct.size] = (finalBillingTs[ct.type][ct.size] || 0) + 1;
+        }
+      }
 
       if (dt < ms && (ot === null || ot >= ms)) {
         opening.total++; opening[ct.type] = (opening[ct.type] || 0) + 1;
@@ -156,25 +196,31 @@ export async function getDeployedSummaryData() {
       }
     }
 
+    /* Closing = opening + net + the off-leased containers whose Final
+       Billing Date falls in this month (request 2026-12-09). The final
+       term is why Closing no longer equals Opening + Net on screen — that
+       was spelled out and accepted when the merge was chosen. `finalBilling`
+       is returned alongside so the UI can show the split rather than leave
+       the arithmetic looking broken. */
     const net = { total: addition.total - deletion.total }, netTs = emptyTsMap();
-    const closing = { total: opening.total + net.total }, closingTs = emptyTsMap();
+    const closing = { total: opening.total + net.total + finalBilling.total }, closingTs = emptyTsMap();
     for (const tn of types) {
       net[tn] = (addition[tn] || 0) - (deletion[tn] || 0);
       netTs[tn].total = net[tn];
-      closing[tn] = (opening[tn] || 0) + net[tn];
+      closing[tn] = (opening[tn] || 0) + net[tn] + (finalBilling[tn] || 0);
       closingTs[tn].total = closing[tn];
       const szArr = typeSizes[tn] || [];
       for (const sz of szArr) {
         netTs[tn][sz] = (additionTs[tn][sz] || 0) - (deletionTs[tn][sz] || 0);
-        closingTs[tn][sz] = (openingTs[tn][sz] || 0) + (netTs[tn][sz] || 0);
+        closingTs[tn][sz] = (openingTs[tn][sz] || 0) + (netTs[tn][sz] || 0) + (finalBillingTs[tn]?.[sz] || 0);
       }
     }
 
     summaryRows.push({
       month: mObj.label,
       opening, addition, deletion,
-      net, closing,
-      _sz: { opening: openingTs, addition: additionTs, deletion: deletionTs, net: netTs, closing: closingTs }
+      net, closing, finalBilling,
+      _sz: { opening: openingTs, addition: additionTs, deletion: deletionTs, net: netTs, closing: closingTs, finalBilling: finalBillingTs }
     });
   }
 
@@ -203,7 +249,26 @@ export async function getDeployedDetailData(monthLabel, category, typeFilter, si
     const filtered = fb.filter((c) =>
       (!cleanType || normalizeContainerType(c.type).toLowerCase() === cleanType) &&
       (!cleanSize || String(c.size).toLowerCase().trim() === cleanSize));
-    return { containers: filtered };
+
+    /* Mark the ones Closing was ALREADY counting on its own (off-leased only
+       after this month ended, so their Deployed row still falls inside the
+       closing window). They are due for final billing this month like the
+       rest, but they are NOT part of what the month-wise table's "Final
+       Billing (Off-Lease)" row ADDS to Closing — that row is an addend, so
+       counting them twice would break the column. Without this marker the
+       table cell (say 20) and this panel (24) look like a contradiction;
+       the UI uses it to spell the split out. */
+    const closingSet = new Set(
+      (await getDeployedDetailData(monthLabel, 'closing', typeFilter, sizeFilter, user)).containers
+        .filter((c) => c.countedInClosingAlready)
+        .map((c) => _containerKey(c.container))
+    );
+    return {
+      containers: filtered.map((c) => ({
+        ...c,
+        countedInClosingAlready: closingSet.has(_containerKey(c.container))
+      }))
+    };
   }
   const parts = monthLabel.trim().split(' ');
   const monthStr = parts[0], year = parseInt(parts[1], 10);
@@ -329,33 +394,137 @@ export async function getDeployedDetailData(monthLabel, category, typeFilter, si
     });
   }
 
+  /* Off-leased containers whose Final Billing Date lands in THIS month are
+     appended to Closing — explicit request 2026-12-09 ("yah sab hai na
+     deployed ke closing mai dikh ne chahhiye hai... kyu ki inka Final
+     billing Date oct ka hai"). Closing only: these rows are not part of
+     Opening/Addition/Deletion/Net by definition (they left the deployed
+     pool when they were off-leased), and adding them to those categories
+     would corrupt the movement arithmetic outright rather than just widen
+     one list. See getOffLeasedWithFinalBillingDue's own doc comment for the
+     accepted Closing-list-vs-Closing-KPI mismatch this introduces.
+
+     Deduped on container so one container can never appear twice in the
+     list. A container the scan above ALREADY produced (its Deployed row is
+     still "closing" this month because it was off-leased only after the
+     month ended) is FLAGGED in place rather than skipped — it still needs
+     the red Final-Billing tint, and dropping the flag would leave it
+     looking like an ordinary deployed row. Confirmed live 2026-12-09:
+     Oct 2026 had 24 in the group but only 20 absent from Closing, so 4
+     would have silently lost their highlight under a plain skip.
+
+     Matched on a trimmed, lower-cased container number: the Deployed sheet
+     and Off-Lease Tracking disagree on case for hand-typed identifiers
+     ("SITE CABIN 52" vs "Site Cabin 52"), and an exact-string match would
+     treat those as two different containers and list the row twice.
+
+     Type/Size filters are re-applied here because getOffLeasedWithFinal-
+     BillingDue doesn't take them — same as the 'finalBilling' branch at the
+     top of this function. */
+  if (category === 'closing') {
+    const { containers: fbRows } = await getOffLeasedWithFinalBillingDue(monthLabel, user);
+    const normNo = (v) => safeStr(v).trim().toLowerCase();
+    const byContainer = new Map(containers.map((c) => [normNo(c.container), c]));
+    for (const c of fbRows) {
+      if (cleanType && normalizeContainerType(c.type).toLowerCase() !== cleanType) continue;
+      if (cleanSize && safeStr(c.size).trim().toLowerCase() !== cleanSize) continue;
+      const already = byContainer.get(normNo(c.container));
+      if (already) {
+        already.finalBillingDue = true;
+        already.finalBillingDate = already.finalBillingDate || c.finalBillingDate;
+        /* Closing was already counting this container on its own, so the
+           month-wise table's "Final Billing (Off-Lease)" addend must NOT
+           include it (see the 'finalBilling' branch at the top of this
+           function, and getDeployedSummaryData's closingSet). It still gets
+           the red tint — it IS due for final billing this month. */
+        already.countedInClosingAlready = true;
+        continue;
+      }
+      byContainer.set(normNo(c.container), c);
+      containers.push(c);
+    }
+  }
+
   return { containers };
 }
 
 /**
- * Off-leased containers whose Final Billing Date is this month OR LATER —
- * explicit request 2026-10-27 ("offlease kiya hai final billing date...
- * oct month ka diya hai tho woh bhi dikhega deployed sheet pe... red ho
- * jayega pura row"), widened same day ("oct bhi and nov bhi and koi dec
- * hai tho woh bhi dikhega" — not just the exact current month, Oct/Nov/Dec/
- * any later month too, NO upper bound): Final Billing Date is set on the
- * Off-Lease Tracking sheet (SHEETS.OFF_LEASE_TRACKING, col_13, "Final
- * Billing Date") during Stage 1 intake — the target cutoff date Stage 5/
- * Billing reconciles actual charges against — and a container with one due
- * THIS month or any future month is still billing-relevant even though
- * it's no longer in the "currently deployed" pool. Only an ALREADY-PASSED
- * Final Billing Date (before this month started) is excluded — that one's
- * billing cycle has already closed out.
+ * Container No (col 0) -> Final Billing Date (col 13, "Final Billing Date"
+ * per olHeaders.generated.js), from the Off-Lease Tracking sheet. Last match
+ * wins — that sheet is append-only, so if a container was off-leased more
+ * than once over its life, the LAST row is the current/relevant cycle.
  *
- * Deliberately a SEPARATE function, not folded into getDeployedDetailData's
- * own 'closing' category: that category's result count must keep matching
- * getDeployedSummaryData's independently-computed closing KPI (opening +
- * net, arithmetic) — silently adding off-leased rows into it would inflate
- * the container list without the KPI agreeing, a confusing mismatch. This
- * is meant to be called separately and the results shown as an ADDITIONAL,
- * clearly distinct group (see deployedSummaryExcel.service.js, which red-
- * fills these rows' whole row BACKGROUND — explicit request 2026-10-27
- * "data shoe ho par background row red dikhe" — not the text/font color).
+ * Only rows whose Intimation Approval Status is 'Approved' count — explicit
+ * request 2026-10-27 ("yah approved hoga yahi haa bas"): a container whose
+ * off-lease intimation was 'Sent Back' (not yet re-approved) shouldn't show
+ * up as if it were a settled off-lease. Resolved by header NAME, not
+ * olHeaders.generated.js's static OL_HEADERS array — that file is stale for
+ * this sheet (confirmed live 2026-10-27: it puts "Intimation Approval
+ * Status" at index 107, but the live sheet has it at index 30 — a real
+ * drift between the generated file and the live layout, not a typo).
+ *
+ * Extracted into a shared helper 2026-12-09 when getDeployedSummaryData
+ * started needing the same map for its Closing KPI: the KPI count and
+ * getOffLeasedWithFinalBillingDue's list MUST agree, and two hand-copied
+ * versions of this filter would eventually disagree about one of the two
+ * rules above. Cheap to call twice — getSheetDataFromMongo is Mongo-backed
+ * and cached for 60s, so the second call costs nothing.
+ */
+async function _finalBillingDateByContainer() {
+  const { headers, rows } = await getSheetDataFromMongo(SHEETS.OFF_LEASE_TRACKING);
+  const approvalStatusCol = headers.findIndex((h) => String(h || '').trim() === 'Intimation Approval Status');
+  const map = new Map();
+  for (const r of rows) {
+    const c = _containerKey(r[0]);
+    if (!c) continue;
+    if (approvalStatusCol >= 0 && safeStr(r[approvalStatusCol]).trim().toLowerCase() !== 'approved') continue;
+    const fbd = parseDate(r[13]);
+    if (fbd) map.set(c, fbd);
+  }
+  return map;
+}
+
+/** Trimmed + lower-cased container number, the one key every Deployed-vs-
+ *  Off-Lease-Tracking join here uses. The two sheets disagree on case for
+ *  hand-typed identifiers ("SITE CABIN 52" vs "Site Cabin 52"), and an
+ *  exact-string join silently treats those as two different containers. */
+const _containerKey = (v) => safeStr(v).trim().toLowerCase();
+
+/**
+ * Off-leased containers whose Final Billing Date falls in THIS MONTH
+ * EXACTLY — Final Billing Date is set on the Off-Lease Tracking sheet
+ * (SHEETS.OFF_LEASE_TRACKING, col_13, "Final Billing Date") during Stage 1
+ * intake — the target cutoff date Stage 5/Billing reconciles actual charges
+ * against — and a container billed out in a given month is still
+ * billing-relevant for that month even though it's no longer in the
+ * "currently deployed" pool.
+ *
+ * MONTH RULE CHANGED 2026-12-09 (explicit request: "wese koi nov ka hai tho
+ * woh nov mai deikhe" — a November Final Billing Date belongs in November's
+ * view). Each container now appears in exactly ONE month: the month of its
+ * own Final Billing Date. This REVERSES the 2026-10-27 widening ("oct bhi
+ * and nov bhi and koi dec hai tho woh bhi dikhega", which had made it
+ * "this month or any later month, no upper bound") — under that rule a
+ * Nov date showed in Oct's view AND Nov's view, double-counting it across
+ * months, which is what the new request is correcting. Both an
+ * already-passed and a still-future Final Billing Date are now excluded
+ * from this month.
+ *
+ * FOLDED INTO 'closing' 2026-12-09 (explicit request: "yah sab hai na
+ * deployed ke closing mai dikh ne chahhiye"). This function stays separate
+ * so the 'finalBilling' KPI card can still show the group on its own, but
+ * getDeployedDetailData's 'closing' category now appends these rows too.
+ * KNOWN AND ACCEPTED CONSEQUENCE: the Closing container LIST no longer
+ * matches getDeployedSummaryData's independently-computed Closing KPI
+ * (opening + net, pure arithmetic) — the list is larger by exactly the
+ * number of rows here. That mismatch was the original reason this was kept
+ * separate; the user was shown the trade-off on 2026-12-09 and chose the
+ * merge anyway. Do NOT "fix" the gap by quietly changing the KPI
+ * arithmetic — Opening/Addition/Deletion/Net must keep meaning what they
+ * mean. Rows carry finalBillingDue: true so consumers can still tell them
+ * apart (see deployedSummaryExcel.service.js, which red-fills their whole
+ * row BACKGROUND — explicit request 2026-10-27 "data shoe ho par
+ * background row red dikhe" — not the text/font color).
  */
 export async function getOffLeasedWithFinalBillingDue(monthLabel, user) {
   const rateAllowed = canSeeRate(user);
@@ -364,7 +533,10 @@ export async function getOffLeasedWithFinalBillingDue(monthLabel, user) {
   const monthOrder = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
   const monthNum = monthOrder[monthStr];
   if (monthNum === undefined) return { containers: [] };
+  // Exact-month window [ms, me) — see this function's own doc comment for
+  // why the upper bound exists (2026-12-09 request).
   const ms = new Date(year, monthNum, 1).getTime();
+  const me = new Date(year, monthNum + 1, 1).getTime();
 
   const { values } = await _deployedRawValues();
   const deployedRows = values.slice(1);
@@ -373,40 +545,30 @@ export async function getOffLeasedWithFinalBillingDue(monthLabel, user) {
   const { poCol, poValidityCol, cycleCol } = _resolveRenewalColumns(values[0] || []);
   const ordMap = await _expiryOrderNoMap();
 
-  // Container No (col 0) -> Final Billing Date (col 13, "Final Billing
-  // Date" per olHeaders.generated.js). Last match wins — this sheet is
-  // append-only, so if a container was off-leased more than once over its
-  // life, the LAST row is the current/relevant cycle.
-  //
-  // Only rows whose Intimation Approval Status is 'Approved' count —
-  // explicit request 2026-10-27 ("yah approved hoga yahi haa bas"): a
-  // container whose off-lease intimation was 'Sent Back' (not yet
-  // re-approved) shouldn't show up here as if it were a settled off-lease.
-  // Resolved by header name, NOT olHeaders.generated.js's static OL_HEADERS
-  // array — that file is stale for this sheet (confirmed live 2026-10-27:
-  // it puts "Intimation Approval Status" at index 107, but the live sheet
-  // actually has it at index 30 — a real drift between the generated file
-  // and the live column layout, not a typo on either side).
-  const { headers: olHeaders, rows: olRows } = await getSheetDataFromMongo(SHEETS.OFF_LEASE_TRACKING);
-  const approvalStatusCol = olHeaders.findIndex((h) => String(h || '').trim() === 'Intimation Approval Status');
-  const finalBillingByContainer = new Map();
-  for (const r of olRows) {
-    const c = safeStr(r[0]).trim();
-    if (!c) continue;
-    if (approvalStatusCol >= 0 && safeStr(r[approvalStatusCol]).trim().toLowerCase() !== 'approved') continue;
-    const fbd = parseDate(r[13]);
-    if (fbd) finalBillingByContainer.set(c, fbd);
-  }
+  const finalBillingByContainer = await _finalBillingDateByContainer();
 
   const containers = [];
+  const seenContainers = new Set();
   for (const row of deployedRows) {
     const containerNo = safeStr(row[0]).trim();
     if (!containerNo) continue;
     const actionStatus = safeStr(row[22]).trim().toLowerCase(); // W = Action Status
     if (actionStatus !== 'off-lease') continue;
 
-    const fbd = finalBillingByContainer.get(containerNo);
-    if (!fbd || fbd.getTime() < ms) continue;
+    const fbd = finalBillingByContainer.get(_containerKey(containerNo));
+    if (!fbd) continue;
+    const fbt = fbd.getTime();
+    if (fbt < ms || fbt >= me) continue;   // exact month only — see doc comment
+
+    /* One entry per CONTAINER, not per Deployed row. The Deployed sheet
+       carries a container on more than one row (renewal cycles,
+       re-deployments), and more than one of those rows can be stamped
+       "Off-Lease" — TRIU6617353 had exactly that in Oct 2026, so this
+       function returned it twice and the "Final Billing Due" count read 24
+       for 23 real containers. Found 2026-12-09 when the count stopped
+       agreeing with the month-wise table's own addend. */
+    if (seenContainers.has(_containerKey(containerNo))) continue;
+    seenContainers.add(_containerKey(containerNo));
 
     containers.push({
       container: containerNo,

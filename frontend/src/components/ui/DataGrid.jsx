@@ -20,6 +20,12 @@ export function DataGrid({
   emptyMessage = 'No records found',
   rowKey = (r, i) => r._rowNum ?? r.id ?? i,
   className = '',
+  /* Opt-in per-row class, e.g. to tint a whole row by its own status.
+     Receives the row object and its index; return '' / undefined for no
+     extra class. Generic here rather than baked into one page, same
+     reasoning as `selectable` below. Composes with clickableRow — a row
+     can be both clickable and tinted. */
+  rowClassName,
   /* Opt-in row-selection checkbox column — pass selectedKeys/onToggleRow/
      onToggleAll to turn it on. Generic here (not baked into any one page)
      so any grid can adopt bulk actions the same way Renew & Document did
@@ -106,7 +112,8 @@ export function DataGrid({
                 <tr
                   key={key}
                   onClick={onRowClick ? () => onRowClick(r, i) : undefined}
-                  className={onRowClick ? styles.clickableRow : undefined}
+                  className={[onRowClick ? styles.clickableRow : '', rowClassName?.(r, i) || '']
+                    .filter(Boolean).join(' ') || undefined}
                 >
                   {selectable && (
                     <td className={styles.selectCol} onClick={(e) => e.stopPropagation()}>

@@ -159,16 +159,24 @@ export async function saveRenewalDraft(req, res) {
  *  decision, explicit request 2026-09-29. `decision` is 'approved' or
  *  'rejected'; see decideRenewalApproval's own doc comment.
  *
- *  Switched the 'rejected' ("Send Back") decision to the Mongo-first
- *  decideRenewalApprovalRejectFast 2026-10-29 ("pls solve this error", the
- *  same Sheets-quota failure already fixed for Save/Submit, now hit here
- *  too) — see that function's own doc comment for why 'approved' still
- *  goes through the original, unchanged, live path. */
+ *  BOTH decisions are Mongo-first as of 2026-12-09. 'rejected' ("Send Back")
+ *  moved first, 2026-10-29; 'approved' followed after this modal showed the
+ *  raw "Google Sheets API rate limit was hit" banner on the Approve button
+ *  itself ("the user should not be able to see this error, they can submit
+ *  and move ahead"). The live decideRenewalApproval is still the function
+ *  that writes the sheet — it just runs from the outbox now, not in the
+ *  request path. An unrecognised `decision` keeps falling through to it
+ *  directly so it can raise its own validation error. */
 export async function decideRenewalApproval(req, res) {
   const { containerNo, decision, remarks, rowNum } = req.body;
-  const result = decision === 'rejected'
-    ? await expiryService.decideRenewalApprovalRejectFast(containerNo, remarks, req.user.email, rowNum)
-    : await expiryService.decideRenewalApproval(containerNo, decision, remarks, req.user.email, rowNum);
+  let result;
+  if (decision === 'rejected') {
+    result = await expiryService.decideRenewalApprovalRejectFast(containerNo, remarks, req.user.email, rowNum);
+  } else if (decision === 'approved') {
+    result = await expiryService.decideRenewalApprovalApproveFast(containerNo, remarks, req.user.email, rowNum);
+  } else {
+    result = await expiryService.decideRenewalApproval(containerNo, decision, remarks, req.user.email, rowNum);
+  }
   res.json({ result });
 }
 

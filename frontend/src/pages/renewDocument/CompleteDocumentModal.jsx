@@ -50,7 +50,7 @@ function AttachedFileField({ pendingFile, existingUrl, accept, onSelected, onCle
         {state === 'pending' && (
           <>
             <span className={styles.attachedName}>{pendingFile.fileName}</span>
-            <span className={styles.attachedHint}>Not saved yet</span>
+            <span className={styles.attachedHint}>Uploads when you save</span>
           </>
         )}
         {state === 'done' && (

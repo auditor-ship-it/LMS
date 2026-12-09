@@ -14,14 +14,19 @@
  * can never show different numbers or drift apart.
  */
 import ExcelJS from 'exceljs';
-import { getDeployedSummaryData, getDeployedDetailData, getOffLeasedWithFinalBillingDue } from './dashboard.service.js';
+import { getDeployedSummaryData, getDeployedDetailData } from './dashboard.service.js';
 import { monthKeyOf, previousMonthKey, saveDeployedSheetSnapshotIfNeeded, diffDeployedSnapshots } from './deployedSheetSnapshot.service.js';
 
+/* 'finalBilling' between Net and Closing, matching the web page's own row
+   set (DeployedSummaryPage.jsx's GROUPS): Closing includes the off-leased
+   containers billed out that month as of 2026-12-09, so without this row
+   the Summary sheet's column would not add up. */
 export const SUMMARY_GROUPS = [
   ['opening', 'Opening Deployed'],
   ['addition', 'Addition'],
   ['deletion', 'Deletion'],
   ['net', 'Net Movement'],
+  ['finalBilling', 'Final Billing (Off-Lease)'],
   ['closing', 'Closing Deployed'],
 ];
 
@@ -211,15 +216,15 @@ export async function buildDeployedSummaryExcel({ now, user } = {}) {
   const latest = data.rows[0];
   if (!latest) throw new Error('No Deployed Summary data available');
 
-  const { containers: deployedContainers } = await getDeployedDetailData(latest.month, 'closing', null, null, user);
-  // Off-leased containers whose Final Billing Date is this month or any
-  // later month (not yet passed) — appended, not merged into the primary
-  // list's own count anywhere else (see getOffLeasedWithFinalBillingDue's
-  // own doc comment for why).
-  const { containers: finalBillingContainers } = await getOffLeasedWithFinalBillingDue(latest.month, user);
-  const containers = [...deployedContainers, ...finalBillingContainers];
-  const recentCount = deployedContainers.filter((c) => c.recentlyUpdated).length;
-  const finalBillingCount = finalBillingContainers.length;
+  /* 'closing' ALREADY carries the off-leased rows whose Final Billing Date
+     falls in this month — getDeployedDetailData folds them in itself as of
+     2026-12-09 (explicit request). This function used to append
+     getOffLeasedWithFinalBillingDue's own result on top; doing that now
+     would list every one of those containers TWICE. Counted off the merged
+     list instead, via each row's own finalBillingDue flag. */
+  const { containers } = await getDeployedDetailData(latest.month, 'closing', null, null, user);
+  const recentCount = containers.filter((c) => c.recentlyUpdated && !c.finalBillingDue).length;
+  const finalBillingCount = containers.filter((c) => c.finalBillingDue).length;
 
   // Real month-over-month diff. Saves today's snapshot first (idempotent
   // per month) so this call's own data is captured even if the dedicated
@@ -243,18 +248,18 @@ export async function buildDeployedSummaryExcel({ now, user } = {}) {
  * show the yellow/red highlighting either, confirmed by the user pointing
  * at exactly this file ("Deployed-Oct-2026-All-Categories...").
  *
- * The Final Billing Date red-highlight rows (getOffLeasedWithFinalBillingDue
- * — off-leased containers, not part of any of these 5 movement categories
- * by definition) are only added to the Closing sheet, matching the main
- * export's own placement — adding them to Opening/Addition/Deletion/Net too
- * would be misleading (those categories specifically track containers
- * still in or moving through the deployed pool).
+ * The Final Billing Date red-highlight rows (off-leased containers, not
+ * part of any of these 5 movement categories by definition) reach the
+ * Closing sheet only — getDeployedDetailData's own 'closing' category
+ * returns them as of 2026-12-09, so this function no longer fetches or
+ * appends them itself. They stay out of Opening/Addition/Deletion/Net,
+ * which specifically track containers still in or moving through the
+ * deployed pool.
  */
 export async function buildMonthAllCategoriesExcel(monthLabel, { typeVal, sizeVal, user, now } = {}) {
   const results = await Promise.all(
     SUMMARY_GROUPS.map(([key]) => getDeployedDetailData(monthLabel, key, typeVal || null, sizeVal || null, user))
   );
-  const { containers: finalBillingContainers } = await getOffLeasedWithFinalBillingDue(monthLabel, user);
 
   /* BUG FOUND AND FIXED 2026-11-24 (live report: the web page's own detail
      table shows cell-level "changed since last month" highlighting —
@@ -287,9 +292,12 @@ export async function buildMonthAllCategoriesExcel(monthLabel, { typeVal, sizeVa
 
   const wb = new ExcelJS.Workbook();
   SUMMARY_GROUPS.forEach(([key, label], i) => {
+    /* No longer appends finalBillingContainers to 'closing' — that category
+       now returns them itself (see buildDeployedSummaryExcel above for the
+       same fix). Appending here as well would duplicate every one of them
+       on the Closing sheet. */
     const containers = results[i]?.containers || [];
-    const withExtras = key === 'closing' ? [...containers, ...finalBillingContainers] : containers;
-    addContainersSheet(wb, safeSheetName(label), withExtras, FILL_BY_CATEGORY[key], changedFields);
+    addContainersSheet(wb, safeSheetName(label), containers, FILL_BY_CATEGORY[key], changedFields);
   });
 
   const buffer = await wb.xlsx.writeBuffer();

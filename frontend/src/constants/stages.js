@@ -115,6 +115,22 @@ const WORKFLOW = [1, 6, 7, 3, 5, 11, 8, 12];
  * Distinct from `retired`: a retired stage leaves the workflow altogether,
  * whereas this one keeps its place, its number and its queue.
  */
+/* Stages that can Hold or Dispute a record, and the only ones with a Hold
+   view — explicit request 2026-12-08 ("HOLD AND DISPUTE BUTTON DEO SAB
+   KO"), scoped moments later to "OFFLEASE MAI STGE 1 SE STGE 3 TAK BAS".
+
+   INTERNAL stage numbers, not displayed ones: the workflow runs 1 -> 6 -> 7,
+   so displayed Stages 1/2/3 are internal 1/6/7. A literal [1, 2, 3] would
+   mean Intimation, the RETIRED Lifting/Arrival stage and Inspection
+   Checklist instead — same trap READ_ONLY_STAGES' own internal 6 sits in.
+
+   Lives here rather than in StagePageBase.jsx because StageDetailModal
+   needs it too, and that file is imported BY StagePageBase — importing it
+   back the other way would close a cycle. Must stay in step with
+   OL_PARK_STAGES in offlease.service.js, which enforces the same
+   restriction server-side. */
+export const PARK_STAGES = new Set([1, 6, 7]);
+
 export const READ_ONLY_STAGES = new Set([6]);
 export const isReadOnlyStage = (n) => READ_ONLY_STAGES.has(Number(n));
 

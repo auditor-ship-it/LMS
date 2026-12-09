@@ -136,7 +136,46 @@ export async function getSheetDataFromMongo(sheetName) {
       col.find({ _id: { $ne: META_ID }, deletedAt: null, key: { $exists: true } }).toArray()
     ]);
     const headers = metaDoc?.headers || [];
-    const rows = docs.map((d) => d.row || []);
+    let rows = docs.map((d) => d.row || []);
+
+    /* FOREIGN-SHAPE FALLBACK — added 2026-12-09 after a live blackout.
+       The `key: { $exists: true }` filter above is a backstop against docs
+       this app didn't write. On 2026-12-09, 09:46-09:56 UTC, something else
+       sharing this database replaced every row of 'Deployed sheet' with its
+       own mirror shape — numeric `_id`, a `row` array, NO `key` (the shape
+       centralSheets.service.js documents as the Accounts-Collection
+       mirror). The filter then matched nothing, so Lease Expiry, Deployed
+       Summary, My Task and the PO & Agreement Tracker all rendered as
+       completely empty for ten minutes, with no error anywhere — the sheet
+       itself was fine the whole time. Our own 5-minute reconcile repaired
+       it, but a silent blank page is the worst possible failure mode here:
+       a user reads "no pending lease expiries" as fact.
+
+       So: if the keyed read comes back EMPTY but the collection does hold
+       usable unkeyed rows, serve those and log an error. Displaying real
+       data from a foreign writer beats showing nothing. Ordered by numeric
+       `_id` when that shape is present, since for a fullRefresh sheet the
+       index IS the sheet row order (same thing our own `row_N` keys mean).
+
+       Deliberately NOT extended to getMongoRowsWithKeys below: that feeds
+       the Mongo-first WRITE path, which needs a real key to target a
+       specific doc. Writing blind into a foreign doc would corrupt it. A
+       write during such a window should fail loudly, not guess. */
+    if (!rows.length) {
+      const unkeyed = await col.find({ _id: { $ne: META_ID }, deletedAt: null, row: { $type: 'array' } }).toArray();
+      if (unkeyed.length) {
+        logger.error(
+          `[DB] ${sheetName}: keyed read returned 0 rows but ${unkeyed.length} unkeyed doc(s) are present — ` +
+          `another writer has replaced this mirror in a foreign shape. Serving the unkeyed rows so the app ` +
+          `does not render blank. The next reconcile should restore our own key:row_N shape.`
+        );
+        rows = unkeyed
+          .slice()
+          .sort((a, b) => (typeof a._id === 'number' && typeof b._id === 'number' ? a._id - b._id : 0))
+          .map((d) => d.row || []);
+      }
+    }
+
     const values = headers.length ? [headers, ...rows] : rows;
     const durationMs = Number(process.hrtime.bigint() - start) / 1e6;
     logger.debug(`[DB] Collection: ${sheetName} | Operation: find (full read) | Returned: ${rows.length} documents | Duration: ${durationMs.toFixed(1)}ms`);

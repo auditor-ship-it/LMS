@@ -3000,12 +3000,37 @@ export async function getOffLeaseData(stage, opts = {}, user) {
        normal pending list the moment it's put on hold or rejected).
        Irrelevant to every other stage, so this only ever branches for
        Stage 1. */
-    if (Number(stage) === 1) {
-      const held = _isOnHold(row);
-      if (opts.filter === 'hold') { if (!held) continue; }
-      else if (opts.filter === 'reject') { if (!rejected) continue; }
-      else if (held || rejected) continue;
-    }
+    /* CHANGED 2026-12-08 ("HOLD AND DISPUTE BUTTON DEO SAB KO, WOH HOLD
+       WALE STAGE MAI DIKHEGA"): Hold is no longer Stage 1's alone — every
+       stage now has a Hold view, and Dispute shares it rather than getting
+       a tab of its own. A parked record (held OR disputed) drops out of
+       whichever stage's pending queue it was in and appears in that same
+       stage's Hold view, same row, no duplicate. Reject stays Stage 1 only:
+       it mirrors a Stage 1A approval decision and has no meaning elsewhere. */
+    /* CHANGED AGAIN 2026-12-08, same day, explicit correction: "from mai bas
+       hold and dispute button and remarks add karna hai — data jo stage mai
+       tha wahi stage mai hona chahiye hai".
+
+       Hold and Dispute are ANNOTATIONS, not moves. A flagged record stays
+       exactly where it was, in its own stage's normal pending queue; the
+       Hold view is a filtered LOOK at that same stage, not a holding pen
+       the record is removed into. The first cut of this feature did remove
+       them, which is what emptied every queue and showed 112 records "on
+       hold" — wrong twice over, since the column collision made every row
+       look flagged as well.
+
+       NOTE this also drops Stage 1 Hold's original "disappears from the
+       pending list" behaviour, which predates this feature. That follows
+       directly from the instruction above, and keeping one rule for all
+       three stages beats Stage 1 behaving differently from 2 and 3 — but
+       it IS a change to something that worked, so it is called out here
+       and in the hand-off rather than slipped in.
+
+       Reject is untouched: it genuinely does remove a record from Stage 1's
+       queue, because a rejected intimation is not pending work. */
+    if (opts.filter === 'hold') { if (!OL_PARK_STAGES.has(Number(stage)) || !_isParked(row)) continue; }
+    else if (Number(stage) === 1 && opts.filter === 'reject') { if (!rejected) continue; }
+    else if (Number(stage) === 1 && rejected) continue;
 
     /* Has this container's site delivery been recorded in STAGE-10?
        CHANGED 2026-11-20 (explicit request, live on CICU3876539/OF0110,
@@ -3122,13 +3147,22 @@ export async function getOffLeaseData(stage, opts = {}, user) {
     for (const bCol of displayIndices) item[`col_${bCol}`] = fmtCell(row[bCol]);
     for (let c = info.startCol; c <= info.endCol; c++) item[`col_${c}`] = fmtCell(row[c]);
 
-    /* Hold's own Remarks/Comment — only meaningful (and only ever
-       non-blank) on Stage 1's Hold view, but cheap to attach unconditionally
-       for stage 1 so the field is there whichever sub-tab reads this list. */
-    if (Number(stage) === 1) {
+    /* Hold's and Dispute's own Remarks/Comment — only meaningful on a Hold
+       view, but cheap to attach unconditionally for the stages that have
+       one, so the fields are there whichever sub-tab reads this list.
+       Widened from Stage 1 to OL_PARK_STAGES 2026-12-08, alongside Dispute;
+       `onDispute` is what lets that shared view label each row. */
+    if (OL_PARK_STAGES.has(Number(stage))) {
       item.holdRemarks = safeStr(row[OL_HOLD_REMARKS_COL]);
       item.holdBy = safeStr(row[OL_HOLD_BY_COL]);
       item.holdTimestamp = safeStr(row[OL_HOLD_TIMESTAMP_COL]);
+      item.onHold = _isOnHold(row);
+      item.onDispute = _isOnDispute(row);
+      item.disputeRemarks = safeStr(row[OL_DISPUTE_REMARKS_COL]);
+      item.disputeBy = safeStr(row[OL_DISPUTE_BY_COL]);
+      item.disputeTimestamp = safeStr(row[OL_DISPUTE_TIMESTAMP_COL]);
+    }
+    if (Number(stage) === 1) {
       /* Reject's own Remarks — read off the SAME Intimation Approval
          columns saveOffLeaseApprovalAction(Fast) writes on Rejected. */
       item.rejectRemarks = intApprovalRemarkCol >= 0 ? safeStr(row[intApprovalRemarkCol]) : '';
@@ -5252,6 +5286,26 @@ function _jumpSkipsStage(jumpTargetInternal, s) {
  * duplication is fine), getting one of these two branches subtly out of
  * sync would silently write inconsistent columns.
  */
+/* Shapes the optional proof file for every reason EXCEPT 'Purchased', which
+   requires one and keeps its own stricter check below.
+
+   Added 2026-12-09 on explicit request ("sab file mai de do haa yah wala",
+   sent with a screenshot of the Purchased proof field): the upload used to
+   exist only on Purchased and Location Change, so a Client to Client move
+   with a signed handover note, or an "Other" move with a mail approval, had
+   nowhere to put it and the paperwork lived outside the system entirely.
+
+   All reasons share OL_MOVE_PROOF_FILE_COL. That is safe, not a shortcut: a
+   row carries at most ONE move, so two reasons can never contend for the
+   cell — the same argument already made for Location Change below. */
+function _optionalMoveProof(proofFileUrl, proofPending) {
+  const proof = safeStr(proofFileUrl).trim();
+  // `proofPending` only ever arrives with a real file behind it (the browser
+  // sets it when Drive was rate-limited and the retry worker took ownership),
+  // so honouring it here defers the file rather than losing it.
+  return { proofFileUrl: proof, proofPending: !proof && !!proofPending };
+}
+
 function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, commentType, remarks, date, moveToStage, newOrderNo, proofFileUrl, proofPending }) {
   const r = safeStr(reason).trim();
   if (!OL_MOVE_REASONS.includes(r)) throw new AppError(`Reason must be one of: ${OL_MOVE_REASONS.join(', ')}`);
@@ -5311,10 +5365,20 @@ function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, 
      Billing, not a destination of its own — see the hold in
      getOffLeaseData. Remarks only; no Order No, no proof, no date. */
   if (r === 'Location Change') {
+    /* File upload added 2026-12-08 ("ismai hai na file upload ka open deo
+       haa ek"). It reuses OL_MOVE_PROOF_FILE_COL rather than taking a
+       column of its own: that cell is the Move To Stage proof, not a
+       Purchased-specific one, and a row can only ever carry ONE move, so
+       the two reasons can never contend for it. OPTIONAL here, unlike
+       Purchased — a relocation does not necessarily come with paperwork,
+       and nothing was said about requiring it. `proofPending` is honoured
+       the same way, so a Drive quota outage defers the file instead of
+       blocking the move. Since 2026-12-09 every other reason carries the
+       same optional file — see _optionalMoveProof. */
     return {
       reason: r, newClientName: '', clientScope: '', arrivalDate: '',
       remarks: rmk, commentType: '', date: d, jumpTargetInternal: OL_BILLING_INTERNAL,
-      newOrderNo: '', proofFileUrl: ''
+      newOrderNo: '', ..._optionalMoveProof(proofFileUrl, proofPending)
     };
   }
 
@@ -5333,7 +5397,7 @@ function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, 
     return {
       reason: r, newClientName: '', clientScope: scope, arrivalDate: safeStr(arrivalDate).trim(),
       remarks: rmk, commentType: '', date: d, jumpTargetInternal: OL_STAGE3_INTERNAL,
-      newOrderNo: '', proofFileUrl: ''
+      newOrderNo: '', ..._optionalMoveProof(proofFileUrl, proofPending)
     };
   }
 
@@ -5349,7 +5413,8 @@ function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, 
     const arrival = safeStr(arrivalDate).trim();
     return {
       reason: r, newClientName: clientName, clientScope: '', arrivalDate: arrival,
-      remarks: rmk, commentType: '', date: d, jumpTargetInternal, newOrderNo: '', proofFileUrl: ''
+      remarks: rmk, commentType: '', date: d, jumpTargetInternal, newOrderNo: '',
+      ..._optionalMoveProof(proofFileUrl, proofPending)
     };
   }
 
@@ -5362,7 +5427,8 @@ function _prepareMoveToStage({ reason, newClientName, clientScope, arrivalDate, 
   const ct = safeStr(commentType).trim();
   return {
     reason: r, newClientName: '', clientScope: '', arrivalDate: '',
-    remarks: rmk, commentType: ct, date: d, jumpTargetInternal, newOrderNo: '', proofFileUrl: ''
+    remarks: rmk, commentType: ct, date: d, jumpTargetInternal, newOrderNo: '',
+    ..._optionalMoveProof(proofFileUrl, proofPending)
   };
 }
 
@@ -5372,8 +5438,17 @@ function _moveColumnValues(shaped, userEmail, stamp) {
      patches that exact cell as soon as Drive accepts the file, and the two
      writes race: blanking it here could land AFTER the worker's patch and
      wipe the URL it just recovered. Leaving the key out entirely means the
-     cell keeps whatever is there and the worker is the only writer. */
-  const proofCell = shaped.proofPending
+     cell keeps whatever is there and the worker is the only writer.
+
+     An ABSENT proofFileUrl (undefined, not '') is left alone for the same
+     reason. The only caller that shapes a move by hand rather than through
+     _prepareMoveToStage is checkPendingClientToClientMoves, finalizing a
+     Client to Client draft — and since 2026-12-09 that draft can carry its
+     own proof file, written to this very cell at draft time. Writing
+     `undefined` there (the old behaviour) would have erased it at the
+     moment the move went live. '' still clears, deliberately: that is a
+     caller saying "no proof", not a caller saying nothing. */
+  const proofCell = (shaped.proofPending || shaped.proofFileUrl === undefined)
     ? {}
     : { [OL_MOVE_PROOF_FILE_COL]: shaped.proofFileUrl };
   return {
@@ -5592,7 +5667,7 @@ export async function saveOffLeaseMoveToStageFast(containerNo, payload = {}, use
  *  draft already records where this container will actually land once
  *  STAGE-8 confirms it, so checkPendingClientToClientMoves has nothing left
  *  to ask the user for at finalize time. */
-function _prepareCtcPending({ doNumber, newClientName, remarks, date, moveToStage }) {
+function _prepareCtcPending({ doNumber, newClientName, remarks, date, moveToStage, proofFileUrl, proofPending }) {
   const doNo = safeStr(doNumber).trim();
   if (!doNo) throw new AppError('DO Number is required');
   const clientName = safeStr(newClientName).trim();
@@ -5604,7 +5679,18 @@ function _prepareCtcPending({ doNumber, newClientName, remarks, date, moveToStag
   if (!OL_JUMP_TARGET_INTERNALS.includes(jumpTargetInternal)) {
     throw new AppError('Move To Stage must be one of: Stage 3, Stage 4, Stage 5');
   }
-  return { doNo, clientName, remarks: safeStr(remarks).trim(), date: d, jumpTargetInternal };
+  /* Optional proof file (2026-12-09, "sab file mai de do haa yah wala").
+     Stored straight into OL_MOVE_PROOF_FILE_COL at DRAFT time even though
+     the move itself is not live yet — there is no pending-side column for
+     it and none is needed: getOffLeaseStageDetail only surfaces that cell
+     inside `_move`, which the UI reads only once _move.active is true, so
+     an early write stays invisible until the DO matches STAGE-8 and the
+     move goes live. _isMovedOut keys off the Reason column alone, so
+     filling this one cannot finalize anything by accident. */
+  return {
+    doNo, clientName, remarks: safeStr(remarks).trim(), date: d, jumpTargetInternal,
+    ..._optionalMoveProof(proofFileUrl, proofPending)
+  };
 }
 
 /**
@@ -5647,7 +5733,12 @@ export async function saveOffLeaseMoveToStageClientToClientPending(containerNo, 
       [OL_CTC_PENDING_DATE_COL]: shaped.date,
       [OL_CTC_PENDING_TARGET_COL]: String(shaped.jumpTargetInternal),
       [OL_CTC_PENDING_BY_COL]: userEmail || '',
-      [OL_CTC_PENDING_TIMESTAMP_COL]: stamp
+      [OL_CTC_PENDING_TIMESTAMP_COL]: stamp,
+      /* Optional proof file (2026-12-09). Omitted entirely — not blanked —
+         when the upload was deferred to the pending-upload worker, because
+         that worker owns the cell and this write would race it. Same rule
+         as _moveColumnValues. */
+      ...(shaped.proofPending ? {} : { [OL_MOVE_PROOF_FILE_COL]: shaped.proofFileUrl })
     };
     const cellUpdates = Object.entries(values).map(([col, val]) => ({
       range: `'${OL_SHEET}'!${colLetter(Number(col))}${rn}`, values: [[val]]
@@ -5687,7 +5778,9 @@ export async function saveOffLeaseMoveToStageClientToClientPendingFast(container
     [OL_CTC_PENDING_DATE_COL]: shaped.date,
     [OL_CTC_PENDING_TARGET_COL]: String(shaped.jumpTargetInternal),
     [OL_CTC_PENDING_BY_COL]: userEmail || '',
-    [OL_CTC_PENDING_TIMESTAMP_COL]: stamp
+    [OL_CTC_PENDING_TIMESTAMP_COL]: stamp,
+    // Mirrors the live twin above, proof cell included — see its comment.
+    ...(shaped.proofPending ? {} : { [OL_MOVE_PROOF_FILE_COL]: shaped.proofFileUrl })
   };
   const patch = {};
   for (const [col, val] of Object.entries(values)) patch[`row.${col}`] = val;
@@ -5959,6 +6052,69 @@ export function _isOnHold(row) {
 }
 
 /**
+ * DISPUTE — explicit request 2026-12-08 ("HOLD AND DISPUTE BUTTON DEO SAB
+ * KO, WOH HOLD WALE STAGE MAI DIKHEGA"): a second "park this record"
+ * reason alongside Hold, available from EVERY stage, and surfacing in the
+ * same Hold view rather than a tab of its own.
+ *
+ * Deliberately a separate column trio rather than a flag on Hold: the two
+ * mean different things to the business (parked by us vs. contested with
+ * the client) and both need their own who/when/why, which one set of
+ * columns could not carry if a record were ever disputed after being held.
+ *
+ * Columns 419-421.
+ *
+ * BUG FOUND AND FIXED 2026-12-08, BEFORE ANY WRITE: these were first put at
+ * 418-420 on the strength of OL_HEADERS.length being 418 (i.e. "0..417 is
+ * the sheet") plus no *_COL constant in this file exceeding 417. Both
+ * signals were true and both were WRONG — the LIVE sheet is 419 columns
+ * wide and column 418 is a real, populated one, "Insp + Machine Estimate
+ * Total (incl. Technician Cost)", filled on 112 of 112 rows. It simply
+ * isn't in the generated OL_HEADERS, so neither check could see it.
+ *
+ * The symptom was immediate and total: _isOnDispute read 418, found a value
+ * on nearly every row, _isParked therefore returned true for nearly every
+ * row, and EVERY stage's pending queue emptied to zero while the Hold view
+ * filled with 20 records that were never held. Nothing was written, so
+ * nothing needed repairing — but it is exactly the collision
+ * OL_VR_NUMBER_COL's own doc comment warns about, and the lesson is that
+ * OL_HEADERS.length is not evidence about the live sheet's width.
+ *
+ * 419 is the true first free column: verified directly against the live
+ * sheet, where 419+ have no header and no data on any row. These extend
+ * the sheet past its current width, so every writer calls
+ * ensureColumnCount first.
+ */
+const OL_DISPUTE_TIMESTAMP_COL = 419;
+const OL_DISPUTE_BY_COL = 420;
+const OL_DISPUTE_REMARKS_COL = 421;
+const OL_DISPUTE_ALL_COLS = [OL_DISPUTE_TIMESTAMP_COL, OL_DISPUTE_BY_COL, OL_DISPUTE_REMARKS_COL];
+
+export function _isOnDispute(row) {
+  return safeStr(row[OL_DISPUTE_TIMESTAMP_COL]).trim() !== '';
+}
+
+/**
+ * The stages that can Hold or Dispute a record, and the only ones with a
+ * Hold view — INTERNAL numbers for displayed Stages 1, 2 and 3
+ * (Intimation, Transportation, Gate In). Explicit scope, given 2026-12-08
+ * immediately after the request itself: "OFFLEASE MAI STGE 1 SE STGE 3
+ * TAK BAS".
+ *
+ * Internal numbers, not display ones: the workflow order is 1 -> 6 -> 7,
+ * so a naive [1, 2, 3] would mean Intimation, the RETIRED Lifting/Arrival
+ * stage, and Inspection Checklist — three different stages, two of them
+ * wrong. Must stay in step with PARK_STAGES in StagePageBase.jsx.
+ */
+const OL_PARK_STAGES = new Set([1, OL_STAGE2_INTERNAL, OL_STAGE3_INTERNAL]);
+
+/** Parked for ANY reason — the single test the pending queues use to drop a
+ *  record out of normal flow, and the Hold view uses to pick it up. */
+export function _isParked(row) {
+  return _isOnHold(row) || _isOnDispute(row);
+}
+
+/**
  * Puts an Off-Lease Stage 1 (Intimation) record on hold: it drops out of
  * Stage 1's normal pending queue and appears in that page's separate Hold
  * view instead (see getOffLeaseData's OL_STAGE1 hold-filter branch) — same
@@ -5969,8 +6125,8 @@ export function _isOnHold(row) {
  * genuine, independently-callable function for the same reason
  * saveOffLeaseMoveToStage is (see that function's doc comment).
  */
-export async function saveOffLeaseHold(containerNo, userEmail, remarks = '', knownRow) {
-  await checkActionPermission('offlease1', userEmail);
+export async function saveOffLeaseHold(containerNo, userEmail, remarks = '', knownRow, stage) {
+  await checkActionPermission(_parkPermissionKey(stage), userEmail);
   return withSheetLock(OL_SHEET, async () => {
     if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
     await _ensureOffLeaseSheet();
@@ -6006,10 +6162,10 @@ export async function saveOffLeaseHold(containerNo, userEmail, remarks = '', kno
 
 /** Mongo-first fast path — same shape and trade-off as saveOffLeaseStageFast.
  *  This is the entry point the controller calls. */
-export async function saveOffLeaseHoldFast(containerNo, userEmail, remarks = '', knownRow) {
+export async function saveOffLeaseHoldFast(containerNo, userEmail, remarks = '', knownRow, stage) {
   // DATA_SOURCE=central: no mirror/outbox split — run the authoritative write directly.
-  if (isCentral()) return saveOffLeaseHold(containerNo, userEmail, remarks, knownRow);
-  await checkActionPermission('offlease1', userEmail);
+  if (isCentral()) return saveOffLeaseHold(containerNo, userEmail, remarks, knownRow, stage);
+  await checkActionPermission(_parkPermissionKey(stage), userEmail);
   if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
 
   const docs = await getMongoRowsWithKeys(OL_SHEET);
@@ -6024,7 +6180,105 @@ export async function saveOffLeaseHoldFast(containerNo, userEmail, remarks = '',
     { $set: { [`row.${OL_HOLD_TIMESTAMP_COL}`]: stamp, [`row.${OL_HOLD_BY_COL}`]: userEmail || '', [`row.${OL_HOLD_REMARKS_COL}`]: rmk, updatedAt: new Date() } }
   );
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseHold', [containerNo, userEmail, remarks, resolvedRow], { actor: userEmail });
+  await enqueueSheetReplay('offlease.saveOffLeaseHold', [containerNo, userEmail, remarks, resolvedRow, stage], { actor: userEmail });
+
+  return 'OK';
+}
+
+/**
+ * Permission key for Hold/Dispute — explicit request 2026-12-08 that both
+ * be available from EVERY stage, not just Stage 1 ("SAB KO").
+ *
+ * Checks the permission of the stage the action was taken FROM, so a Stage
+ * 5 operator can park a Stage 5 record without needing Stage 1 rights.
+ * Hold used to be hardcoded to 'offlease1', which was right while Stage 1
+ * was the only place the button existed and would now hand every other
+ * stage's users a button that 403s.
+ *
+ * `stage` is the INTERNAL stage number and is the LAST argument on both
+ * save functions, deliberately: the outbox replays queued calls by
+ * position (see OUTBOX_REGISTRY), so entries enqueued before this change
+ * carry four arguments, arrive here with `stage` undefined, and fall back
+ * to the exact 'offlease1' behaviour they were queued under.
+ */
+function _parkPermissionKey(stage) {
+  if (stage === undefined || stage === null || stage === '') return 'offlease1';
+  const n = parseInt(stage, 10);
+  /* Refuse outright rather than silently falling back to Stage 1's
+     permission: a park request naming Stage 5 is either a stale client or
+     someone poking the endpoint, and quietly accepting it would create a
+     parked record in a stage that has no Hold view to release it from. */
+  if (!OL_PARK_STAGES.has(n)) {
+    throw new AppError('Hold and Dispute are only available on Stage 1, Stage 2 and Stage 3.');
+  }
+  return `offlease${n}`;
+}
+
+/**
+ * Marks a record DISPUTED — see _isOnDispute's doc comment for why this is
+ * its own column trio rather than a variant of Hold. Available from every
+ * stage; the record drops out of that stage's pending queue and shows in
+ * the Hold view instead, same row, no duplicate — exactly like Hold.
+ *
+ * LIVE path — writes the real Google Sheet; the outbox replay target for
+ * the Fast path below.
+ */
+export async function saveOffLeaseDispute(containerNo, userEmail, remarks = '', knownRow, stage) {
+  await checkActionPermission(_parkPermissionKey(stage), userEmail);
+  return withSheetLock(OL_SHEET, async () => {
+    if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+    await _ensureOffLeaseSheet();
+    // These columns extend the sheet past its current width — see
+    // OL_DISPUTE_TIMESTAMP_COL's own doc comment.
+    await ensureColumnCount(OL_SHEET, OL_DISPUTE_REMARKS_COL + 1);
+    const { rows } = await getSheetData(OL_SHEET);
+    const rn = _resolveOlRow(rows, containerNo, knownRow);
+    if (rn === -1) throw new AppError(`Not found: ${containerNo}`);
+
+    const row = rows[rn - 2] || [];
+    if (_isOnDispute(row)) return 'ALREADY_PROCESSED';
+
+    const stamp = dmyTime(new Date());
+    const rmk = safeStr(remarks).trim();
+    await batchUpdateValues([
+      { range: `'${OL_SHEET}'!${colLetter(OL_DISPUTE_TIMESTAMP_COL)}${rn}`, values: [[stamp]] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_DISPUTE_BY_COL)}${rn}`, values: [[userEmail || '']] },
+      { range: `'${OL_SHEET}'!${colLetter(OL_DISPUTE_REMARKS_COL)}${rn}`, values: [[rmk]] }
+    ]);
+
+    try {
+      const r = await getCollection(OL_SHEET).updateOne(
+        { key: `row_${rn - 2}` },
+        { $set: { [`row.${OL_DISPUTE_TIMESTAMP_COL}`]: stamp, [`row.${OL_DISPUTE_BY_COL}`]: userEmail || '', [`row.${OL_DISPUTE_REMARKS_COL}`]: rmk } }
+      );
+      if (!r.matchedCount) console.warn(`[OL-DISPUTE] mirror row_${rn - 2} not found for ${containerNo} — next reconcile will pick it up`);
+    } catch (e) {
+      console.error('[OL-DISPUTE] mirror update failed (reconcile will correct):', e?.message || e);
+    }
+
+    return 'OK';
+  });
+}
+
+/** Mongo-first fast path — same shape as saveOffLeaseHoldFast. */
+export async function saveOffLeaseDisputeFast(containerNo, userEmail, remarks = '', knownRow, stage) {
+  if (isCentral()) return saveOffLeaseDispute(containerNo, userEmail, remarks, knownRow, stage);
+  await checkActionPermission(_parkPermissionKey(stage), userEmail);
+  if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
+
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+  if (_isOnDispute(found.row)) return 'ALREADY_PROCESSED';
+
+  const stamp = dmyTime(new Date());
+  const rmk = safeStr(remarks).trim();
+  await getCollection(OL_SHEET).updateOne(
+    { key: found.key },
+    { $set: { [`row.${OL_DISPUTE_TIMESTAMP_COL}`]: stamp, [`row.${OL_DISPUTE_BY_COL}`]: userEmail || '', [`row.${OL_DISPUTE_REMARKS_COL}`]: rmk, updatedAt: new Date() } }
+  );
+  const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+  await enqueueSheetReplay('offlease.saveOffLeaseDispute', [containerNo, userEmail, remarks, resolvedRow, stage], { actor: userEmail });
 
   return 'OK';
 }
@@ -6038,8 +6292,8 @@ export async function saveOffLeaseHoldFast(containerNo, userEmail, remarks = '',
  * unlike Move To Stage's Send Back, there is no other stage this could be
  * acted from.
  */
-export async function saveOffLeaseSendBackToStage1(containerNo, userEmail, knownRow) {
-  await checkActionPermission('offlease1', userEmail);
+export async function saveOffLeaseSendBackToStage1(containerNo, userEmail, knownRow, stage) {
+  await checkActionPermission(_parkPermissionKey(stage), userEmail);
   return withSheetLock(OL_SHEET, async () => {
     if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
     await _ensureOffLeaseSheet();
@@ -6048,14 +6302,20 @@ export async function saveOffLeaseSendBackToStage1(containerNo, userEmail, known
     if (rn === -1) throw new AppError(`Not found: ${containerNo}`);
 
     const row = rows[rn - 2] || [];
-    if (!_isOnHold(row)) throw new AppError('This record is not on hold — nothing to send back.');
+    /* Releases EITHER parked state (2026-12-08) — Dispute shares the Hold
+       view, so it has to share the way out of it too, or a disputed record
+       would sit there with no button that applies to it. Clearing both
+       column sets unconditionally is safe: clearing already-blank cells is
+       a no-op, and a record can legitimately be both. */
+    if (!_isParked(row)) throw new AppError('This record is not on hold or disputed — nothing to release.');
 
-    const cellUpdates = OL_HOLD_ALL_COLS.map((c) => ({ range: `'${OL_SHEET}'!${colLetter(c)}${rn}`, values: [['']] }));
+    const cellUpdates = [...OL_HOLD_ALL_COLS, ...OL_DISPUTE_ALL_COLS]
+      .map((c) => ({ range: `'${OL_SHEET}'!${colLetter(c)}${rn}`, values: [['']] }));
     await batchUpdateValues(cellUpdates);
 
     try {
       const patch = {};
-      for (const c of OL_HOLD_ALL_COLS) patch[`row.${c}`] = '';
+      for (const c of [...OL_HOLD_ALL_COLS, ...OL_DISPUTE_ALL_COLS]) patch[`row.${c}`] = '';
       const r = await getCollection(OL_SHEET).updateOne({ key: `row_${rn - 2}` }, { $set: patch });
       if (!r.matchedCount) console.warn(`[OL-HOLD] mirror row_${rn - 2} not found for ${containerNo} — next reconcile will pick it up`);
     } catch (e) {
@@ -6068,23 +6328,23 @@ export async function saveOffLeaseSendBackToStage1(containerNo, userEmail, known
 
 /** Mongo-first fast path for Send Back To Stage 1 — same trade-off as the
  *  other Fast paths in this file. */
-export async function saveOffLeaseSendBackToStage1Fast(containerNo, userEmail, knownRow) {
+export async function saveOffLeaseSendBackToStage1Fast(containerNo, userEmail, knownRow, stage) {
   // DATA_SOURCE=central: no mirror/outbox split — run the authoritative write directly.
-  if (isCentral()) return saveOffLeaseSendBackToStage1(containerNo, userEmail, knownRow);
-  await checkActionPermission('offlease1', userEmail);
+  if (isCentral()) return saveOffLeaseSendBackToStage1(containerNo, userEmail, knownRow, stage);
+  await checkActionPermission(_parkPermissionKey(stage), userEmail);
   if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
 
   const docs = await getMongoRowsWithKeys(OL_SHEET);
   const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
   if (!found) throw new AppError(`Not found: ${containerNo}`);
-  if (!_isOnHold(found.row)) throw new AppError('This record is not on hold — nothing to send back.');
+  if (!_isParked(found.row)) throw new AppError('This record is not on hold or disputed — nothing to release.');
 
   const patch = {};
-  for (const c of OL_HOLD_ALL_COLS) patch[`row.${c}`] = '';
+  for (const c of [...OL_HOLD_ALL_COLS, ...OL_DISPUTE_ALL_COLS]) patch[`row.${c}`] = '';
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseSendBackToStage1', [containerNo, userEmail, resolvedRow], { actor: userEmail });
+  await enqueueSheetReplay('offlease.saveOffLeaseSendBackToStage1', [containerNo, userEmail, resolvedRow, stage], { actor: userEmail });
 
   return 'OK';
 }
@@ -7273,6 +7533,10 @@ export async function getOffLeaseDashboardData(user) {
 
     // Hold — Stage 1 only, read straight off this same row (no extra fetch).
     const onHold = _isOnHold(row);
+    /* Dispute (2026-12-08) — its own flag so the row can be labelled
+       correctly, but it shares the Hold tile and the Hold view, as asked
+       ("woh hold wale stage mai dikhega"). */
+    const onDispute = _isOnDispute(row);
 
     /* Outstanding Payment — Billing Reconciliation's own Outstanding Amount
        cell (OL_STAGE5_EXTRA_COLS[1], col 306); 0/blank for any row that
@@ -7413,6 +7677,7 @@ export async function getOffLeaseDashboardData(user) {
       stageClass,
       currentStageNum,
       onHold,
+      onDispute,
       hasOutstanding,
       hasDamage,
       pendingInspectionApproval,
@@ -7446,7 +7711,10 @@ export async function getOffLeaseDashboardData(user) {
     // byStage is seeded directly from each stage's own queue length above —
     // not accumulated here, see that comment for why.
     if (completed && _completedThisMonth(c.stages[7])) kpis.completedThisMonth++;
-    if (onHold) kpis.holdStage1++;
+    /* Counts BOTH parked states now (2026-12-08) and no longer only Stage
+       1 — the key name is kept so the frontend tile and every saved view
+       keep working; its label there changed to "Hold / Dispute". */
+    if (onHold || onDispute) kpis.holdStage1++;
     /* Explicit request 2026-11-18 ("yah dono ek bich mai ek stage add karo
        4.5 billing send back... stage 1 ke form ka edit kar ke waps send
        kare"): a dedicated card/filter between Inspection (4) and Final
