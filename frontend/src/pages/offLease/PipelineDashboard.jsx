@@ -361,7 +361,9 @@ export function PipelineDashboard({ onOpenTab }) {
     if (key === 'inspectionApproval') return !!it.pendingInspectionApproval;
     if (key === 'finalConfirmation') return !!it.pendingFinalConfirmation || !!it.finalConfirmationSentBack;
     if (key === 'done') return it.stageClass === 'done';
-    if (key === 'hold') return !!it.onHold;
+    // Both parked states share this tile and this filter — explicit request
+    // 2026-12-08 ("woh hold wale stage mai dikhega").
+    if (key === 'hold') return !!it.onHold || !!it.onDispute;
     // "Stage 4.5 · Billing Send Back" — see that StatCard's own doc comment.
     const isBillingSendBack = !!it.billingSendBackNote && it.currentStageNum === 1;
     if (key === 'billingSendBack') return isBillingSendBack;
@@ -484,11 +486,32 @@ export function PipelineDashboard({ onOpenTab }) {
   };
   /* Same row-key shape OrderBookView.jsx's own row `key` already uses
      (`${leaseId||''}-${container}`) — shared so a container checked in View
-     1 stays checked after switching to View 2 and back. */
-  const selectedEntries = filtered
+     1 stays checked after switching to View 2 and back.
+
+     RESOLVED AGAINST `items`, NOT `filtered` — bug found 2026-12-09 from a
+     live report ("yah bhi select kiye the par yah dono form fill nahi huye
+     hai"): SJKU4000104 and TITU9930006 were checked for a bulk Stage 5
+     fill, the submit reported no error, and neither row was ever written —
+     the backend received no request for either of them at all.
+
+     `selectedKeys` survives a search/Month/Sale Person change (it is only
+     cleared when the Final Billing / SD Refunds filter itself is left, see
+     the showSelectCol effect above), but this list used to intersect it
+     with `filtered`. So checking several rows and then narrowing the search
+     silently dropped the now-hidden ones from the submission: no warning,
+     no failure, their data simply never saved. Checking a row is a
+     deliberate act and must survive a change of view — the selection is
+     the instruction, not whatever happens to be on screen when Submit is
+     pressed. */
+  const selectedEntries = items
     .map((it) => ({ key: `${it.leaseId || ''}-${it.container}`, it }))
     .filter(({ key }) => selectedKeys.has(key))
     .map(({ it }) => ({ container: it.container, clientName: it.clientName, leaseId: it.leaseId, rowNum: it._rowNum }));
+  /* How many of those are hidden by the current search/Month/Sale Person —
+     surfaced in the bulk bar so "3 selected" can never again mean "1 will
+     actually be submitted" without the user being told. */
+  const hiddenSelectedCount = selectedEntries.length - filtered
+    .filter((it) => selectedKeys.has(`${it.leaseId || ''}-${it.container}`)).length;
 
   /* Fill Stage 5 (Final Billing) once, submit it to every selected
    * container's own row — explicit request 2026-11-14. Files are uploaded
@@ -593,8 +616,12 @@ export function PipelineDashboard({ onOpenTab }) {
       {/* One compact row for the per-stage counts; scrolls sideways rather
           than wrapping on a narrow window. */}
       <div className={styles.kpiStages}>
+        {/* Label widened 2026-12-08: this now counts Hold AND Dispute across
+            Stages 1-3, not Stage 1's holds alone. The `holdStage1` key name
+            is unchanged deliberately — renaming it would break every saved
+            view and the backend tally with it. */}
         <StatCard size="sm"
-          icon="lock" label="Hold · Stage 1" value={kpis.holdStage1 ?? '—'} loading={loading} tint="hold"
+          icon="lock" label="Hold / Dispute" value={kpis.holdStage1 ?? '—'} loading={loading} tint="hold"
           footnote={kpis.holdStage1 > 0 ? 'Paused' : undefined}
           active={stageFilter === 'hold'} onClick={() => toggleFilter('hold')}
         />
@@ -810,7 +837,10 @@ export function PipelineDashboard({ onOpenTab }) {
             user happens to be looking at. */}
         {!loading && !error && showSelectCol && selectedEntries.length > 0 && (
           <div className={styles.bulkBar}>
-            <span><span className={styles.bulkBarCount}>{selectedEntries.length}</span> selected</span>
+            <span>
+              <span className={styles.bulkBarCount}>{selectedEntries.length}</span> selected
+              {hiddenSelectedCount > 0 && ` (${hiddenSelectedCount} hidden by the current filter — all ${selectedEntries.length} will be submitted)`}
+            </span>
             {stageFilter === FINAL_BILLING_STAGE_KEY ? (
               <Button size="sm" variant="primary" onClick={() => setBulkStage5Open(true)}>Fill Stage 5 Form for all</Button>
             ) : (

@@ -100,8 +100,8 @@ export const saveSendBack = (containerNo, rowNum) =>
  *  eventually carry); the actual jump happens later, in the background, once
  *  that DO matches a real STAGE-8 movement. `rowNum`: see getStageDetail's
  *  doc comment. */
-export const saveMoveToStageClientToClientPending = (containerNo, { doNumber, newClientName, remarks, date, moveToStage, rowNum }) =>
-  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/move-to-stage/client-to-client-pending`, { doNumber, newClientName, remarks, date, moveToStage, rowNum })
+export const saveMoveToStageClientToClientPending = (containerNo, { doNumber, newClientName, remarks, date, moveToStage, proofFileUrl, proofPending, rowNum }) =>
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/move-to-stage/client-to-client-pending`, { doNumber, newClientName, remarks, date, moveToStage, proofFileUrl, proofPending, rowNum })
     .then((r) => r.data.message);
 
 /** GET /api/offlease/:containerNo/move-history — full Move To Stage / Send
@@ -110,19 +110,27 @@ export const getMoveHistory = (containerNo, leaseId) =>
   apiClient.get(`/offlease/${encodeURIComponent(containerNo)}/move-history`, leaseId ? { params: { leaseId } } : undefined)
     .then((r) => r.data.history || []);
 
-/** POST /api/offlease/:containerNo/hold — Stage 1 (Intimation) Hold: parks
- *  a still-pending record in Stage 1's own Hold view (GET ?stage=1&filter=hold)
- *  instead of the normal pending queue. Same row, no duplicate. `remarks`
- *  is optional free text (why it's on hold). `rowNum`: see getStageDetail's
- *  doc comment. */
-export const saveHold = (containerNo, remarks, rowNum) =>
-  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/hold`, { remarks, rowNum }).then((r) => r.data.message);
+/** POST /api/offlease/:containerNo/hold — Hold: parks a still-pending
+ *  record in its stage's Hold view (GET ?stage=<n>&filter=hold) instead of
+ *  the normal pending queue. Same row, no duplicate. `remarks` is optional
+ *  free text (why it's on hold). `stage` is the INTERNAL stage number and
+ *  is required from 2026-12-08, when Hold stopped being Stage 1's alone —
+ *  the server checks THAT stage's permission and refuses any stage outside
+ *  1/2/3. `rowNum`: see getStageDetail's doc comment. */
+export const saveHold = (containerNo, remarks, rowNum, stage) =>
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/hold`, { remarks, rowNum, stage }).then((r) => r.data.message);
+
+/** POST /api/offlease/:containerNo/dispute — Hold's sibling: same parking
+ *  behaviour and the same Hold view, recorded in its own columns so "held"
+ *  and "disputed" stay distinguishable. Stages 1-3 only. */
+export const saveDispute = (containerNo, remarks, rowNum, stage) =>
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/dispute`, { remarks, rowNum, stage }).then((r) => r.data.message);
 
 /** POST /api/offlease/:containerNo/hold/send-back — reverses an active
  *  Hold, returning the record to Stage 1's normal pending queue. `rowNum`:
  *  see getStageDetail's doc comment. */
-export const saveSendBackToStage1 = (containerNo, rowNum) =>
-  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/hold/send-back`, { rowNum }).then((r) => r.data.message);
+export const saveSendBackToStage1 = (containerNo, rowNum, stage) =>
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/hold/send-back`, { rowNum, stage }).then((r) => r.data.message);
 
 /** POST /api/offlease/:containerNo/reject/send-back — reverses a Rejected
  *  approval decision (Stage 1A/Approval), returning the record to Stage 1's

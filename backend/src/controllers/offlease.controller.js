@@ -260,9 +260,11 @@ export async function saveMoveToStage(req, res) {
  *  actual jump happens later, in the background, once the DO Number entered
  *  here matches a real STAGE-8 movement. */
 export async function saveMoveToStageClientToClientPending(req, res) {
-  const { doNumber, newClientName, remarks, date, moveToStage, rowNum } = req.body || {};
+  const { doNumber, newClientName, remarks, date, moveToStage, proofFileUrl, proofPending, rowNum } = req.body || {};
   const message = await offLeaseService.saveOffLeaseMoveToStageClientToClientPendingFast(
-    req.params.containerNo, { doNumber, newClientName, remarks, date, moveToStage }, req.user.email, rowNum
+    req.params.containerNo,
+    { doNumber, newClientName, remarks, date, moveToStage, proofFileUrl, proofPending },
+    req.user.email, rowNum
   );
   res.json({ message });
 }
@@ -282,12 +284,21 @@ export async function getMoveHistoryForContainer(req, res) {
   res.json({ history });
 }
 
-/** Stage 1 (Intimation) "Hold" — parks a still-pending record in Stage 1's
- *  own Hold view instead of the normal queue. Permission ('offlease1') is
- *  checked inside the service. */
+/** "Hold" — parks a still-pending record in its stage's Hold view instead
+ *  of the normal queue. Available on Stages 1-3 only (explicit scope
+ *  2026-12-08); `stage` is the INTERNAL stage number and both the
+ *  permission check and that restriction live in the service. */
 export async function saveHold(req, res) {
-  const { remarks, rowNum } = req.body || {};
-  const message = await offLeaseService.saveOffLeaseHoldFast(req.params.containerNo, req.user.email, remarks, rowNum);
+  const { remarks, rowNum, stage } = req.body || {};
+  const message = await offLeaseService.saveOffLeaseHoldFast(req.params.containerNo, req.user.email, remarks, rowNum, stage);
+  res.json({ message });
+}
+
+/** "Dispute" — the Hold sibling, same parking behaviour and same Hold
+ *  view, recorded in its own columns. See _isOnDispute's doc comment. */
+export async function saveDispute(req, res) {
+  const { remarks, rowNum, stage } = req.body || {};
+  const message = await offLeaseService.saveOffLeaseDisputeFast(req.params.containerNo, req.user.email, remarks, rowNum, stage);
   res.json({ message });
 }
 
@@ -309,11 +320,12 @@ export async function savePaymentDone(req, res) {
   res.json({ message });
 }
 
-/** Reverses an active Hold, sending the record back to Stage 1's normal
- *  queue. Permission ('offlease1') is checked inside the service. */
+/** Releases a parked record — Hold OR Dispute — back into its stage's
+ *  normal pending queue. `stage` is the INTERNAL stage number; the
+ *  permission check and the Stage 1-3 restriction live in the service. */
 export async function saveSendBackToStage1(req, res) {
-  const { rowNum } = req.body || {};
-  const message = await offLeaseService.saveOffLeaseSendBackToStage1Fast(req.params.containerNo, req.user.email, rowNum);
+  const { rowNum, stage } = req.body || {};
+  const message = await offLeaseService.saveOffLeaseSendBackToStage1Fast(req.params.containerNo, req.user.email, rowNum, stage);
   res.json({ message });
 }
 

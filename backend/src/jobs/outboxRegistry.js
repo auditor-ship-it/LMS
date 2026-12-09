@@ -9,16 +9,17 @@
  */
 import {
   saveOffLeaseStage, saveOffLeaseApprovalAction, saveOffLeaseMoveToStage, saveOffLeaseSendBack,
-  saveOffLeaseHold, saveOffLeaseSendBackToStage1, saveOffLeaseSendRejectedToStage1, saveOffLeaseVoucherRaised,
+  saveOffLeaseHold, saveOffLeaseDispute, saveOffLeaseSendBackToStage1, saveOffLeaseSendRejectedToStage1, saveOffLeaseVoucherRaised,
   saveOffLeaseSendBackFromApproval, addToOffLeaseTrackingSheetWrite, saveOffLeasePaymentDone,
   saveOffLeaseInspectionApprovalAction, saveOffLeaseFinalConfirmationAction, saveOffLeaseSendBackFromBilling,
   saveOffLeaseMoveToStageClientToClientPending, saveOffLeaseApprovalClientToClient, saveOffLeaseFinalConfirmationTable,
   relinkInspectionApprovalSheetWrite
 } from '../services/offlease.service.js';
-import { saveExpiryAction, completeDocumentStage, saveExpiryRemark, sendExpiryToPending, saveRenewalDraft, completeDocStage, decideRenewalApproval } from '../services/expiry.service.js';
+import { saveExpiryAction, completeDocumentStage, saveExpiryRemark, sendExpiryToPending, saveRenewalDraft, completeDocStage, decideRenewalApproval, decideRenewalSubmissionLogSheetWrite } from '../services/expiry.service.js';
 import { writeHistoryRowToSheet } from '../services/poAgreementHistory.service.js';
 import { writeStage3PendingTab } from '../services/offLeaseStagePendingTab.service.js';
 import { addOffLeaseRemarkSheetWrite, updateOffLeaseRemarkSheetWrite, deleteOffLeaseRemarkSheetWrite } from '../services/offleaseRemarks.service.js';
+import { addRenewRemarkSheetWrite, updateRenewRemarkSheetWrite, deleteRenewRemarkSheetWrite } from '../services/renewRemarks.service.js';
 import { decideRefundApproval, decideRefundSendBack, addRefundEntrySheetWrite } from '../services/refunds.service.js';
 import {
   saveVerifyAction, saveVerifyFollowUp, updateVerifyLeaseFields, updateLeasePeriod,
@@ -36,6 +37,7 @@ export const OUTBOX_REGISTRY = {
   'offlease.saveOffLeaseMoveToStage': saveOffLeaseMoveToStage,
   'offlease.saveOffLeaseSendBack': saveOffLeaseSendBack,
   'offlease.saveOffLeaseHold': saveOffLeaseHold,
+  'offlease.saveOffLeaseDispute': saveOffLeaseDispute,
   'offlease.saveOffLeaseSendBackToStage1': saveOffLeaseSendBackToStage1,
   'offlease.saveOffLeaseSendRejectedToStage1': saveOffLeaseSendRejectedToStage1,
   'offlease.saveOffLeaseVoucherRaised': saveOffLeaseVoucherRaised,
@@ -56,11 +58,15 @@ export const OUTBOX_REGISTRY = {
   'expiry.saveRenewalDraft': saveRenewalDraft,
   'expiry.completeDocStage': completeDocStage,
   'expiry.decideRenewalApproval': decideRenewalApproval,
+  'expiry.decideRenewalSubmissionLogSheetWrite': decideRenewalSubmissionLogSheetWrite,
   'poAgreementHistory.writeRowToSheet': writeHistoryRowToSheet,
   'offleaseStage3Tab.writeStage3PendingTab': writeStage3PendingTab,
   'offleaseRemarks.addOffLeaseRemarkSheetWrite': addOffLeaseRemarkSheetWrite,
   'offleaseRemarks.updateOffLeaseRemarkSheetWrite': updateOffLeaseRemarkSheetWrite,
   'offleaseRemarks.deleteOffLeaseRemarkSheetWrite': deleteOffLeaseRemarkSheetWrite,
+  'renewRemarks.addRenewRemarkSheetWrite': addRenewRemarkSheetWrite,
+  'renewRemarks.updateRenewRemarkSheetWrite': updateRenewRemarkSheetWrite,
+  'renewRemarks.deleteRenewRemarkSheetWrite': deleteRenewRemarkSheetWrite,
   'refunds.decideRefundApproval': decideRefundApproval,
   'refunds.decideRefundSendBack': decideRefundSendBack,
   'refunds.addRefundEntrySheetWrite': addRefundEntrySheetWrite,

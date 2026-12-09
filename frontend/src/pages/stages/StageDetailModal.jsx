@@ -9,11 +9,12 @@ import { LoadingState } from '../../components/ui/LoadingState.jsx';
 import { ErrorState } from '../../components/ui/ErrorState.jsx';
 import { RichTextEditor } from '../../components/ui/RichTextEditor.jsx';
 import { apiErrorMessage, apiQuotaRetrySeconds } from '../../shared/auth/index.js';
-import { fetchStageDetail, fetchCardEnrichment, fetchAgreementPoPdf, fetchNextLeaseId, fetchSdRefundsForContainer, submitStage, submitMoveToStage, submitMoveToStageClientToClientPending, submitSendBack, submitSendBackFromBilling, submitVoucherRaised, submitPaymentDone, submitHold } from '../../services/stage.service.js';
+import { fetchStageDetail, fetchCardEnrichment, fetchAgreementPoPdf, fetchNextLeaseId, fetchSdRefundsForContainer, submitStage, submitMoveToStage, submitMoveToStageClientToClientPending, submitSendBack, submitSendBackFromBilling, submitVoucherRaised, submitPaymentDone, submitHold, submitDispute } from '../../services/stage.service.js';
 import { lookupContainer, fetchRemarkThread, postRemark, editRemark, removeRemark, saveFinalConfirmationTableData } from '../../services/offLease.service.js';
 import { RejectModal } from '../offLease/RejectModal.jsx';
 import { GateOutPhotos } from '../offLease/GateOutPhotos.jsx';
 import { HoldModal } from './HoldModal.jsx';
+
 import { RefundSubmitForm } from '../refunds/RefundSubmitForm.jsx';
 import { exportLookupToPdf } from '../offLease/lookupExport.js';
 import { getOutstanding, getOffLeaseContainerDetail } from '../../api/offlease.api.js';
@@ -29,7 +30,7 @@ import { lazy, Suspense } from 'react';
    actually opened. */
 const Inspection3DView = lazy(() => import('./Inspection3DView.jsx').then((m) => ({ default: m.Inspection3DView })));
 import { BASE_FIELDS, STAGE_FIELDS, cabinExpectedQty, normaliseSize, sanitizeCabinAvailable, isFaultStatus, SOUND_STATUSES } from './stageFields.js';
-import { stageCaption } from '../../constants/stages.js';
+import { stageCaption, PARK_STAGES } from '../../constants/stages.js';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
 import styles from './StageDetailModal.module.css';
 
@@ -107,11 +108,13 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
   const [holdOpen, setHoldOpen] = useState(false);
   const [holdBusy, setHoldBusy] = useState(false);
   const [holdError, setHoldError] = useState('');
+  // 'hold' | 'dispute' — see StagePageBase's own holdMode comment.
+  const [holdMode, setHoldMode] = useState('hold');
   const handleHoldSubmit = async (remarks) => {
     setHoldBusy(true);
     setHoldError('');
     try {
-      await submitHold(containerNo, remarks, rowNum);
+      await (holdMode === 'dispute' ? submitDispute : submitHold)(containerNo, remarks, rowNum, stageNumber);
       setHoldOpen(false);
       onSaved?.();
       onClose();
@@ -1233,10 +1236,31 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
                     Send Back to Stage 1
                   </Button>
                 )}
-                {!readOnly && stageNumber === 1 && !data?._skipped && canAct('offlease1') && (
-                  <Button type="button" variant="secondary" disabled={busy} onClick={() => setHoldOpen(true)}>
-                    Hold
-                  </Button>
+                {/* Hold / Dispute — Stages 1-3 only (explicit scope
+                    2026-12-08, "OFFLEASE MAI STGE 1 SE STGE 3 TAK BAS").
+                    Permission is this stage's own, not offlease1's: a Stage
+                    2 user parks a Stage 2 record.
+                    NOT gated on !readOnly (reported 2026-12-09, buttons
+                    missing on Stage 2): these annotate the record rather
+                    than edit the stage's fields, and Stage 2 is read-only
+                    precisely because it HAS no fields of its own — the same
+                    reason Move To Stage is offered there regardless. The
+                    permission check below is what actually guards this. */}
+                {PARK_STAGES.has(stageNumber) && !data?._skipped && canAct(`offlease${stageNumber}`) && (
+                  <>
+                    <Button
+                      type="button" variant="secondary" disabled={busy}
+                      onClick={() => { setHoldMode('hold'); setHoldError(''); setHoldOpen(true); }}
+                    >
+                      Hold
+                    </Button>
+                    <Button
+                      type="button" variant="secondary" disabled={busy}
+                      onClick={() => { setHoldMode('dispute'); setHoldError(''); setHoldOpen(true); }}
+                    >
+                      Dispute
+                    </Button>
+                  </>
                 )}
                 {/* visibleFields, not the raw fields array — explicit case
                     2026-10-03: Stage 7 (Payment Status)'s only field (UTR
@@ -2434,6 +2458,34 @@ const MOVE_JUMP_TARGET_OPTIONS = [
  * Both mirrored server-side in _skipsStage8Gate/_prepareMoveToStage.
  * Client Scope/Client to Client are unaffected.
  */
+/**
+ * The one-line answer to "did my file actually upload?" — explicit request
+ * 2026-12-09 ("jab file upload hota hai tho success hona chhaiye hai").
+ * The file field's own green state says "attached"; this says what
+ * happened, including the case the field cannot show: Drive was
+ * rate-limited and the background worker now owns the file, which is a
+ * success for the user even though no URL exists yet.
+ */
+function ProofStatus({ busy, url, queued, error }) {
+  if (busy) return <p className={styles.sectionHint}>Uploading file…</p>;
+  if (error) return <p className={styles.error}>File did not upload: {error}</p>;
+  if (url) {
+    return (
+      <p className={styles.sectionHint}>
+        ✓ File uploaded — <a href={url} target="_blank" rel="noreferrer">open</a>
+      </p>
+    );
+  }
+  if (queued) {
+    return (
+      <p className={styles.sectionHint}>
+        ✓ File received — Google Drive is busy right now, so it will finish uploading on its own and attach itself to this record.
+      </p>
+    );
+  }
+  return null;
+}
+
 function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound, doFetched, alreadyMoved, ctcPending, onMoved }) {
   const [reason, setReason] = useState('');
   const [newClientName, setNewClientName] = useState('');
@@ -2443,13 +2495,55 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
   const [remarks, setRemarks] = useState('');
   const [date, setDate] = useState('');
   const [moveToStage, setMoveToStage] = useState('');
-  // Reason = "Purchased" only — explicit request 2026-10-30. proofFile holds
+  // Offered on EVERY reason since 2026-12-09 ("sab file mai de do haa yah
+  // wala") — Purchased-only when first added 2026-10-30, then Location
+  // Change too. Required for Purchased alone; optional elsewhere. One piece
+  // of state serves all of them because only one reason is ever selected.
+  // proofFile holds
   // the SAME {base64Data, mimeType, fileName} payload shape the outer form's
   // own pendingFiles does (FileFieldInput's onFile), uploaded at submit time
   // via uploadStageFile — this section has no pendingFiles plumbing of its
   // own from the parent, so it manages this one file locally instead.
   const [newOrderNo, setNewOrderNo] = useState('');
   const [proofFile, setProofFile] = useState(null);
+  /* UPLOAD-ON-PICK — explicit request 2026-12-09, asked twice ("jab file
+     upload hota hai tho success hona chhaiye hai"). The file used to be
+     held in the browser until Submit, so the field could only ever say
+     "uploads when you save" and the user got no confirmation that the file
+     itself was good. Now it goes to Drive the moment it is chosen and the
+     field flips to its green "attached" state.
+
+     `proofUrl` holding a real Drive URL is what FileFieldInput reads as
+     done; `proofQueued` means Drive was rate-limited and the background
+     worker has it (see uploadStageFile's attach target) — still a success
+     from the user's point of view, just not instant.
+
+     Trade-off, accepted deliberately: a file picked and then abandoned
+     leaves an unused file in the Drive folder. That already happened on
+     every failed submit before this, and an orphan is cheaper than a user
+     unable to tell whether their proof was accepted. */
+  const [proofUrl, setProofUrl] = useState('');
+  const [proofQueued, setProofQueued] = useState(false);
+  const [proofBusy, setProofBusy] = useState(false);
+  const [proofError, setProofError] = useState('');
+
+  const handleProofPick = async (file) => {
+    setProofFile(file);
+    setProofUrl('');
+    setProofQueued(false);
+    setProofError('');
+    if (!file) return;
+    setProofBusy(true);
+    try {
+      const url = await uploadStageFile(file, { attach: 'offleaseMoveProof', field: 'proofFile', rowNum });
+      if (url) setProofUrl(url);
+      else setProofQueued(true); // Drive quota — the retry worker owns it now
+    } catch (e) {
+      setProofError(apiErrorMessage(e));
+    } finally {
+      setProofBusy(false);
+    }
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(null); // { label } once moved or saved as pending
@@ -2529,6 +2623,18 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
     const target = MOVE_JUMP_TARGET_OPTIONS.find((o) => o.value === moveToStage);
     const destLabel = target?.label || `Stage ${moveToStage}`;
 
+    /* The file field is shared by every reason since 2026-12-09, so these
+       two checks are too. Submitting mid-upload would send proofUrl='' with
+       proofPending=true and hand a file the worker is about to finish to
+       the retry queue instead; submitting after a failed upload would file
+       the move with paperwork the user believes is attached. Purchased adds
+       its own "a file is mandatory" check below — these two only say "the
+       file you DID pick is not ready yet". */
+    if (proofBusy) { setError('Wait for the file to finish uploading.'); return; }
+    if (proofError) { setError(`File did not upload: ${proofError}`); return; }
+    // Attached on every reason's payload below — see handleProofPick.
+    const proofArgs = { proofFileUrl: proofUrl, proofPending: !proofUrl && !!proofFile };
+
     if (reason === 'Purchased') {
       const orderNo = newOrderNo.trim();
       if (!orderNo) { setError('New Order No is required.'); return; }
@@ -2543,20 +2649,18 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
            away. The destination is named, not numbered: 'offleaseMoveProof'
            resolves to OL_MOVE_PROOF_FILE_COL inside upload.controller.js,
            so the real column never travels through the browser. */
-        const proofFileUrl = await uploadStageFile(proofFile, {
-          attach: 'offleaseMoveProof', field: 'proofFile', rowNum
-        });
-        /* No URL means the upload was queued, not lost. Go ahead with the
-           move and let that worker fill the proof cell in when Drive
-           accepts — a rate-limited Drive should delay the paperwork, not
-           block the sale. */
+        /* Already uploaded when the file was picked (see handleProofPick).
+           An empty proofUrl here means Drive was rate-limited and the
+           retry worker holds it — go ahead with the move and let that
+           worker fill the proof cell in when Drive accepts. A rate-limited
+           Drive should delay the paperwork, not block the sale. */
         await submitMoveToStage(containerNo, {
           reason, remarks: remarks.trim(), date, moveToStage: '5', newOrderNo: orderNo,
-          proofFileUrl: proofFileUrl || '', proofPending: !proofFileUrl, rowNum
+          proofFileUrl: proofUrl, proofPending: !proofUrl, rowNum
         });
         setDone({
           label: `Purchased (Order No ${orderNo}) — moved directly to Stage 4.5 – Final Confirmation`
-            + (proofFileUrl ? '' : ' · proof upload queued, it will attach itself shortly')
+            + (proofUrl ? '' : ' · proof upload queued, it will attach itself shortly')
         });
       } catch (e) {
         setError(apiErrorMessage(e));
@@ -2573,8 +2677,14 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
       if (!doNo) { setError('DO Number is required.'); return; }
       setBusy(true);
       try {
-        await submitMoveToStageClientToClientPending(containerNo, { doNumber: doNo, newClientName: name, remarks: remarks.trim(), date, moveToStage, rowNum });
-        setDone({ label: `Client to Client (${name}) — saved as pending, awaiting STAGE-8 confirmation for DO ${doNo}` });
+        /* The optional file rides along on the DRAFT. It is stored right
+           away and survives the background finalize untouched — see
+           _prepareCtcPending and _moveColumnValues on the backend. */
+        await submitMoveToStageClientToClientPending(containerNo, { doNumber: doNo, newClientName: name, remarks: remarks.trim(), date, moveToStage, ...proofArgs, rowNum });
+        setDone({
+          label: `Client to Client (${name}) — saved as pending, awaiting STAGE-8 confirmation for DO ${doNo}`
+            + (proofArgs.proofPending ? ' · file upload queued, it will attach itself shortly' : '')
+        });
       } catch (e) {
         setError(apiErrorMessage(e));
       } finally {
@@ -2583,14 +2693,29 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
       return;
     }
 
-    const payload = { reason, remarks: remarks.trim(), date, moveToStage, rowNum };
+    const payload = { reason, remarks: remarks.trim(), date, moveToStage, ...proofArgs, rowNum };
     let successLabel = '';
     if (reason === 'Location Change') {
-      /* Remarks only — no scope, no comment/type, no date. destLabel is not
-         used: it resolves '5' to "Stage 5 – Final Billing", which is the
-         jump target but NOT where this reason stops. */
-      successLabel = 'Location Change — moved to Stage 4.5 – Final Confirmation';
-    } else if (reason === 'Client Scope') {
+      /* Remarks + an OPTIONAL file. destLabel is not used: it resolves '5'
+         to "Stage 5 – Final Billing", which is the jump target but NOT
+         where this reason stops. The upload mirrors Purchased exactly,
+         attach target included, so a Drive quota outage defers the file
+         rather than failing the move — see that branch's own comment. */
+      setBusy(true);
+      try {
+        await submitMoveToStage(containerNo, payload);
+        setDone({
+          label: 'Location Change — moved to Stage 4.5 – Final Confirmation'
+            + (proofArgs.proofPending ? ' · file upload queued, it will attach itself shortly' : '')
+        });
+      } catch (e) {
+        setError(apiErrorMessage(e));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    if (reason === 'Client Scope') {
       const scope = clientScope.trim();
       if (!scope) { setError('Scope is required.'); return; }
       payload.clientScope = scope;
@@ -2600,6 +2725,8 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
       payload.commentType = ct;
       successLabel = ct ? `Other (${ct}) — moved directly to ${destLabel}` : `Other — moved directly to ${destLabel}`;
     }
+
+    if (proofArgs.proofPending) successLabel += ' · file upload queued, it will attach itself shortly';
 
     setBusy(true);
     try {
@@ -2700,21 +2827,40 @@ function MoveToStageSection({ containerNo, rowNum, canMove, fmsChecked, fmsFound
           />
         )}
         {isPurchased && (
+          <Field
+            field={{ key: 'newOrderNo', label: 'New Order No', type: 'text', required: true }}
+            value={newOrderNo}
+            onChange={setNewOrderNo}
+            disabled={locked}
+          />
+        )}
+        {/* ONE file field, shared by every reason — explicit request
+            2026-12-09 ("sab file mai de do haa yah wala", sent with a
+            screenshot of this exact field under Purchased). It used to
+            exist only for Purchased and Location Change, so a Client to
+            Client handover note or an "Other" mail approval had nowhere
+            to go. Required for Purchased alone; optional everywhere else,
+            because only a sale genuinely cannot be recorded without its
+            paperwork. Backed by the single OL_MOVE_PROOF_FILE_COL for all
+            reasons, which is safe: a row carries at most one move.
+            `value` is the real Drive URL once uploaded — that is what
+            flips the field to its green "attached" state. */}
+        {reason && (
           <>
             <Field
-              field={{ key: 'newOrderNo', label: 'New Order No', type: 'text', required: true }}
-              value={newOrderNo}
-              onChange={setNewOrderNo}
-              disabled={locked}
-            />
-            <Field
-              field={{ key: 'proofFile', label: 'Proof (Invoice / Sale Confirmation)', type: 'file', required: true }}
-              value=""
-              pendingFile={proofFile}
-              onFile={setProofFile}
+              field={{
+                key: 'proofFile',
+                label: isPurchased ? 'Proof (Invoice / Sale Confirmation)' : 'File (optional)',
+                type: 'file',
+                required: isPurchased
+              }}
+              value={proofUrl}
+              pendingFile={proofUrl ? null : proofFile}
+              onFile={handleProofPick}
               onChange={() => {}}
-              disabled={locked}
+              disabled={locked || proofBusy}
             />
+            <ProofStatus busy={proofBusy} url={proofUrl} queued={proofQueued} error={proofError} />
           </>
         )}
         {reason && (
@@ -3481,7 +3627,7 @@ function FileFieldInput({ value, pendingFileName, onFile, disabled }) {
         {state === 'pending' && (
           <>
             <span className={styles.dropName}>{pendingFileName}</span>
-            <span className={styles.dropHint}>Not saved yet</span>
+            <span className={styles.dropHint}>Uploads when you save</span>
           </>
         )}
         {state === 'done' && (
@@ -3560,7 +3706,7 @@ function ImageFieldInput({ value, pendingFile, onFile, disabled }) {
         <Icon name={state === 'done' ? 'check' : 'upload'} className={styles.dropIcon} />
         <span className={styles.dropText}>
           {state === 'busy' && 'Reading…'}
-          {state === 'pending' && (<><span className={styles.dropName}>{pendingFile.fileName}</span><span className={styles.dropHint}>Not saved yet</span></>)}
+          {state === 'pending' && (<><span className={styles.dropName}>{pendingFile.fileName}</span><span className={styles.dropHint}>Uploads when you save</span></>)}
           {state === 'done' && (<><span className={styles.dropName}>Photo attached</span><span className={styles.dropHint}>Click to replace</span></>)}
           {state === 'empty' && (<><span className={styles.dropName}>Upload</span><span className={styles.dropHint}>or drop a photo</span></>)}
         </span>
@@ -3643,7 +3789,7 @@ function ImagesToPdfFieldInput({ value, pendingFileName, onFile, disabled }) {
         {state === 'pending' && (
           <>
             <span className={styles.dropName}>{pendingFileName}</span>
-            <span className={styles.dropHint}>Not saved yet</span>
+            <span className={styles.dropHint}>Uploads when you save</span>
           </>
         )}
         {state === 'done' && (

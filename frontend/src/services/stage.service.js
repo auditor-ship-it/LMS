@@ -1,6 +1,6 @@
 import {
   getStageData, getStageDetail, getCardEnrichment, getAgreementPoPdf, saveStage, getNextLeaseId, saveMoveToStage, saveMoveToStageClientToClientPending, saveSendBack, getMoveHistory,
-  saveHold, saveSendBackToStage1, saveSendRejectedToStage1, saveSendBackFromBilling, getSdRefundsForContainer, saveVoucherRaised, savePaymentDone,
+  saveHold, saveDispute, saveSendBackToStage1, saveSendRejectedToStage1, saveSendBackFromBilling, getSdRefundsForContainer, saveVoucherRaised, savePaymentDone,
   getGateOutPhotos, getGateOutFileBlob
 } from '../api/stage.api.js';
 import { invalidate } from '../shared/dataBus.js';
@@ -62,13 +62,18 @@ export async function submitSendBack(containerNo, rowNum) {
 export async function fetchMoveHistory(containerNo, leaseId) {
   return getMoveHistory(containerNo, leaseId);
 }
-export async function submitHold(containerNo, remarks, rowNum) {
-  const res = await saveHold(containerNo, remarks, rowNum);
+export async function submitHold(containerNo, remarks, rowNum, stage) {
+  const res = await saveHold(containerNo, remarks, rowNum, stage);
   invalidate('off-lease');
   return res;
 }
-export async function submitSendBackToStage1(containerNo, rowNum) {
-  const res = await saveSendBackToStage1(containerNo, rowNum);
+export async function submitDispute(containerNo, remarks, rowNum, stage) {
+  const res = await saveDispute(containerNo, remarks, rowNum, stage);
+  invalidate('off-lease');
+  return res;
+}
+export async function submitSendBackToStage1(containerNo, rowNum, stage) {
+  const res = await saveSendBackToStage1(containerNo, rowNum, stage);
   invalidate('off-lease');
   return res;
 }

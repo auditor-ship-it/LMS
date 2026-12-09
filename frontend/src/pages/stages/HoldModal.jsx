@@ -3,11 +3,21 @@ import { Modal, Button } from '../../components/ui/index.js';
 import styles from './HoldModal.module.css';
 
 /**
- * Stage 1 (Intimation) "Hold" confirmation — an optional Remarks/Comment
- * field captured before the record is actually parked. Submits via
- * StagePageBase's handleHold, which calls submitHold(containerNo, remarks).
+ * "Hold" / "Dispute" confirmation — an optional Remarks/Comment field
+ * captured before the record is actually parked. Submits via
+ * StagePageBase's handleHold, which calls submitHold/submitDispute.
+ *
+ * `mode` ('hold' | 'dispute', default 'hold') only changes the wording —
+ * explicit request 2026-12-08 put Dispute alongside Hold on Stages 1-3,
+ * and the two capture exactly the same thing from the user, so one modal
+ * serves both rather than a near-identical copy that would drift.
  */
-export function HoldModal({ open, item, submitting, error, onClose, onSubmit }) {
+const MODE_TEXT = {
+  hold: { title: 'Hold Record', submit: 'Move to Hold', placeholder: 'Why is this record on hold? (optional)' },
+  dispute: { title: 'Dispute Record', submit: 'Mark Disputed', placeholder: 'What is disputed? (optional)' }
+};
+
+export function HoldModal({ open, item, submitting, error, onClose, onSubmit, mode = 'hold' }) {
   const [remarks, setRemarks] = useState('');
 
   useEffect(() => {
@@ -15,6 +25,7 @@ export function HoldModal({ open, item, submitting, error, onClose, onSubmit }) 
   }, [open, item]);
 
   if (!item) return null;
+  const text = MODE_TEXT[mode] || MODE_TEXT.hold;
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -22,7 +33,7 @@ export function HoldModal({ open, item, submitting, error, onClose, onSubmit }) 
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Hold Record" width="440px">
+    <Modal open={open} onClose={onClose} title={text.title} width="440px">
       <form onSubmit={handleSubmit} className={styles.form}>
         <label className={styles.field}>
           <span className={styles.label}>Container</span>
@@ -34,7 +45,7 @@ export function HoldModal({ open, item, submitting, error, onClose, onSubmit }) 
             rows={3}
             value={remarks}
             onChange={(e) => setRemarks(e.target.value)}
-            placeholder="Why is this record on hold? (optional)"
+            placeholder={text.placeholder}
             autoFocus
           />
         </label>
@@ -43,7 +54,7 @@ export function HoldModal({ open, item, submitting, error, onClose, onSubmit }) 
 
         <div className={styles.footer}>
           <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>Cancel</Button>
-          <Button type="submit" variant="primary" loading={submitting}>Move to Hold</Button>
+          <Button type="submit" variant="primary" loading={submitting}>{text.submit}</Button>
         </div>
       </form>
     </Modal>
