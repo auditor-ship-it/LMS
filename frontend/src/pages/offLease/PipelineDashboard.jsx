@@ -9,14 +9,13 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue.js';
 import { fetchOffLeaseDashboard } from '../../services/offLease.service.js';
 import { fetchMyTasks } from '../../services/myTask.service.js';
 import { fetchRefunds } from '../../services/refunds.service.js';
-import { getOffLeaseTatReport } from '../../api/offlease.api.js';
+import { getOffLeaseTatReport, stampBillingMultiple } from '../../api/offlease.api.js';
 import { usePermission } from '../../hooks/usePermission.js';
 import { STAGES } from '../../constants/stages.js';
 import { ROUTES } from '../../constants/routes.js';
 import { toDate } from '../../utils/formatDateTime.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
 import { submitStage } from '../../services/stage.service.js';
-import { uploadStageFile } from '../../services/upload.service.js';
 import { settleSequentially, describeBulkFailures } from '../../utils/bulkRenewalSubmit.js';
 import { STAGE_FIELDS } from '../stages/stageFields.js';
 import { BulkStage5Modal } from '../stages/BulkStage5Modal.jsx';
@@ -252,6 +251,13 @@ export function PipelineDashboard({ onOpenTab }) {
   const [bulkStage5Open, setBulkStage5Open] = useState(false);
   const [bulkStage5Busy, setBulkStage5Busy] = useState(false);
   const [bulkStage5Error, setBulkStage5Error] = useState('');
+  /* Files the upload endpoint could not push to Drive straight away (quota)
+     and queued server-side instead. The save still succeeds and the worker
+     patches the real URL into every selected row within ~30s, but the user
+     has to be TOLD — the 2026-12-09 report ("drive mai bhi file upload hua
+     mango and ssheet pe kyu nahi save ho rahe hai") went unnoticed for
+     exactly as long as this was silent. */
+  const [bulkStage5Queued, setBulkStage5Queued] = useState('');
   const showSelectCol = stageFilter === SD_REFUNDS_STAGE_KEY || stageFilter === FINAL_BILLING_STAGE_KEY;
   useEffect(() => { if (!showSelectCol) setSelectedKeys(new Set()); }, [showSelectCol]);
 
@@ -416,7 +422,15 @@ export function PipelineDashboard({ onOpenTab }) {
     /* Every space-separated word must match somewhere in the record, in any
        order ("draeger vasai", "hnku 6063239", "reefer dahanu"). Matches the
        fields shown on the row, not just container / client / lease. */
-    const words = term.split(/s+/).filter(Boolean);
+    /* `\s+`, NOT `s+` — BUG FOUND AND FIXED 2026-12-09 (live report:
+       "dsv srech kar raha hu tho find kar raa hai d dala tho bas uni d ke
+       sab dikhe"). The backslash was missing, so this split on the LETTER
+       "s" instead of on whitespace: "dsv" became ["d", "v"] and the filter
+       below kept every record containing a "d" AND a "v" — which is almost
+       all of them ("Pvt.Ltd", "PVT LTD", "Private Limited" all match).
+       Searching DSV returned 23 unrelated rows. Any term containing an "s"
+       was affected, not just this one. */
+    const words = term.split(/\s+/).filter(Boolean);
     return out.filter((it) => {
       const hay = SEARCH_FIELDS.map((k) => String(it[k] ?? '')).join(' ').toLowerCase();
       return words.every((w) => hay.includes(w));
@@ -477,10 +491,30 @@ export function PipelineDashboard({ onOpenTab }) {
     setStageFilter((cur) => (cur === key ? null : key));
   };
   const toggleGroupFilter = (key) => { setStageFilter(null); setGroupFilter((cur) => (cur === key ? null : key)); };
+  /* Ticking a container that carries a "Billing multiple" batch code ticks
+     its WHOLE group, and unticking it unticks the group — explicit request
+     2026-12-09 ("tho woh sab automatically slect ho jayega"). Containers
+     submitted together in one bulk form are a billing unit, and splitting
+     one by accident is exactly the failure that lost SJKU4000104/
+     TITU9930006 earlier today.
+
+     Resolved against `items`, never `filtered`, for the same reason
+     selectedEntries is (see its own comment below): a group member hidden
+     by the current search must still be picked up, otherwise "select the
+     group" would quietly mean "select the visible part of the group".
+
+     A row with no code behaves exactly as before. */
   const toggleRowSelected = (key) => {
+    const hit = items.find((it) => `${it.leaseId || ''}-${it.container}` === key);
+    const code = (hit?.billingMultiple || '').trim();
+    const groupKeys = code
+      ? items.filter((it) => (it.billingMultiple || '').trim() === code)
+        .map((it) => `${it.leaseId || ''}-${it.container}`)
+      : [key];
     setSelectedKeys((cur) => {
       const next = new Set(cur);
-      if (next.has(key)) next.delete(key); else next.add(key);
+      if (next.has(key)) groupKeys.forEach((k) => next.delete(k));
+      else groupKeys.forEach((k) => next.add(k));
       return next;
     });
   };
@@ -506,7 +540,15 @@ export function PipelineDashboard({ onOpenTab }) {
   const selectedEntries = items
     .map((it) => ({ key: `${it.leaseId || ''}-${it.container}`, it }))
     .filter(({ key }) => selectedKeys.has(key))
-    .map(({ it }) => ({ container: it.container, clientName: it.clientName, leaseId: it.leaseId, rowNum: it._rowNum }));
+    .map(({ it }) => ({
+      container: it.container,
+      clientName: it.clientName,
+      leaseId: it.leaseId,
+      rowNum: it._rowNum,
+      // Carried through so both bulk forms can show which batch each
+      // container already belongs to (request 2026-12-09).
+      billingMultiple: (it.billingMultiple || '').trim()
+    }));
   /* How many of those are hidden by the current search/Month/Sale Person —
      surfaced in the bulk bar so "3 selected" can never again mean "1 will
      actually be submitted" without the user being told. */
@@ -519,20 +561,49 @@ export function PipelineDashboard({ onOpenTab }) {
    * page's own bulk-fill handler uses), then settleSequentially submits one
    * at a time so the shared Google Sheets write-burst quota isn't tripped by
    * firing them all in parallel. */
-  const handleBulkStage5Submit = async ({ values, pendingFiles }) => {
+  const handleBulkStage5Submit = async ({ values, queuedFiles = [] }) => {
     setBulkStage5Busy(true);
     setBulkStage5Error('');
+    setBulkStage5Queued('');
     try {
-      const fileKeys = Object.keys(pendingFiles);
-      const uploaded = {};
-      for (const key of fileKeys) uploaded[key] = await uploadStageFile(pendingFiles[key]);
-      const payload = { ...values, ...uploaded };
+      /* `values` already carries the Drive URLs: BulkStage5Modal uploads
+         each file the moment it is picked (explicit request 2026-12-09,
+         "it should upload as soon as i upload there") rather than deferring
+         to this handler, and passes `attach`/`field`/`rowNums` so a
+         quota-delayed file still attaches itself to every selected row.
+         A file still queued is OMITTED from `values` by the modal, never
+         sent as '' — writing a blank here could wipe a link the retry
+         worker had already filled in. */
+      const payload = values;
       const results = await settleSequentially(selectedEntries, (en) => submitStage(en.container, 5, payload, en.rowNum));
       const failures = describeBulkFailures(results, selectedEntries.map((en) => ({ row: [en.container] })), 'submitted', apiErrorMessage);
       if (failures) {
         setBulkStage5Error(failures);
         return;
       }
+      /* One shared "Billing multiple" code across the whole batch — explicit
+         request 2026-12-09 ("stage 5 mai multiple kiya na tho b0003 unique
+         id sab mai aayega haa pls yah har baar ab kar na"). Stamped AFTER
+         the saves, not during: each container is its own request, so minting
+         inside the save would give N different codes. Best-effort — the
+         billing data is already saved and a missing group code must never
+         be reported as a failed submission. */
+      if (selectedEntries.length > 1) {
+        try {
+          await stampBillingMultiple(
+            selectedEntries.map((en) => en.container),
+            selectedEntries.map((en) => en.leaseId || '')
+          );
+        } catch (e) {
+          console.error('[BULK-STAGE5] batch code not stamped:', e);
+        }
+      }
+
+      setBulkStage5Queued(queuedFiles.length
+        ? `${queuedFiles.join(', ')} — Drive was busy, so ${queuedFiles.length === 1 ? 'this file is' : 'these files are'} queued. `
+          + `${queuedFiles.length === 1 ? 'Its link' : 'Their links'} will attach to all `
+          + `${selectedEntries.length} container${selectedEntries.length === 1 ? '' : 's'} automatically within a minute — no need to re-upload.`
+        : '');
       setSelectedKeys(new Set());
       setBulkStage5Open(false);
       reload();
@@ -835,6 +906,13 @@ export function PipelineDashboard({ onOpenTab }) {
             column) and this bar is the one shared trigger for filling the
             form against everything currently checked, in whichever view the
             user happens to be looking at. */}
+        {bulkStage5Queued && (
+          <div className={styles.queuedNotice}>
+            <span>{bulkStage5Queued}</span>
+            <Button size="sm" variant="secondary" onClick={() => setBulkStage5Queued('')}>Dismiss</Button>
+          </div>
+        )}
+
         {!loading && !error && showSelectCol && selectedEntries.length > 0 && (
           <div className={styles.bulkBar}>
             <span>
@@ -995,7 +1073,7 @@ export function PipelineDashboard({ onOpenTab }) {
 
       <BulkStage5Modal
         open={bulkStage5Open && selectedEntries.length > 0}
-        items={selectedEntries.map((en) => ({ containerNo: en.container, rowNum: en.rowNum }))}
+        items={selectedEntries.map((en) => ({ containerNo: en.container, rowNum: en.rowNum, billingMultiple: en.billingMultiple }))}
         submitting={bulkStage5Busy}
         error={bulkStage5Error}
         onClose={() => { setBulkStage5Open(false); setBulkStage5Error(''); }}

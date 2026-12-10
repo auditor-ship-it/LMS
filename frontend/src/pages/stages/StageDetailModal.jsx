@@ -551,7 +551,14 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
 
     for (const f of visibleFields) {
       if (!f.required) continue;
-      const hasValue = (f.type === 'file' || f.type === 'image') ? (values[f.key] || pendingFiles[f.key]) : String(values[f.key] ?? '').trim();
+      /* 'imagesToPdf' belongs with the file types here: it also parks its
+         payload in pendingFiles until submit. It passed the check anyway,
+         but only incidentally — onFile happens to mirror the chosen file's
+         NAME into values, so the string branch below saw something. Naming
+         it explicitly means Stage 1's now-required Container Photos cannot
+         start silently passing or failing if that mirroring ever changes. */
+      const isFileField = f.type === 'file' || f.type === 'image' || f.type === 'imagesToPdf';
+      const hasValue = isFileField ? (values[f.key] || pendingFiles[f.key]) : String(values[f.key] ?? '').trim();
       if (!hasValue) {
         setSaveError(`"${f.label}" is required`);
         return;
@@ -2466,7 +2473,11 @@ const MOVE_JUMP_TARGET_OPTIONS = [
  * rate-limited and the background worker now owns the file, which is a
  * success for the user even though no URL exists yet.
  */
-function ProofStatus({ busy, url, queued, error }) {
+/* Exported so BulkStage5Modal can show the same four states for its own
+   upload-on-pick file fields — the wording and ordering of these states is
+   the agreed convention for every immediate upload in the app, and a second
+   hand-written copy would drift from it. */
+export function ProofStatus({ busy, url, queued, error }) {
   if (busy) return <p className={styles.sectionHint}>Uploading file…</p>;
   if (error) return <p className={styles.error}>File did not upload: {error}</p>;
   if (url) {

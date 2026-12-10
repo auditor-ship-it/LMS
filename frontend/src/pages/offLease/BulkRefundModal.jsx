@@ -55,6 +55,11 @@ export function BulkRefundModal({ entries, onClose, onSubmitted }) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [sdAmountAutoFilled, setSdAmountAutoFilled] = useState(false);
+  const [amountToPayAutoFilled, setAmountToPayAutoFilled] = useState(false);
+  /* How many of the selected containers were folded into a batch they share
+     with another, rather than added again — drives the hint explaining why
+     the totals are smaller than "one amount per container". */
+  const [batchCollapsed, setBatchCollapsed] = useState(0);
 
   /* Explicit report 2026-11-17 ("yah sd amount yah sab fetch kyu nahi ho
    * raha hai" — screenshotted on a 2-container bulk refund, Vendor Name
@@ -77,17 +82,67 @@ export function BulkRefundModal({ entries, onClose, onSubmitted }) {
       const amounts = await Promise.all(entries.map(async (en) => {
         try {
           const detail = await fetchStageDetail(en.container, SD_REFUNDS_STAGE, en.rowNum);
-          const n = Number(String(detail?._stage5Data?.securityDepositAmount ?? '').trim());
-          return Number.isFinite(n) ? n : 0;
+          const num = (v) => {
+            const n = Number(String(v ?? '').replace(/[^0-9.-]/g, '').trim());
+            return Number.isFinite(n) ? n : 0;
+          };
+          return {
+            code: (en.billingMultiple || '').trim(),
+            deposit: num(detail?._stage5Data?.securityDepositAmount),
+            /* "SD Amount to be Refunded" — explicit request 2026-12-09 ("sd
+               amount mai hai na automaticlly yah fethc hona chhaiye hai"),
+               pointing at Stage 5's "Final Payable Amount (post adjustment,
+               if any)". That is the post-adjustment figure, which is what
+               actually gets refunded; Stage 5's own col_416 "SD Refund
+               Amount to Pay" is deliberately NOT used — its doc comment
+               states it is a standalone field, explicitly not linked to the
+               SD Refunds module's own Amount to Pay. */
+            payable: num(detail?._stage5Data?.finalPayableAmount)
+          };
         } catch (e) {
-          return 0; // One container's lookup failing must not block the rest.
+          return { code: '', deposit: 0, payable: 0 }; // One container's lookup failing must not block the rest.
         }
       }));
       if (cancelled) return;
-      const total = amounts.reduce((s, n) => s + n, 0);
+
+      /* COUNT EACH BILLING BATCH ONCE — explicit request 2026-12-09 ("pls
+         unique id karo na fir ek hi amount aayega ek hi entry ka", after
+         seeing 898660 summed into 2,695,980 across three containers).
+
+         A bulk Stage 5 submission writes the SAME figures to every container
+         it covers (one form, one set of values — it replicates, it does not
+         split). So when several of the containers selected here belong to
+         one batch, their Final Payable / Security Deposit cells all hold the
+         same single amount, and adding them up multiplies one real figure by
+         the size of the batch. Confirmed live on SJKU4000104 / TITU9930006 /
+         TITU9930069: identical 900000, identical 898660, even the identical
+         Ledger URL on all three rows.
+
+         Keyed on the batch code, NOT on equal values: two containers can
+         legitimately carry the same deposit without being one bill, and
+         collapsing those would under-count a genuine total. A container with
+         no code is always counted on its own, exactly as before. */
+      const seenCodes = new Set();
+      let total = 0;
+      let payableTotal = 0;
+      let collapsed = 0;
+      for (const a of amounts) {
+        if (a.code) {
+          if (seenCodes.has(a.code)) { collapsed++; continue; }
+          seenCodes.add(a.code);
+        }
+        total += a.deposit;
+        payableTotal += a.payable;
+      }
+      setBatchCollapsed(collapsed);
       if (total > 0) {
         setInvoiceAmount((cur) => (cur.trim() === '' ? String(total) : cur));
         setSdAmountAutoFilled(true);
+      }
+      // Same "never clobber what the user already typed" rule as SD Amount.
+      if (payableTotal > 0) {
+        setAmountToPay((cur) => (cur.trim() === '' ? String(payableTotal) : cur));
+        setAmountToPayAutoFilled(true);
       }
     })();
     return () => { cancelled = true; };
@@ -150,6 +205,15 @@ export function BulkRefundModal({ entries, onClose, onSubmitted }) {
             {entries.map((en) => (
               <li key={`${en.leaseId || ''}-${en.container}`}>
                 {en.container}{en.clientName ? ` — ${en.clientName}` : ''}
+                {/* Batch code these containers already carry from their bulk
+                    Stage 5 submission — explicit request 2026-12-09 ("idhar
+                    B0002 dikh na chhaoye hai sab no ka"). Shown per row, not
+                    once at the top, because a selection can legitimately mix
+                    containers from different batches (or none at all) and a
+                    single header would imply they are all one group. */}
+                {en.billingMultiple && (
+                  <span className={styles.billingMultiple}>{en.billingMultiple}</span>
+                )}
               </li>
             ))}
           </ul>
@@ -164,12 +228,23 @@ export function BulkRefundModal({ entries, onClose, onSubmitted }) {
             <span className={formStyles.label}>SD Amount *</span>
             <input type="number" step="0.01" value={invoiceAmount} onChange={(e) => { setInvoiceAmount(e.target.value); setSdAmountAutoFilled(false); }} onWheel={(e) => e.target.blur()} required />
             {sdAmountAutoFilled && (
-              <span className={formStyles.hint}>Auto-filled: sum of each container&apos;s own Security Deposit Amount (Stage 5) — adjust if needed.</span>
+              <span className={formStyles.hint}>
+                {batchCollapsed > 0
+                  ? `Auto-filled: Security Deposit Amount (Stage 5), counted once per billing batch — ${batchCollapsed} container${batchCollapsed === 1 ? '' : 's'} share a batch and ${batchCollapsed === 1 ? 'was' : 'were'} not added again. Adjust if needed.`
+                  : 'Auto-filled: sum of each container’s own Security Deposit Amount (Stage 5) — adjust if needed.'}
+              </span>
             )}
           </label>
           <label className={formStyles.field}>
             <span className={formStyles.label}>SD Amount to be Refunded *</span>
-            <input type="number" step="0.01" value={amountToPay} onChange={(e) => setAmountToPay(e.target.value)} onWheel={(e) => e.target.blur()} required />
+            <input type="number" step="0.01" value={amountToPay} onChange={(e) => { setAmountToPay(e.target.value); setAmountToPayAutoFilled(false); }} onWheel={(e) => e.target.blur()} required />
+            {amountToPayAutoFilled && (
+              <span className={formStyles.hint}>
+                {batchCollapsed > 0
+                  ? `Auto-filled: Final Payable Amount (Stage 5), counted once per billing batch — ${batchCollapsed} container${batchCollapsed === 1 ? '' : 's'} share a batch and ${batchCollapsed === 1 ? 'was' : 'were'} not added again. Adjust if needed.`
+                  : 'Auto-filled: sum of each container’s own Final Payable Amount (Stage 5) — adjust if needed.'}
+              </span>
+            )}
           </label>
         </div>
 

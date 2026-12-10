@@ -108,6 +108,14 @@ router.post('/:containerNo/approval/client-to-client', asyncHandler(offLeaseCont
    stage-column save). */
 router.post('/:containerNo/billing/send-back', asyncHandler(offLeaseController.sendBackFromBilling));
 
+/* Shared "Billing multiple" batch code across several containers. NOT under
+   /:containerNo — it is about a GROUP, and the containers travel in the
+   body. Safe at this position: every /:containerNo route in this file is
+   two-segment (/:containerNo/<action>), so none of them can match this
+   single-segment path. Adding a bare router.post('/:containerNo') later
+   WOULD shadow it, and would have to be declared after this line. */
+router.post('/billing-multiple', asyncHandler(offLeaseController.stampBillingMultiple));
+
 /* Stage 4A (Inspection Approval) queue — explicit request 2026-12-02. See
    getOffLeaseInspectionApprovalData/saveOffLeaseInspectionApprovalAction(Fast)'s
    own doc comments in offlease.service.js. Reject IS the send-back here (no

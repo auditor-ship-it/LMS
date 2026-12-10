@@ -438,6 +438,28 @@ export async function sendBackFromBilling(req, res) {
   res.json({ message });
 }
 
+/**
+ * Stamps one shared "Billing multiple" batch code (B0001, B0002, …) across
+ * several containers — explicit request 2026-12-09 ("stage 5 mai multiple
+ * kiya na tho b0003 unique id sab mai aayega").
+ *
+ * Its own endpoint rather than a flag on the Stage 5 save because a bulk
+ * Stage 5 submission is N INDEPENDENT per-container saves on the wire
+ * (settleSequentially, one request each, deliberately serialised for quota)
+ * — none of them knows it is part of a batch, and minting a code inside
+ * each would produce N different codes instead of one shared one. The
+ * frontend calls this once, after the batch has gone through.
+ */
+export async function stampBillingMultiple(req, res) {
+  const { containers, leaseIds } = req.body || {};
+  const code = await offLeaseService.stampBillingMultipleFast(
+    Array.isArray(containers) ? containers : [],
+    Array.isArray(leaseIds) ? leaseIds : [],
+    req.user.email
+  );
+  res.json({ code });
+}
+
 /** Reverses a Rejected decision, sending the record back to Stage 1's own
  *  pending queue (see saveOffLeaseSendRejectedToStage1's doc comment).
  *  Permission ('offlease1') is checked inside the service. */
@@ -773,11 +795,11 @@ export async function deleteRemark(req, res) {
 /* ---- Tracking-sheet bootstrap ---- */
 
 export async function addToTracking(req, res) {
-  const { containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange } = req.body;
+  const { containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange, intimationDate, finalBillingDate, clientEmailId } = req.body;
   // Mongo-first — explicit report 2026-11-05 ("Google Sheets API rate limit
   // was hit" blocking this exact submission). See
   // addToOffLeaseTrackingFast's own doc comment in offlease.service.js.
-  const message = await offLeaseService.addToOffLeaseTrackingFast(containerNo, deployedRow, remarks, personName, req.user?.email, emailConfirmationUrl, !!locationChange);
+  const message = await offLeaseService.addToOffLeaseTrackingFast(containerNo, deployedRow, remarks, personName, req.user?.email, emailConfirmationUrl, !!locationChange, intimationDate, finalBillingDate, clientEmailId);
   res.json({ message });
 }
 

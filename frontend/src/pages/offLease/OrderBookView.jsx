@@ -1079,6 +1079,20 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
                 <span><Highlight text={r.it.container} query={highlight} /></span>
               </div>
             ))}
+            {/* Shared batch code — containers submitted together in one bulk
+                Stage 5 / SD Refund form. Shown so the grouping is visible
+                before anything is ticked, since ticking one now ticks the
+                whole group (PipelineDashboard's toggleRowSelected). */}
+            {(it.billingMultiple || '').trim() && (
+              <>
+                <div className={styles.sideLabel}>Billing multiple</div>
+                <div className={styles.sideValue}>
+                  <span className={styles.billingMultiple}>
+                    <Highlight text={it.billingMultiple.trim()} query={highlight} />
+                  </span>
+                </div>
+              </>
+            )}
             <div className={styles.sideLabel}>Valid upto</div>
             <div className={styles.sideValue}><Highlight text={it.validUpto || '—'} query={highlight} /></div>
           </div>

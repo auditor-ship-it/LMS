@@ -677,14 +677,14 @@ export function LeaseExpiryPage() {
   // first" shape as Stage 1's Hold and Stage 1A's Reject, both built this
   // session. handleOffLeaseSubmit below does the actual write, for both the
   // single-row (offLeaseItem) and bulk (offLeaseItems) case.
-  const handleOffLeaseSubmit = async ({ personName, remarks, emailConfirmationUrl, locationChange }) => {
+  const handleOffLeaseSubmit = async ({ personName, remarks, emailConfirmationUrl, locationChange, intimationDate, finalBillingDate, clientEmailId }) => {
     setOffLeaseBusy(true);
     setOffLeaseError('');
     try {
       if (offLeaseItems) {
         const containers = offLeaseItems.map((it) => it.row?.[0]);
         const results = await Promise.allSettled(
-          offLeaseItems.map((it) => trackContainer(it.row?.[0], it._rowNum, remarks, personName, emailConfirmationUrl))
+          offLeaseItems.map((it) => trackContainer(it.row?.[0], it._rowNum, remarks, personName, emailConfirmationUrl, false, intimationDate, finalBillingDate, clientEmailId))
         );
         const alreadyExists = results
           .map((r, i) => (r.status === 'fulfilled' && r.value === 'ALREADY_EXISTS' ? containers[i] : null))
@@ -701,7 +701,7 @@ export function LeaseExpiryPage() {
         // offLeaseItem._rowNum: this exact Deployed row, not just the
         // container number — see trackContainer's doc comment for why that
         // distinction matters.
-        const result = await trackContainer(containerNo, offLeaseItem._rowNum, remarks, personName, emailConfirmationUrl, locationChange);
+        const result = await trackContainer(containerNo, offLeaseItem._rowNum, remarks, personName, emailConfirmationUrl, locationChange, intimationDate, finalBillingDate, clientEmailId);
         if (result === 'ALREADY_EXISTS') setActionError(`${containerNo} is already in Off-Lease tracking.`);
         setSelectedIdx(null);
       }

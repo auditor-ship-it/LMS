@@ -2000,6 +2000,22 @@ const OL_TRACKING_PERSON_NAME_COL = 304;
  * comment on index 398. */
 const OL_EMAIL_CONFIRMATION_COL = 398;
 
+/** The CLIENT's own email address(es), captured in the Off-Lease Container
+ *  modal — explicit request 2026-12-10. Distinct from
+ *  OL_EMAIL_CONFIRMATION_COL above, which is an uploaded FILE (the client's
+ *  mail confirming the off-lease); this is the address itself, so the client
+ *  can be contacted later without digging the file out.
+ *
+ *  Column 423 (PH): verified free against the live sheet before choosing it
+ *  — no header, no data on any row. Deliberately NOT 419-421, which the
+ *  Dispute trio claims, and NOT 420, which the sheet now also carries a
+ *  hand-added "Billing multiple" header on (see OL_BILLING_MULTIPLE_COL's
+ *  own note — that overlap is unresolved and 423 stays clear of it).
+ *
+ *  Several addresses are allowed, comma-separated, which is why this is one
+ *  text column rather than a single-address field. */
+const OL_CLIENT_EMAIL_COL = 423;
+
 /** `deployedRow`: optional, the specific Deployed sheet row (1-based) to
  *  off-lease — see _lookupDeployedForOffLease's doc comment for why this
  *  matters whenever a container has more than one row there. `remarks` and
@@ -2162,7 +2178,7 @@ export async function addToOffLeaseTracking(containerNo, deployedRow, remarks = 
  * contrast, target an ALREADY-KNOWN row (deployedTargetRow, resolved above)
  * — patched directly by that row's own real key, safe to do immediately.
  */
-export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remarks = '', personName = '', userEmail = '', emailConfirmationUrl = '', locationChange = false) {
+export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remarks = '', personName = '', userEmail = '', emailConfirmationUrl = '', locationChange = false, intimationDate = '', finalBillingDate = '', clientEmailId = '') {
   const [{ headers: dHeaders }, sortedDeployed, { rows: existingOl }] = await Promise.all([
     getSheetDataFromMongo(SHEETS.DEPLOYED),
     getMongoRowsWithKeys(SHEETS.DEPLOYED),
@@ -2180,7 +2196,13 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
     if (clientMatches(safeStr(r[5]), clientName)) return 'ALREADY_EXISTS';
   }
 
-  const newRow = new Array(10).fill('');
+  /* 11 wide, not 10: index 10 is OL Intimation Date, captured in the
+     Off-Lease Container modal as of 2026-12-10 (explicit request) so Stage 1
+     opens with it already filled instead of having it re-keyed there.
+     Written through exactly as the form supplied it, the same as Stage 1's
+     own save — nothing in this file reformats a date field; the sheet and
+     the next reconcile settle the display format. */
+  const newRow = new Array(14).fill('');
   newRow[0] = found[colMap.container] || containerNo;
   newRow[2] = safeStr(found[colMap.size]);
   newRow[3] = safeStr(found[colMap.type]);
@@ -2191,14 +2213,22 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
   newRow[8] = fmtCell(found[colMap.validUpto]);
   const rateVal = found[colMap.rate];
   newRow[9] = typeof rateVal === 'number' ? rateVal : safeStr(rateVal);
+  newRow[10] = safeStr(intimationDate).trim();      // OL Intimation Date
+  /* col_13 Final Billing Date — captured at creation as of 2026-12-10 with
+     a 30-day notice default. 11 and 12 (OL Date, Email Notification URL)
+     stay blank and are Stage 1's to fill, which is why the array is 14 wide
+     rather than stopping at 11. */
+  newRow[13] = safeStr(finalBillingDate).trim();    // Final Billing Date
 
   const rmk = safeStr(remarks).trim();
   const person = safeStr(personName).trim();
   const emailConfirmation = safeStr(emailConfirmationUrl).trim();
+  const clientEmail = safeStr(clientEmailId).trim();
   const mirrorRow = [...newRow];
   mirrorRow[OL_TRACKING_REMARKS_COL] = rmk;
   mirrorRow[OL_TRACKING_PERSON_NAME_COL] = person;
   mirrorRow[OL_EMAIL_CONFIRMATION_COL] = emailConfirmation;
+  mirrorRow[OL_CLIENT_EMAIL_COL] = clientEmail;
   await appendMongoMirrorRow(OL_SHEET, mirrorRow);
 
   const stamp = dmyTime(new Date());
@@ -2209,7 +2239,7 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
 
   await enqueueSheetReplay(
     'offlease.addToOffLeaseTrackingSheetWrite',
-    [containerNo, newRow, rmk, person, deployedTargetRow, userEmail, stamp, emailConfirmation],
+    [containerNo, newRow, rmk, person, deployedTargetRow, userEmail, stamp, emailConfirmation, clientEmail],
     { actor: userEmail }
   );
 
@@ -2256,7 +2286,7 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
  *  guessing the wrong Mongo doc if the two have drifted apart (the next
  *  scheduled reconcile cycle is what reliably corrects that, same as
  *  poAgreementHistory.service.js's writeHistoryRowToSheet). */
-export async function addToOffLeaseTrackingSheetWrite(containerNo, newRow, remarks, personName, deployedTargetRow, userEmail, stamp, emailConfirmationUrl = '') {
+export async function addToOffLeaseTrackingSheetWrite(containerNo, newRow, remarks, personName, deployedTargetRow, userEmail, stamp, emailConfirmationUrl = '', clientEmailId = '') {
   return withSheetLock(OL_SHEET, async () => {
     await _ensureOffLeaseSheet();
     const { rowNum } = await appendRow(OL_SHEET, newRow);
@@ -2264,7 +2294,8 @@ export async function addToOffLeaseTrackingSheetWrite(containerNo, newRow, remar
       await batchUpdateValues([
         { range: `'${OL_SHEET}'!${colLetter(OL_TRACKING_REMARKS_COL)}${rowNum}`, values: [[remarks]] },
         { range: `'${OL_SHEET}'!${colLetter(OL_TRACKING_PERSON_NAME_COL)}${rowNum}`, values: [[personName]] },
-        { range: `'${OL_SHEET}'!${colLetter(OL_EMAIL_CONFIRMATION_COL)}${rowNum}`, values: [[emailConfirmationUrl]] }
+        { range: `'${OL_SHEET}'!${colLetter(OL_EMAIL_CONFIRMATION_COL)}${rowNum}`, values: [[emailConfirmationUrl]] },
+        { range: `'${OL_SHEET}'!${colLetter(OL_CLIENT_EMAIL_COL)}${rowNum}`, values: [[clientEmailId]] }
       ]);
     }
     await _ensureDeployedEmailIdHeader();
@@ -2374,6 +2405,18 @@ async function _sendOffLeaseNotification(row) {
  * _sendOffLeaseNotification (Shivani To; Pushpa, CRM, Mansi, resolved Sale
  * Person CC). Best-effort: a mail failure must never fail a submission that
  * already succeeded in Mongo. */
+/** A date picker hands back yyyy-mm-dd, but every other date in these mails
+ *  is dd-mm-yyyy (they come from the sheet, already formatted). This mail is
+ *  built BEFORE the sheet or the next reconcile normalise anything, so the
+ *  intimation date would otherwise be the one odd-looking row in the table.
+ *  Anything that is not a bare yyyy-mm-dd is passed straight through, so a
+ *  value already in dd-mm-yyyy (or blank) is left exactly as it is. */
+function _dmyFromIso(v) {
+  const s = safeStr(v).trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : s;
+}
+
 async function _sendOffLeaseCreatedNotification(newRow, remarks, personName, emailConfirmationUrl) {
   const fields = [
     ['Container No', safeStr(newRow[0])],
@@ -2384,13 +2427,36 @@ async function _sendOffLeaseCreatedNotification(newRow, remarks, personName, ema
     ['Location', safeStr(newRow[6])],
     ['Deployed Date', safeStr(newRow[7])],
     ['Valid Upto', safeStr(newRow[8])],
+    /* Added 2026-12-10, alongside the Off-Lease Container modal starting to
+       capture it: the date is known at creation time now, so the people on
+       this mail no longer have to open the record to see when the client
+       actually raised the off-lease. newRow[10] is OL Intimation Date
+       (header checked against the live sheet — 11 is 'OL Date', a different
+       column). Blank for any row created before this shipped, which the
+       '-' fallback below already renders. */
+    ['OL Intimation Date', _dmyFromIso(newRow[10])],
+    ['Final Billing Date', _dmyFromIso(newRow[13])],
     ['Requested By', safeStr(personName)],
     ['Remarks', safeStr(remarks)],
+    ['Client Email', safeStr(newRow[OL_CLIENT_EMAIL_COL])],
     ['Email Confirmation', safeStr(emailConfirmationUrl)],
     ['Status', 'Off-Lease (just initiated — Stage 1 Intimation pending)']
   ];
 
-  const subject = `Off-Lease Initiated – ${fields[0][1] || 'Unknown Container'}`;
+  /* Client name and intimation date joined onto the subject — explicit
+     request 2026-12-10. The body always carried them; the subject carried
+     only the container, so an inbox could not be scanned without opening
+     each mail. Read straight off newRow rather than by index into `fields`
+     above: that array just gained a row, and position-based access there
+     would silently pick the wrong value the next time it changes.
+     filter(Boolean) drops either part when it is blank, so a record with no
+     client name or no date still gets a clean subject rather than stray
+     separators. */
+  const subject = [
+    `Off-Lease Initiated – ${safeStr(newRow[0]) || 'Unknown Container'}`,
+    safeStr(newRow[5]),
+    _dmyFromIso(newRow[10])
+  ].filter(Boolean).join(' · ');
   const body = fields.map(([label, val]) => `${label}: ${val || '-'}`).join('\n') + '\n';
 
   const isUrl = (s) => /^https?:\/\//i.test(s);
@@ -2921,8 +2987,35 @@ export async function getOffLeaseData(stage, opts = {}, user) {
        untouched and leaves exactly one new rule to reason about: a sold
        container appears at 4.5 first, then at Billing once confirmed.
        'Sent Back' and blank both hold it; only 'Confirmed' releases it. */
+    /* WIDENED 2026-12-10 (live report: "yah stage 5 mai dikh raha haa hai"
+       on SZLU9446763/OF0054 and GRMU5181208/OF0055 — both listed in Final
+       Billing while Stage 4.5 was still their real position).
+
+       The trigger used to be the move reason ALONE, so only a Purchased /
+       Location Change container was ever held back. An ordinary container
+       reaches 4.5 by the OTHER route — an Approved Stage 4A inspection —
+       and nothing here consulted that, so Billing listed it immediately and
+       4.5 was effectively advisory for most of the pipeline.
+
+       The trigger now matches _isPendingFinalConfirmation's own, the
+       declared single source of truth for "is this row at 4.5 right now":
+       a qualifying move reason OR an Approved inspection approval.
+
+       The RELEASE condition is deliberately NOT taken from that helper.
+       It tests for a BLANK status, which would let a 'Sent Back'
+       confirmation through into Billing; this gate's original comment is
+       explicit that "'Sent Back' and blank both hold it; only 'Confirmed'
+       releases it", and that has to survive the widening. So the trigger is
+       shared with that helper and the release is not.
+
+       Measured before changing: all 3 rows in Billing's queue today read
+       'Confirmed', so nothing moves out on day one — this stops future
+       leakage rather than reshuffling the current queue. */
+    const needsFinalConfirmation =
+      OL_FINAL_CONFIRMATION_MOVE_REASONS.has(safeStr(row[OL_MOVE_REASON_COL]).trim())
+      || safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved';
     if (Number(stage) === OL_BILLING_INTERNAL
-        && OL_FINAL_CONFIRMATION_MOVE_REASONS.has(safeStr(row[OL_MOVE_REASON_COL]).trim())
+        && needsFinalConfirmation
         && safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== 'Confirmed') continue;
     /* A container still waiting on Stage 4A (Inspection Approval) is NOT
        pending at Final Billing — live report 2026-12-08 ("estimate stage 4A
@@ -6088,6 +6181,126 @@ export function _isOnHold(row) {
 const OL_DISPUTE_TIMESTAMP_COL = 419;
 const OL_DISPUTE_BY_COL = 420;
 const OL_DISPUTE_REMARKS_COL = 421;
+
+/**
+ * "Billing multiple" — the shared batch code (B0001, B0002, …) written onto
+ * EVERY container row covered by one bulk SD Refund submission, so a group
+ * that was refunded together stays identifiable afterwards and can be
+ * re-selected as a unit. Explicit request 2026-12-09, with a hand-made
+ * mock-up of the intended column.
+ *
+ * Column 422 (PG), NOT 420 (PE) where the mock-up put it. PE is
+ * OL_DISPUTE_BY_COL above: it reads as empty on every row today only
+ * because nothing has been disputed since that feature shipped 2026-12-08,
+ * and the first dispute would have overwritten these codes. 419-421 are
+ * spoken for; 422 is the first genuinely free column — confirmed against
+ * the live mirror (no header, no data on any of the 112 rows) before
+ * choosing it, which is the check OL_DISPUTE_TIMESTAMP_COL's own doc
+ * comment exists to insist on.
+ *
+ * Extends the sheet past its current width, so every writer must call
+ * ensureColumnCount first, same as the dispute trio.
+ */
+export const OL_BILLING_MULTIPLE_COL = 422;
+
+/** B0001, B0002, … — a plain 4-digit running number, matching the format in
+ *  the request's own mock-up. */
+const OL_BILLING_MULTIPLE_PREFIX = 'B';
+const OL_BILLING_MULTIPLE_PAD = 4;
+
+/**
+ * Next free batch code, read from the Mongo mirror rather than a counter: a
+ * counter would need its own storage and could drift from what the sheet
+ * actually holds, whereas the codes themselves are the record. Scans for the
+ * highest existing number and adds one, so a code deleted by hand is never
+ * reissued over a surviving neighbour.
+ */
+export async function _nextBillingMultipleCode() {
+  const { rows } = await getSheetDataFromMongo(OL_SHEET);
+  let max = 0;
+  const re = new RegExp(`^${OL_BILLING_MULTIPLE_PREFIX}(\\d+)$`, 'i');
+  for (const r of rows) {
+    const m = re.exec(safeStr(r[OL_BILLING_MULTIPLE_COL]).trim());
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > max) max = n;
+    }
+  }
+  return `${OL_BILLING_MULTIPLE_PREFIX}${String(max + 1).padStart(OL_BILLING_MULTIPLE_PAD, '0')}`;
+}
+
+/**
+ * Stamps one batch code onto every one of `containers`' Off-Lease rows,
+ * Mongo first, with the live-sheet write handed to the outbox — the
+ * standing rule for every write path in this app (no live Sheets call in a
+ * request path; a quota error must never reach the user).
+ *
+ * `offLeaseIds` is positional against `containers`, the same pairing
+ * refunds.service.js already uses when it splits a bulk bill's joined
+ * Container No / Off-Lease ID cells. It disambiguates the case a container
+ * number appears on more than one row (re-leased later) — without it the
+ * code could land on a stale cycle's row.
+ *
+ * Returns the code, or '' when there was nothing to stamp.
+ */
+export async function stampBillingMultipleFast(containers, offLeaseIds = [], actor = '') {
+  const list = (containers || []).map((c) => safeStr(c).trim()).filter(Boolean);
+  if (list.length < 2) return '';   // a "multiple" code is meaningless for one container
+
+  const code = await _nextBillingMultipleCode();
+  const rows = await getMongoRowsWithKeys(OL_SHEET);
+  const targets = [];
+
+  list.forEach((container, idx) => {
+    const want = normKey(container);
+    const matches = rows.filter((r) => normKey(r.row[0]) === want);
+    if (!matches.length) return;
+    const wantLease = normKey(offLeaseIds[idx] || '');
+    const hit = (wantLease && matches.length > 1 && matches.find((r) => normKey(r.row[1]) === wantLease))
+      || matches[matches.length - 1];   // last row wins — the current cycle
+    targets.push({ key: hit.key, rowNum: parseInt(String(hit.key).replace('row_', ''), 10) + 2, container });
+  });
+  if (!targets.length) return '';
+
+  for (const t of targets) {
+    await getCollection(OL_SHEET).updateOne(
+      { key: t.key },
+      { $set: { [`row.${OL_BILLING_MULTIPLE_COL}`]: code, updatedAt: new Date() } }
+    ).catch((e) => console.error('[OL-BILLING-MULTIPLE] mirror patch failed (reconcile will correct):', e?.message || e));
+  }
+  cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
+
+  await enqueueSheetReplay(
+    'offlease.stampBillingMultipleSheetWrite',
+    [targets.map((t) => ({ rowNum: t.rowNum, container: t.container })), code],
+    { actor }
+  );
+  return code;
+}
+
+/**
+ * Outbox replay target for stampBillingMultipleFast (registered in
+ * jobs/outboxRegistry.js). Re-resolves each row LIVE before writing rather
+ * than trusting the rowNum captured at submit time — rows can shift if the
+ * sheet is edited by hand in between — and skips any row whose container no
+ * longer matches, so a shifted sheet can never put a batch code on the
+ * wrong container.
+ */
+export async function stampBillingMultipleSheetWrite(targets, code) {
+  if (!targets?.length || !code) return;
+  await ensureColumnCount(OL_SHEET, OL_BILLING_MULTIPLE_COL + 1);
+  const { rows } = await getSheetData(OL_SHEET);
+  const updates = [];
+  for (const t of targets) {
+    const live = rows[t.rowNum - 2];
+    if (!live || normKey(live[0]) !== normKey(t.container)) {
+      console.warn(`[OL-BILLING-MULTIPLE] row ${t.rowNum} is no longer ${t.container} — skipped`);
+      continue;
+    }
+    updates.push({ range: `'${OL_SHEET}'!${colLetter(OL_BILLING_MULTIPLE_COL)}${t.rowNum}`, values: [[code]] });
+  }
+  if (updates.length) await batchUpdateValues(updates);
+}
 const OL_DISPUTE_ALL_COLS = [OL_DISPUTE_TIMESTAMP_COL, OL_DISPUTE_BY_COL, OL_DISPUTE_REMARKS_COL];
 
 export function _isOnDispute(row) {
@@ -7626,6 +7839,11 @@ export async function getOffLeaseDashboardData(user) {
       leaseId: safeStr(row[1]),
       clientName: safeStr(row[5]),
       clientCode: safeStr(row[4]),
+      /* Shared batch code for containers submitted together in one bulk
+         Stage 5 / SD Refund form — see OL_BILLING_MULTIPLE_COL. Drives both
+         the badge on the row and the "tick one, tick the whole group"
+         selection behaviour on the dashboard. */
+      billingMultiple: safeStr(row[OL_BILLING_MULTIPLE_COL]),
       /* Identity columns, fixed positions on the tracking sheet — the same
          ones getOffLeaseData's display grid uses. Added for the order-book
          dashboard view, which shows each record's size/type/location and who

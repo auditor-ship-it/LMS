@@ -338,6 +338,18 @@
 
 .sideValue { font-size: 12px; color: var(--text); }
 
+/* Shared bulk-submission batch code (B0001, …). A pill, not plain text, so
+   two cards carrying the same code read as one group at a glance. */
+.billingMultiple {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+
 .selectRow {
   display: flex;
   align-items: center;
