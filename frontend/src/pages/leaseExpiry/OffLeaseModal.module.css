@@ -47,3 +47,9 @@
 .error { color: var(--error); font-size: 12px; font-weight: 600; margin: 0; }
 
 .footer { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+
+/* Notice-period feedback under Final Billing Date. .hint is the neutral
+   "30 days notice." line; .warnHint is the same line turned amber once the
+   gap drops under the 30-day notice period and a remark becomes required. */
+.hint { font-size: 11.5px; color: var(--text-3); }
+.warnHint { font-size: 11.5px; color: var(--warn); font-weight: 600; }

@@ -128,9 +128,11 @@ export const getOffLeaseContainerDetail = (containerNo, leaseId, row) => {
  *  can silently grab a stale row instead of the one actually being
  *  off-leased. See _lookupDeployedForOffLease's doc comment on the backend.
  *  `remarks`/`personName` (OffLeaseModal) captured once, at creation time —
- *  personName is who requested/handled this off-lease, remarks is optional. */
-export const addToOffLeaseTracking = (containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange) =>
-  apiClient.post('/offlease/tracking', { containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange }).then((r) => r.data.message);
+ *  personName is who requested/handled this off-lease, remarks is optional.
+ *  `intimationDate` (2026-12-10) — Off-Lease Intimation Date, captured here
+ *  so Stage 1 opens with col_10 already filled rather than re-keyed. */
+export const addToOffLeaseTracking = (containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange, intimationDate, finalBillingDate, clientEmailId) =>
+  apiClient.post('/offlease/tracking', { containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange, intimationDate, finalBillingDate, clientEmailId }).then((r) => r.data.message);
 
 /** GET /api/offlease/stage-counts — pending count per stage, for tab badges. */
 export const getStageCounts = () => apiClient.get('/offlease/stage-counts').then((r) => r.data.counts || {});
@@ -193,3 +195,13 @@ export const getStage9Movements = () => apiClient.get('/offlease/stage9/movement
 /** POST /api/offlease/stage9/movements — appends one row to the Stage 9 sheet. */
 export const saveStage9Movement = (payload) =>
   apiClient.post('/offlease/stage9/movements', payload).then((r) => r.data);
+
+/**
+ * POST /api/offlease/billing-multiple — stamps one shared "Billing multiple"
+ * batch code (B0001, B0002, …) across several containers, returning it.
+ * Called once AFTER a bulk Stage 5 submission has gone through: that
+ * submission is N independent per-container saves, so no single save can
+ * mint a code the whole batch shares. No-ops for fewer than 2 containers.
+ */
+export const stampBillingMultiple = (containers, leaseIds = []) =>
+  apiClient.post('/offlease/billing-multiple', { containers, leaseIds }).then((r) => r.data?.code || '');

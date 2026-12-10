@@ -29,7 +29,7 @@ import { checkActionPermission } from './permissions.service.js';
 import { sendMail } from './email.service.js';
 import { signJwt, verifyJwt } from '../utils/jwtLite.js';
 import { env } from '../config/env.js';
-import { markOffLeaseSdRefundApproved, markOffLeaseSdRefundRejected, markOffLeaseSdRefundSubmitted } from './offlease.service.js';
+import { markOffLeaseSdRefundApproved, markOffLeaseSdRefundRejected, markOffLeaseSdRefundSubmitted, stampBillingMultipleFast } from './offlease.service.js';
 import { isCentral } from './centralSheets.service.js';
 import { enqueueSheetReplay } from './outbox.service.js';
 
@@ -548,6 +548,18 @@ export async function addRefundEntryFast(payload, userEmail) {
 
   const submittedContainers = splitContainers(containerNo).map((c) => c.trim()).filter(Boolean);
   const submittedLeaseIds = splitContainers(payload.offLeaseId).map((l) => l.trim());
+
+  /* "Billing multiple" batch code — explicit request 2026-12-09. One bulk SD
+     Refund covers several containers (Container No / Off-Lease ID are joined
+     cells here), and this stamps one shared code on every one of their
+     Off-Lease rows so the group stays identifiable and can be re-selected as
+     a unit later. No-ops for a single-container bill. Best-effort: a failure
+     must never fail the refund itself, exactly like markOffLeaseSdRefund*. */
+  try {
+    await stampBillingMultipleFast(submittedContainers, submittedLeaseIds, userEmail);
+  } catch (e) {
+    console.error('[REFUND-BILLING-MULTIPLE] could not stamp batch code:', e?.message || e);
+  }
 
   await enqueueSheetReplay('refunds.addRefundEntrySheetWrite', [row, submittedContainers, submittedLeaseIds], { actor: userEmail });
 

@@ -12,6 +12,7 @@ import {
   saveOffLeaseHold, saveOffLeaseDispute, saveOffLeaseSendBackToStage1, saveOffLeaseSendRejectedToStage1, saveOffLeaseVoucherRaised,
   saveOffLeaseSendBackFromApproval, addToOffLeaseTrackingSheetWrite, saveOffLeasePaymentDone,
   saveOffLeaseInspectionApprovalAction, saveOffLeaseFinalConfirmationAction, saveOffLeaseSendBackFromBilling,
+  stampBillingMultipleSheetWrite,
   saveOffLeaseMoveToStageClientToClientPending, saveOffLeaseApprovalClientToClient, saveOffLeaseFinalConfirmationTable,
   relinkInspectionApprovalSheetWrite
 } from '../services/offlease.service.js';
@@ -48,6 +49,7 @@ export const OUTBOX_REGISTRY = {
   'offlease.saveOffLeaseFinalConfirmationAction': saveOffLeaseFinalConfirmationAction,
   'offlease.saveOffLeaseFinalConfirmationTable': saveOffLeaseFinalConfirmationTable,
   'offlease.saveOffLeaseSendBackFromBilling': saveOffLeaseSendBackFromBilling,
+  'offlease.stampBillingMultipleSheetWrite': stampBillingMultipleSheetWrite,
   'offlease.saveOffLeaseMoveToStageClientToClientPending': saveOffLeaseMoveToStageClientToClientPending,
   'offlease.saveOffLeaseApprovalClientToClient': saveOffLeaseApprovalClientToClient,
   'offlease.relinkInspectionApproval': relinkInspectionApprovalSheetWrite,

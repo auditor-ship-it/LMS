@@ -76,24 +76,37 @@ const poRequiredShown = (v) => String(v.col_319 || '').toLowerCase() === 'yes';
  *  avoids a UTC-parse day shift depending on the browser's timezone. Returns
  *  true (can't yet tell) while either date is still blank, so Remark isn't
  *  forced required before the user has even picked both dates. */
-function exactlyOneMonthLater(startStr, endStr) {
-  if (!startStr || !endStr) return true;
-  const [sy, sm, sd] = startStr.split('-').map(Number);
-  const [ey, em, ed] = endStr.split('-').map(Number);
-  if (!sy || !sm || !sd || !ey || !em || !ed) return true;
-  // `sm` is 1-indexed (Jan=1); passing it straight as Date's 0-indexed
-  // month arg lands one month ahead of the start date — exactly the
-  // "+1 month" this is checking for.
-  const expected = new Date(sy, sm, sd);
-  return expected.getFullYear() === ey && expected.getMonth() === em - 1 && expected.getDate() === ed;
+/** Whole days from `startStr` to `endStr`, both 'YYYY-MM-DD'. Null when
+ *  either is missing or malformed, so a half-typed date never reads as 0.
+ *  Parsed by y/m/d parts into UTC midnight rather than `new Date(str)`: a
+ *  local-time subtraction across a DST boundary can land on 29.96 days and
+ *  round the wrong way, which would flip this rule's 30-day boundary. */
+function daysBetweenIso(startStr, endStr) {
+  const a = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(startStr || ''));
+  const b = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(endStr || ''));
+  if (!a || !b) return null;
+  const from = Date.UTC(+a[1], +a[2] - 1, +a[3]);
+  const to = Date.UTC(+b[1], +b[2] - 1, +b[3]);
+  return Math.round((to - from) / 86400000);
 }
 
-/** Remark becomes mandatory on Stage 1's form whenever Final Billing Date
- *  (col_13) isn't exactly one month after Off-Lease Intimation Date
- *  (col_10) — e.g. 27-1-2026 instead of 1-2-2026 — so there's always a
- *  recorded reason for billing the client for something other than a full
- *  month. */
-const billingRemarkRequired = (v) => !exactlyOneMonthLater(v.col_10, v.col_13);
+/** Stage 1's Final Billing Remark is mandatory only when the client got
+ *  LESS than 30 days' notice — Final Billing Date (col_13) under 30 days
+ *  after Off-Lease Intimation Date (col_10).
+ *
+ *  CHANGED 2026-12-10 (explicit request: "final billing date 30 day noties
+ *  and 30 se kam raha tho remaks open"). The old test was "not EXACTLY one
+ *  calendar month", wrong in two ways: it forced a remark for a LONGER
+ *  notice period, where there is nothing to explain, and at month-end it
+ *  could not be satisfied at all — an intimation on 31-01 expected 31-02,
+ *  which rolls to 03-03, so no sensible billing date ever cleared it.
+ *
+ *  False while either date is blank or malformed (daysBetweenIso returns
+ *  null), so the remark is not demanded before both dates are picked. */
+const billingRemarkRequired = (v) => {
+  const gap = daysBetweenIso(v.col_10, v.col_13);
+  return gap !== null && gap < 30;
+};
 
 /** Stage 7 (Payment Status)'s UTR Number field only makes sense once VR
  *  (Voucher Raised, a separate custom action — see StageDetailModal.jsx's
@@ -350,7 +363,13 @@ export const STAGE_FIELDS = {
        combined client-side into ONE PDF (ImagesToPdfFieldInput in
        StageDetailModal.jsx) so Stage 1A only has one file to open — see
        OL_HEADERS[336] / result.col_336 in offlease.service.js. */
-    { key: 'col_336', label: 'Container Photos', type: 'imagesToPdf' },
+    /* Made COMPULSORY 2026-12-10 (explicit request: 'coplusy' on the Stage 1
+       Container Photos field). Stage 1A reviews the off-lease on the strength
+       of these photos, so an intimation submitted without them leaves the
+       approver nothing to judge. StageDetailModal's required-check counts a
+       PENDING upload as filled, so picking the photos is enough — they do not
+       have to finish uploading before the form can be submitted. */
+    { key: 'col_336', label: 'Container Photos', type: 'imagesToPdf', required: true },
     { key: 'col_14', label: 'Remark', type: 'text' },
     /* Explicit follow-up request 2026-10-17 ("one remarks add his difrent
        final billing remarks") — a DEDICATED remark for the billing-date

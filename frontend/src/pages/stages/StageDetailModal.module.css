@@ -328,6 +328,13 @@
   gap: 14px 18px;
 }
 
+/* Wrapper for a file field inside .fieldGrid that also renders its upload
+   status line underneath (BulkStage5Modal's upload-on-pick fields). Keeps
+   the Field and its ProofStatus in ONE grid cell so the status sits under
+   its own field instead of being laid out as a separate column. */
+.fileFieldCell { display: flex; flex-direction: column; gap: 4px; }
+.fileFieldCell > p { margin: 0; }
+
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field.full { grid-column: 1 / -1; }
 .label { font-size: 12px; font-weight: 700; color: var(--text-2); }
@@ -938,3 +945,12 @@
 .inlineWrap { width: 100%; }
 .inlinePanel { max-width: none; max-height: none; box-shadow: none; }
 .inlinePanel > .header { display: none; }
+
+/* Batch code shown beside a container in BulkStage5Modal's own list — see
+   PipelineDashboard.module.css's .billingMultiple for the same pill used on
+   the dashboard cards and the SD Refund form. */
+.billingMultiple {
+  color: var(--accent);
+  font-weight: 700;
+  letter-spacing: .02em;
+}
