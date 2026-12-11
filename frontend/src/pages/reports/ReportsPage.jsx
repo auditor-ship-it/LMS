@@ -47,6 +47,77 @@ function monthKeyOf(stamp) {
 /** Stage 1 timestamp = when the container entered off-lease. */
 const intimationStamp = (it) => String((it.stages || []).find((s) => s.stage === 1)?.timestamp || '').trim();
 
+/**
+ * Timestamp -> "YYYY-MM-DD", for the daily throughput report. Same two
+ * formats monthKeyOf handles, and the same reason for parsing dd/MM/yyyy by
+ * component rather than handing it to Date(): day <= 12 would silently
+ * become a different month.
+ */
+function dayKeyOf(stamp) {
+  const s = String(stamp || '').trim();
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (dmy) return `${dmy[3]}-${String(Number(dmy[2])).padStart(2, '0')}-${String(Number(dmy[1])).padStart(2, '0')}`;
+  return '';
+}
+
+/** Any stage's own timestamp, by INTERNAL stage number. intimationStamp is
+ *  the stage-1 case of this, kept as its own name for the many call sites. */
+const stageStampOf = (it, stageNum) =>
+  String((it.stages || []).find((s) => s.stage === stageNum)?.timestamp || '').trim();
+
+/* Off-Lease Throughput — explicit request 2026-12-11 ("create one repoert
+   monthly and daily / kitne nov month mai offlease mai kitne aayee kitna
+   gate in hua hai and kitne inpsection hua hai").
+
+   Stage numbers here are INTERNAL, not the ones on screen: 1 Off-Lease
+   Intimation, 3 Inspection Checklist — see constants/stages.js, where
+   those display as Stage 1 and Stage 4. Feeding a display number in would
+   silently count the wrong stage (internal 3 is Inspection, but Stage 3 on
+   screen is Gate In), so each one is written once, here, and nowhere else.
+
+   GATE IN IS NOT ONE OF THEM, and that is not an oversight. Stage 3 / Gate
+   In (internal 7) is never completed by a person filling its status
+   column — it is inferred from the depot's own Gate-In form. Confirmed
+   live 2026-12-11: that status column (135) is empty on all 112 tracking
+   rows, so its stage timestamp is blank for every container that has ever
+   gated in, and counting it would have reported a flat zero every month.
+   The real moment comes from `gateInDate`, which the backend resolves off
+   the matched Gate-In form row (getOffLeaseDashboardData) using the same
+   field the TAT page reads. The status column is still used as a fallback,
+   in case anyone ever does fill it by hand. */
+const THROUGHPUT_STEPS = [
+  /* Raised = the OL Intimation Date the Off-Lease Container modal
+     captured (col 10): when the client actually gave notice. It is
+     routinely BACKDATED to the real notice date, which is why this column
+     reaches months the Stage 1 one does not. Falls back to the Stage 1
+     timestamp for a row that has no intimation date at all, so the column
+     stays a complete count rather than quietly losing rows. */
+  { key: 'raised', label: 'Off-Lease Raised', stampOf: (it) => String(it.intimationDate || '').trim() || stageStampOf(it, 1) },
+  /* Stage 1 Entry = when the Stage 1 form was actually submitted —
+     explicit request 2026-12-11 ("add one konse month mai stage 1 mai
+     entry aaya"). Deliberately separate from Raised above: the two answer
+     different questions (when it was raised vs when the desk worked it),
+     and they genuinely diverge — e.g. Dec 2026 shows 1 raised against 26
+     Stage 1 entries, because December's work is clearing a backlog of
+     notices given earlier. */
+  { key: 'stage1', label: 'Stage 1 Entry', stampOf: (it) => stageStampOf(it, 1) },
+  { key: 'gateIn', label: 'Gate In', stampOf: (it) => String(it.gateInDate || '').trim() || stageStampOf(it, 7) },
+  { key: 'inspection', label: 'Inspection', stampOf: (it) => stageStampOf(it, 3) }
+];
+/** A zeroed bucket, derived from THROUGHPUT_STEPS so adding a step above
+ *  is the only edit a new column needs. */
+const emptyThroughput = () => Object.fromEntries(THROUGHPUT_STEPS.map((st) => [st.key, 0]));
+const DAY_LABEL_FMT = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+
+/** Bucket key -> the label shown in the table's first column. */
+function throughputLabel(key, grain) {
+  if (grain === 'month') return `${MONTHS[Number(key.slice(5, 7)) - 1] || key.slice(5, 7)} ${key.slice(0, 4)}`;
+  const [y, m, d] = key.split('-').map(Number);
+  return DAY_LABEL_FMT.format(new Date(y, m - 1, d));
+}
+
 /** True when a row's month key passes the active year/month filter. */
 function inRange(key, year, month) {
   if (year !== 'all' && !key.startsWith(year)) return false;
@@ -152,6 +223,79 @@ export function ReportsPage() {
     .map((it) => ({ ...it, _stamp: intimationStamp(it) }))
     .sort((a, b) => b._stamp.localeCompare(a._stamp)),
   [olItems, year, month]);
+
+  /* Off-Lease Throughput, monthly or daily — see THROUGHPUT_STEPS above for
+     the request this answers. Two properties worth stating, because they
+     are the whole difference between this table and the Off-Lease Report
+     directly above it:
+
+     1. Every column is bucketed by ITS OWN step's date, never by the
+        container's intimation date. A container raised in October and
+        gated in in November is October's "Raised" and November's "Gate In".
+        That makes this a THROUGHPUT report (what the team did in a period)
+        rather than a cohort report (what became of a period's intake), so
+        a row's numbers are not several views of one set of containers and
+        have no reason to agree with each other.
+
+     2. A stage completed by BYPASS — repair-skip, or a "Move To Stage"
+        jump — carries a status but no timestamp, so it has no date to file
+        under and is not counted. These are counts of work done ON a date,
+        which is what was asked for. (Gate In is the one case where the
+        bypass IS the normal path, and it has a real date of its own — see
+        THROUGHPUT_STEPS.)
+
+     Source is the same GET /offlease/dashboard payload the Off-Lease Report
+     reads, so the two can never disagree about what happened. */
+  const [grain, setGrain] = useState('month');
+
+  const throughput = useMemo(() => {
+    const keyOf = grain === 'month' ? monthKeyOf : dayKeyOf;
+    const buckets = new Map(); // bucket key -> per-step counts
+    for (const it of olItems) {
+      for (const step of THROUGHPUT_STEPS) {
+        const key = keyOf(step.stampOf(it));
+        if (!key) continue;
+        /* Monthly deliberately ignores the MONTH filter and obeys the year
+           alone: a month-by-month table filtered to one month is a single
+           row, which is the one thing it exists not to be. Daily obeys
+           both — a year of days is 365 rows nobody reads. Stated on screen
+           in the card's own hint so the table never looks like it is
+           ignoring the filter bar by accident. */
+        if (!inRange(key.slice(0, 7), year, grain === 'month' ? 'all' : month)) continue;
+        if (!buckets.has(key)) buckets.set(key, emptyThroughput());
+        buckets.get(key)[step.key] += 1;
+      }
+    }
+    return [...buckets.entries()]
+      .sort((a, b) => b[0].localeCompare(a[0])) // newest first, same as every table here
+      .map(([key, v]) => ({ key, label: throughputLabel(key, grain), ...v }));
+  }, [olItems, year, month, grain]);
+
+  /* The three tiles above the table. These obey BOTH filters (unlike the
+     monthly table itself), because they answer the question as asked —
+     "how many in November" — for whatever period the filter bar names. */
+  const throughputPeriod = useMemo(() => {
+    const out = emptyThroughput();
+    for (const it of olItems) {
+      for (const step of THROUGHPUT_STEPS) {
+        const key = monthKeyOf(step.stampOf(it));
+        if (key && inRange(key, year, month)) out[step.key] += 1;
+      }
+    }
+    return out;
+  }, [olItems, year, month]);
+
+  /* Appended as a real row rather than a <tfoot>: DataGrid has no footer
+     slot, and a totals row that scrolls with the table is honest about
+     which rows it adds up (the filtered ones). */
+  const throughputRows = useMemo(() => {
+    if (!throughput.length) return [];
+    const t = throughput.reduce((a, r) => {
+      for (const st of THROUGHPUT_STEPS) a[st.key] += r[st.key];
+      return a;
+    }, emptyThroughput());
+    return [...throughput, { key: '__total', label: 'Total', ...t, _total: true }];
+  }, [throughput]);
 
   const renewalRows = useMemo(() => rnItems
     .filter((r) => inRange(monthKeyOf(r.timestamp), year, month))
@@ -262,9 +406,9 @@ export function ReportsPage() {
        own doc comment above ("mirrors ReportsPage.jsx's own
        OFFLEASE_STAGE_OWNERS exactly"). taskKey sourced from getMyTasks' own
        billingSendBackPending (tasks.service.js) — the same count
-       PipelineDashboard.jsx's live "Stage 4.5 · Billing Send Back" scorecard
+       PipelineDashboard.jsx's live "Stage 1.1 · Billing Send Back" scorecard
        shows, so this table can never disagree with it either. */
-    { stage: 'Stage 4.5', label: 'Billing Send Back', owner: 'Christopher', taskKey: 'billingSendBackPending' },
+    { stage: 'Stage 1.1', label: 'Billing Send Back', owner: 'Christopher', taskKey: 'billingSendBackPending' },
     { stage: 'Stage 5', label: 'Final Billing', owner: 'Shivani', taskKey: 'olStage5' }
   ];
   const offLeaseStagePending = useMemo(
@@ -292,6 +436,12 @@ export function ReportsPage() {
     add('Off-Lease',
       ['Container No', 'Client Name', 'Lease ID', 'Size', 'Type', 'Location', 'Raised By'],
       offLeaseRows.map((it) => [it.container, it.clientName, it.leaseId, it.size, it.type, it.location, it.raisedBy]));
+
+    /* Exported under the grain currently on screen, same as every other
+       sheet here exports exactly what is visible. */
+    add(grain === 'month' ? 'Off-Lease Throughput (M)' : 'Off-Lease Throughput (D)',
+      [grain === 'month' ? 'Month' : 'Date', ...THROUGHPUT_STEPS.map((st) => st.label)],
+      throughputRows.map((r) => [r.label, ...THROUGHPUT_STEPS.map((st) => r[st.key])]));
 
     add('New Lease',
       ['Deployed Date', 'Container No', 'Client Name', 'Order No', 'Order Type', 'Qty', 'Size', 'Type', 'Location', 'Sale Executive'],
@@ -394,6 +544,47 @@ export function ReportsPage() {
               <td key="b">{it.raisedBy || '—'}</td>
             ]}
           />
+        )}
+      </Card>
+
+      <Card title="Off-Lease Throughput — Raised / Stage 1 / Gate In / Inspection">
+        {!offlease.loading && offlease.error && <ErrorState message={offlease.error} onRetry={offlease.reload} />}
+        {(offlease.loading || !offlease.error) && (
+          <>
+            <div className={styles.kpiRow}>
+              <StatCard icon="package" label={`Off-lease raised — ${periodLabel}`} value={throughputPeriod.raised} loading={offlease.loading} tint="navy" />
+              <StatCard icon="edit" label={`Stage 1 entry — ${periodLabel}`} value={throughputPeriod.stage1} loading={offlease.loading} tint="amber" />
+              <StatCard icon="inbox" label={`Gate In — ${periodLabel}`} value={throughputPeriod.gateIn} loading={offlease.loading} tint="info" />
+              <StatCard icon="check" label={`Inspection — ${periodLabel}`} value={throughputPeriod.inspection} loading={offlease.loading} tint="success" />
+            </div>
+            <p className={styles.hint}>
+              Each column counts by its own step&rsquo;s date, so the numbers in a row are not the same
+              containers: one raised in October and gated in in November is October&rsquo;s Raised and
+              November&rsquo;s Gate In. <strong>Off-Lease Raised</strong> is the intimation date — when the
+              client gave notice, often backdated; <strong>Stage 1 Entry</strong> is when the Stage 1 form
+              was actually submitted, so a month can show few notices and many entries while a backlog
+              is cleared.
+              {grain === 'month'
+                ? ' The monthly table shows every month of the selected year; the Month filter applies to the tiles above and to the daily view.'
+                : ' The daily table follows both the Year and Month filters.'}
+            </p>
+            <div className={styles.grainRow}>
+              <Button size="sm" variant={grain === 'month' ? 'primary' : 'secondary'} onClick={() => setGrain('month')}>Monthly</Button>
+              <Button size="sm" variant={grain === 'day' ? 'primary' : 'secondary'} onClick={() => setGrain('day')}>Daily</Button>
+            </div>
+            <DataGrid
+              headers={[grain === 'month' ? 'Month' : 'Date', ...THROUGHPUT_STEPS.map((st) => st.label)]}
+              rows={throughputRows}
+              loading={offlease.loading}
+              rowKey={(r) => r.key}
+              rowClassName={(r) => (r._total ? styles.totalRow : '')}
+              emptyMessage="No off-lease activity for this period"
+              renderRow={(_v, r) => [
+                <td key="l"><strong>{r.label}</strong></td>,
+                ...THROUGHPUT_STEPS.map((st) => <td key={st.key}>{r[st.key]}</td>)
+              ]}
+            />
+          </>
         )}
       </Card>
 

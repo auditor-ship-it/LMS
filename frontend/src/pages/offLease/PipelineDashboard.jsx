@@ -92,7 +92,10 @@ const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 const TAT_BUDGETS_MS = {
   '1': 1 * DAY, '1A': 3 * HOUR, '2': 7 * DAY,
-  '3': 2 * HOUR, '4': 3 * HOUR, '5': 3 * HOUR,
+  '3': 2 * HOUR, '4': 3 * HOUR,
+  // Added 2026-12-11 with the backend's own budgets — see TAT_BUDGETS_MS there.
+  '4A': 3 * HOUR, '4.5': 1 * DAY, '1.1': 2 * HOUR,
+  '5': 3 * HOUR,
   '6': 3 * DAY, '6A': 2 * HOUR, '6B': 2 * HOUR, '6C': 2 * HOUR,
   '7': 4 * DAY
 };
@@ -370,7 +373,7 @@ export function PipelineDashboard({ onOpenTab }) {
     // Both parked states share this tile and this filter — explicit request
     // 2026-12-08 ("woh hold wale stage mai dikhega").
     if (key === 'hold') return !!it.onHold || !!it.onDispute;
-    // "Stage 4.5 · Billing Send Back" — see that StatCard's own doc comment.
+    // "Stage 1.1 · Billing Send Back" — see that StatCard's own doc comment.
     const isBillingSendBack = !!it.billingSendBackNote && it.currentStageNum === 1;
     if (key === 'billingSendBack') return isBillingSendBack;
     /* Explicit follow-up 2026-11-18 ("stage 1 mai fir stage 5 ke send back
@@ -617,7 +620,7 @@ export function PipelineDashboard({ onOpenTab }) {
     key === 'approval' ? 'Pending approval'
       : key === 'done' ? 'Completed'
         : key === 'hold' ? 'On hold'
-          : key === 'billingSendBack' ? 'Stage 4.5 · Billing Send Back'
+          : key === 'billingSendBack' ? 'Stage 1.1 · Billing Send Back'
           : key === 'hod' ? 'Stage 6A · HOD approval pending'
             : key === 'accounts' ? 'Stage 6B · Accounts approval pending'
               : key === 'ceo' ? 'Stage 6C · CEO approval pending'
@@ -744,9 +747,16 @@ export function PipelineDashboard({ onOpenTab }) {
             surfaces everything needing attention at this stage; the queue
             page itself (opened via the per-row Review button) is what
             splits these into its own two tabs. NOT the same thing as the
-            "Stage 4.5 · Billing Send Back" card below, despite the shared
-            "4.5" label — confirmed explicitly, kept as asked even though
-            another unrelated card already uses that number. */}
+            "Stage 1.1 · Billing Send Back" card below — the two shared the
+            "4.5" number until 2026-12-11, when Billing Send Back was
+            renamed to 1.1 on explicit request ("raname stage 1.1"), which
+            suits it: those records really are sitting at Stage 1. 4.5 now
+            means Final Confirmation and nothing else. Its POSITION is
+            unchanged though — it stays right here, between 4.5 and Stage 5,
+            confirmed the same day ("stage 4.5 and 5 ke midde pw hi rahega
+            1.1"): the card is read as part of the billing hand-off, which
+            is where the send-back happens, not as part of Stage 1's own
+            intake. Do not "tidy" it up next to Stage 1. */}
         <StatCard size="sm"
           icon="check-circle" label="Stage 4.5 · Final Confirmation" value={(kpis.finalConfirmation ?? 0) + (kpis.finalConfirmationSentBack ?? 0)} loading={loading} tint="approval"
           active={stageFilter === 'finalConfirmation'} onClick={() => toggleFilter('finalConfirmation')}
@@ -762,7 +772,7 @@ export function PipelineDashboard({ onOpenTab }) {
             entirely (20 of its 38 are these, confirmed live 2026-11-18).
             Stage 1's own card/count is deliberately untouched. */}
         <StatCard size="sm"
-          icon="refresh" label="Stage 4.5 · Billing Send Back" value={kpis.billingSendBackPending ?? '—'} loading={loading} tint="hold"
+          icon="refresh" label="Stage 1.1 · Billing Send Back" value={kpis.billingSendBackPending ?? '—'} loading={loading} tint="hold"
           footnote={STAGES.find((s) => s.number === 1)?.owner}
           active={stageFilter === 'billingSendBack'} onClick={() => toggleFilter('billingSendBack')}
         />

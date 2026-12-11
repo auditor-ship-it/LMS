@@ -204,12 +204,12 @@ const OFFLEASE_STAGE_OWNERS = [
   { stage: 'Stage 4', label: 'Inspection Checklist', owner: 'Sitaram', taskKey: 'olStage3' },
   /* ADDED 2026-11-20 (explicit request: "add the stage 4.5 offlease") —
      same "relabeled view of Stage 1 data, not a real new stage" card as
-     PipelineDashboard.jsx's own "Stage 4.5 · Billing Send Back" StatCard
+     PipelineDashboard.jsx's own "Stage 1.1 · Billing Send Back" StatCard
      (see that card's own doc comment): a container Final Billing sent back
      to Stage 1 for correction. Owner is Christopher, same as Stage 1 itself
      — that's who resubmits it. taskKey sourced from getMyTasks' own
      billingSendBackPending (see tasks.service.js's doc comment on it). */
-  { stage: 'Stage 4.5', label: 'Billing Send Back', owner: 'Christopher', taskKey: 'billingSendBackPending' },
+  { stage: 'Stage 1.1', label: 'Billing Send Back', owner: 'Christopher', taskKey: 'billingSendBackPending' },
   { stage: 'Stage 5', label: 'Final Billing', owner: 'Shivani', taskKey: 'olStage5' }
 ];
 

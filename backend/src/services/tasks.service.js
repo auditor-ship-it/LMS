@@ -76,9 +76,9 @@ const MY_TASK_KEY_META = {
   sdRefundsHod: ['Off-Lease Stage 6A: HOD Approval', 'sdRefundsHod'],
   sdRefundsAccounts: ['Off-Lease Stage 6B: Accounts Approval', 'sdRefundsAccounts'],
   sdRefundsCeo: ['Off-Lease Stage 6C: CEO Approval', 'sdRefundsCeo'],
-  // Added 2026-11-20 — "Stage 4.5 · Billing Send Back" (see
+  // Added 2026-11-20 — "Stage 1.1 · Billing Send Back" (see
   // out.billingSendBackPending's own doc comment above).
-  billingSendBackPending: ['Off-Lease Stage 4.5: Billing Send Back', 'billingSendBackPending']
+  billingSendBackPending: ['Off-Lease Stage 1.1: Billing Send Back', 'billingSendBackPending']
 };
 
 /**
@@ -116,7 +116,7 @@ export async function getMyTasks(user, force) {
       expiring7: 0, expired: 0, renewPending: 0, renewApprovalPending: 0, newLeasePending: 0,
       olStage1: 0, olStage1Hold: 0, olStage2: 0, olStage3: 0, olStage4: 0, olStage5: 0, olStage6: 0, olStage7: 0, olStage8: 0,
       olStage11: 0, sdRefundsHod: 0, sdRefundsAccounts: 0, sdRefundsCeo: 0,
-      // "Stage 4.5 · Billing Send Back" — explicit request 2026-11-20 ("add
+      // "Stage 1.1 · Billing Send Back" — explicit request 2026-11-20 ("add
       // the stage 4.5 offlease"), for the Daily WhatsApp Report's own
       // pipeline table (dailyWhatsappReportService.js). Not an
       // OL_ACTIVE_STAGE_NUMS entry (see PipelineDashboard.jsx's own doc
@@ -184,7 +184,7 @@ export async function getMyTasks(user, force) {
        source OffLeasePage.jsx's own Hold tab reads. */
     try { out.olStage1Hold = ((await getOffLeaseData(1, { filter: 'hold' }, user)).data || []).length; } catch (e) { /* noop */ }
 
-    /* "Stage 4.5 · Billing Send Back" — see out.billingSendBackPending's own
+    /* "Stage 1.1 · Billing Send Back" — see out.billingSendBackPending's own
        doc comment above for why this goes through getOffLeaseDashboardData
        instead of getOffLeaseStageCounts. Cached 20s on that function's own
        side (OL_DASHBOARD_CACHE_KEY), so this rarely costs a fresh read on

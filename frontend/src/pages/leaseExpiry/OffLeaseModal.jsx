@@ -153,7 +153,26 @@ export function OffLeaseModal({ open, item, items, submitting, error, onClose, o
     setUploadError('');
     setUploading(true);
     try {
-      const emailConfirmationUrl = await onUploadFile(emailConfirmationFile);
+      /* The container numbers travel WITH the upload — BUG FOUND AND FIXED
+         2026-12-11 (SZLU9656796 / SZLU9181601 raised with a file attached,
+         both landing blank; the file itself reached Drive, queued with
+         attachTo: null because this call named no target at all).
+
+         Every other upload in the app attaches by row number, which this
+         one cannot: the Off-Lease Tracking row does not exist yet — it is
+         created from the onSubmit below, using the URL this returns. So it
+         attaches by CONTAINER instead, and the retry worker resolves the
+         row once the upload finally succeeds (see upload.controller.js's
+         offleaseEmailConfirmation target). Without this, a quota outage at
+         exactly this moment loses the file silently and the user is never
+         told — they see a container raised with no mail against it. */
+      const containerNos = (bulk ? items : [item])
+        .map((it) => String(it?.row?.[0] || '').trim())
+        .filter(Boolean);
+      const emailConfirmationUrl = await onUploadFile(emailConfirmationFile, {
+        attach: 'offleaseEmailConfirmation',
+        containerNos
+      });
       onSubmit({ personName: personName.trim(), remarks: remarks.trim(), emailConfirmationUrl, locationChange, intimationDate, finalBillingDate, clientEmailId: clientEmailId.trim() });
     } catch (e2) {
       setUploadError('Could not upload the email confirmation — try again.');

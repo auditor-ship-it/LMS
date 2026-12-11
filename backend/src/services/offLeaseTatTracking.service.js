@@ -33,23 +33,33 @@ import { getSheetDataFromMongo } from './mongoSheetData.service.js';
 import { SHEETS } from '../config/sheets.config.js';
 import { safeStr } from '../utils/format.js';
 import { normKey } from '../utils/normalize.js';
-import { OL_STAGE_INFO, _findOlColumnMulti, _offLeaseAccessGate, OL_MOVE_REASON_COL, OL_MOVE_TIMESTAMP_COL, OL_MOVE_DATE_COL, OL_MOVE_BY_COL, OL_MOVE_JUMP_TARGET_COL } from './offlease.service.js';
+import { OL_STAGE_INFO, _findOlColumnMulti, _offLeaseAccessGate, OL_MOVE_REASON_COL, OL_MOVE_TIMESTAMP_COL, OL_MOVE_DATE_COL, OL_MOVE_BY_COL, OL_MOVE_JUMP_TARGET_COL, OL_INSPECTION_APPROVAL_STATUS_COL, OL_INSPECTION_APPROVAL_TIMESTAMP_COL, OL_FINAL_CONFIRMATION_STATUS_COL, OL_FINAL_CONFIRMATION_TIMESTAMP_COL, OL_FINAL_CONFIRMATION_MOVE_REASONS } from './offlease.service.js';
 
 // Jump target (OL_MOVE_JUMP_TARGET_COL) internal stage -> display stage —
 // the only 3 a "Move To Stage" jump may target (offlease.service.js's own
 // OL_JUMP_TARGET_INTERNALS: Gate In, Inspection, Final Billing).
 const JUMP_TARGET_DISPLAY = { 7: '3', 3: '4', 5: '5' };
 import { parseStamp, humanize } from './offleaseSla.service.js';
-import { getGateFormForContainer, isGatedIn } from './stage3Form.service.js';
+import { getGateFormForContainer, isGatedIn, isRepairNotRequired } from './stage3Form.service.js';
 import { getMatchedFmsForContainer } from './stage8.service.js';
 import { getRefundEntries } from './refunds.service.js';
 import { STAGE_OWNERS } from './offLeaseStageDigest.service.js';
+import { getMoveHistory } from './offleaseMoveHistory.service.js';
 
 const OL_SHEET = SHEETS.OFF_LEASE_TRACKING;
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
-export const TAT_STAGE_ORDER = ['1', '1A', '2', '3', '4', '5', '6', '6A', '6B', '6C', '7'];
+/* 4A, 4.5 and 1.1 added 2026-12-11 on explicit request ("stage 4A
+   3hourse / stage 4.5 1 day / stage 1.1 2 hours / tat time"). All
+   three sit between Stage 4 and Stage 5, in the same order the
+   Off-Lease pipeline board shows them — including 1.1, whose place
+   there was confirmed the same day ("stage 4.5 and 5 ke midde pw hi
+   rahega 1.1") even though the records it counts are physically back
+   at Stage 1. None of the three has an internal stage number: like 1A
+   and 6A/6B/6C they are gates and loop-backs, not pipeline stages, so
+   they are matched by their literal key everywhere. */
+export const TAT_STAGE_ORDER = ['1', '1A', '2', '3', '4', '4A', '4.5', '1.1', '5', '6', '6A', '6B', '6C', '7'];
 
 export const TAT_STAGE_LABELS = {
   '1': 'Off-Lease Intimation',
@@ -57,6 +67,9 @@ export const TAT_STAGE_LABELS = {
   '2': 'Transportation',
   '3': 'Gate In',
   '4': 'Inspection Checklist',
+  '4A': 'Inspection Approval',
+  '4.5': 'Final Confirmation',
+  '1.1': 'Billing Send Back',
   '5': 'Final Billing',
   '6': 'SD Refund Form',
   '6A': 'HOD Approval',
@@ -75,6 +88,10 @@ const TAT_BUDGETS_MS = {
   '2': 7 * DAY,
   '3': 2 * HOUR,
   '4': 3 * HOUR,
+  // Explicit request 2026-12-11: 4A 3 hours, 4.5 1 day, 1.1 2 hours.
+  '4A': 3 * HOUR,
+  '4.5': 1 * DAY,
+  '1.1': 2 * HOUR,
   '5': 3 * HOUR,
   '6': 3 * DAY,
   '6A': 2 * HOUR,
@@ -275,6 +292,84 @@ async function _buildRecordStages({ row, apStatusCol, apTsCol, entryStampIndex, 
   actual['4'] = parseStamp(s4Ts) || null;
   by['4'] = s4Ts ? safeStr(row[OL_STAGE_INFO[3].statusCol - 1]) : '';
 
+  /* Stage 4A — Inspection Approval (Akash). Own Remark/Timestamp/User/
+     Status block at 404-407, written by saveOffLeaseInspectionApprovalAction.
+     Completed the moment the status is non-blank, whichever way it went:
+     Approved and Sent Back are both decisions made inside the budget, and
+     a 3-hour gate that only stopped the clock on "Approved" would report
+     a prompt rejection as an eternal delay. Blank is the pending state by
+     design (see OL_INSPECTION_APPROVAL_PENDING_LABEL_COL in
+     offlease.service.js for why "Pending" is NOT written into 407).
+
+     SKIPPED when the depot marked "Repair Required? = No": that container
+     bypasses Inspection entirely, so its approval gate never opens and
+     must not be counted as late or even pending. */
+  /* Stage 5's own completion, needed by the skip rules just below (it is
+     resolved properly further down; this is the same cheap read). */
+  const billingDoneAt = parseStamp(_genericStageTimestamp(row, 5)) || null;
+  const s4aStatus = safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim();
+  /* A real decision in 407 always wins: a repair-skip container that
+     somehow DID get an approval recorded genuinely went through this gate,
+     and calling it Skipped would throw away a real measurement.
+     Otherwise skipped when the gate could not have opened (repair-skip
+     bypasses Inspection), or when the record had already cleared Billing
+     before this gate existed at all — without that second clause every
+     container finished before 2026-12 reports an eternally-pending 3-hour
+     approval it was never going to have. */
+  skipped['4A'] = !s4aStatus && (isRepairNotRequired(gfRow) || billingDoneAt != null);
+  actual['4A'] = (!skipped['4A'] && s4aStatus) ? parseStamp(row[OL_INSPECTION_APPROVAL_TIMESTAMP_COL]) : null;
+  by['4A'] = actual['4A'] ? safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL - 1]) : '';
+
+  /* Stage 4.5 — Final Confirmation (client). Own block at 409-412.
+     A row only passes through this gate when it either landed here by a
+     move that always does ("Purchased" / "Location Change" —
+     OL_FINAL_CONFIRMATION_MOVE_REASONS) or had its inspection approved;
+     everything else goes straight from 4A to Billing and is SKIPPED here.
+     Same single source of truth getOffLeaseData uses to hold a row OUT of
+     Billing, so the TAT page and the Stage 5 queue can never disagree
+     about whether a container was ever waiting at 4.5. */
+  const needsFc = OL_FINAL_CONFIRMATION_MOVE_REASONS.has(safeStr(row[OL_MOVE_REASON_COL]).trim())
+    || s4aStatus === 'Approved';
+  /* Same pre-feature guard as 4A: a row that reached Billing without ever
+     having a 4.5 status never passed through this gate, so it is Skipped
+     rather than reported as months overdue. */
+  skipped['4.5'] = !needsFc || (!safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() && billingDoneAt != null);
+  const s45Status = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
+  actual['4.5'] = (needsFc && s45Status) ? parseStamp(row[OL_FINAL_CONFIRMATION_TIMESTAMP_COL]) : null;
+  by['4.5'] = actual['4.5'] ? safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL - 1]) : '';
+
+  /* Stage 1.1 — Billing Send Back. Not a stage the pipeline flows
+     through: it is the loop-back Final Billing uses to push a record to
+     Stage 1 for a correction, and its 2-hour budget measures how quickly
+     Stage 1 turns that correction around.
+
+     The live row cannot answer "when was this sent back" — the send-back
+     CLEARS Stage 1's and Stage 5's status columns and leaves only two
+     undated remark cells. The moment comes from the append-only Move
+     History log instead, which saveOffLeaseSendBackFromBilling writes a
+     SENT_BACK event to (added the same day as this). getMoveHistory
+     returns newest-first, so the first match is the most recent send-back
+     — a record bounced twice is measured on the round it is in now.
+
+     SKIPPED when no such event exists, which is the normal case and also
+     covers every record sent back before that logging shipped: "this did
+     not happen to this container" is the truth for both, and far better
+     than reporting an eternally pending 2-hour gate against every
+     container in the pipeline.
+
+     Completed by Stage 1's own resubmission — actual['1'] is rewritten
+     each time Stage 1 is submitted, so a timestamp at or after the
+     send-back IS the resubmission. An earlier one belongs to the original
+     submission and means the correction is still outstanding. */
+  let sentBackAt = null;
+  try {
+    const sb = (await getMoveHistory(container, leaseId)).find((h) => safeStr(h.event).trim() === 'SENT_BACK' && /billing/i.test(safeStr(h.reason)));
+    sentBackAt = sb ? parseStamp(sb.timestamp) : null;
+  } catch (e) { sentBackAt = null; } // history unreadable -> 1.1 reads Skipped, never blocks the report
+  skipped['1.1'] = !sentBackAt;
+  actual['1.1'] = (sentBackAt && actual['1'] && actual['1'].getTime() >= sentBackAt.getTime()) ? actual['1'] : null;
+  by['1.1'] = actual['1.1'] ? safeStr(row[OL_STAGE_INFO[1].statusCol - 1]) : '';
+
   /* "Move To Stage" fallback — explicit follow-up report 2026-11-04 ("this
      is move the stage this is erly show", then "mov to stage automatickky
      submitted date its 0m"): a container moved forward by hand (Reason
@@ -376,7 +471,33 @@ async function _buildRecordStages({ row, apStatusCol, apTsCol, entryStampIndex, 
   // Stage 5's entry: previous REAL stage's actual — Stage 4's, unless Stage
   // 4 was skipped, in which case it's whatever fed Stage 4 (the Gate-In
   // timestamp) directly.
-  entry['5'] = actual['4'];
+  entry['4A'] = actual['4'];
+  // 4.5 chains from 4A, or straight from Stage 4 when 4A was skipped.
+  entry['4.5'] = (!skipped['4A'] && actual['4A']) || actual['4'] || null;
+  /* 1.1 is deliberately OUT of the chain — it is a loop-back, not a step,
+     so it starts at its own send-back event and nothing downstream
+     chains from it. */
+  entry['1.1'] = sentBackAt;
+  /* Stage 5's entry is now the LAST gate actually crossed: 4.5's
+     confirmation where that gate applies, else 4A's decision, else Stage
+     4 itself. That is a real change to Stage 5's own TAT for anything
+     going through 4.5 — correct, since Billing genuinely cannot start
+     until the client confirms (getOffLeaseData holds the row out of the
+     Stage 5 queue until then), and measuring from Inspection was
+     charging Billing for a wait that was never its own. The fallback
+     chain matters for records that reached Billing before 4.5 existed:
+     without it they would read Pending forever. */
+  const fcChainAt = (!skipped['4.5'] && actual['4.5']) || (!skipped['4A'] && actual['4A']) || null;
+  /* Only adopt the gate's timestamp when it could actually have gated this
+     Billing — i.e. it does not postdate Billing's own completion. Stage 4A
+     and 4.5 were added to a sheet full of history, and several older rows
+     carry a December auto-approval stamp against a Billing that completed
+     in September; chaining from those turned every one of them into a
+     nonsensical "80d Early". Those fall back to the pre-2026-12 chain
+     (Stage 4's actual), which is what they were measured against anyway. */
+  entry['5'] = (fcChainAt && (!billingDoneAt || fcChainAt.getTime() <= billingDoneAt.getTime()))
+    ? fcChainAt
+    : (actual['4'] || null);
   entry['6'] = actual['5'];
   entry['6A'] = actual['6'];
   entry['6B'] = actual['6A'];
