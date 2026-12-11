@@ -11,5 +11,9 @@ import { apiClient } from '../shared/auth/index.js';
  * ATTACH_TARGETS doc comment for the full reasoning). Omit all three for
  * the old best-effort-only behavior, unchanged for every other caller.
  */
-export const uploadFileToDrive = ({ base64Data, mimeType, fileName, attach, field, rowNum, rowNums }) =>
-  apiClient.post('/uploads', { base64Data, mimeType, fileName, attach, field, rowNum, rowNums }).then((r) => r.data.url);
+/* `containerNos` — for an upload whose row does not exist yet, so it
+   cannot be addressed by rowNum (the Off-Lease Container modal's Email
+   Confirmation). See upload.controller.js's offleaseEmailConfirmation
+   target for how the row is resolved later. */
+export const uploadFileToDrive = ({ base64Data, mimeType, fileName, attach, field, rowNum, rowNums, containerNo, containerNos }) =>
+  apiClient.post('/uploads', { base64Data, mimeType, fileName, attach, field, rowNum, rowNums, containerNo, containerNos }).then((r) => r.data.url);

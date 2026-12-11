@@ -95,9 +95,21 @@ export async function getMoveHistory(containerNo, leaseId) {
  * Best-effort by design of the caller (never allowed to fail the move
  * itself) — see those functions' own try/catch around this call.
  */
-export async function addMoveHistoryEntry({ containerNo, leaseId, clientName, event, reason, commentType, remarks, date, fromStage, toStage, by }) {
+export async function addMoveHistoryEntry({ containerNo, leaseId, clientName, event, reason, commentType, remarks, date, fromStage, toStage, by, at }) {
+  /* `at` — the moment the event ACTUALLY happened, for a caller that
+     knows it and is appending later than that. Added 2026-12-11 for the
+     Billing Send Back entry, which is written from the outbox replay of
+     saveOffLeaseSendBackFromBilling rather than from the request itself:
+     during a Sheets quota outage that replay can run hours behind, and
+     Stage 1.1's TAT is measured FROM this timestamp, so stamping it at
+     append time would quietly report the send-back as having happened
+     whenever the queue drained. Every existing caller omits it and keeps
+     the old behaviour exactly. */
+  const stampAt = (at instanceof Date && !Number.isNaN(at.getTime()))
+    ? at
+    : (at && !Number.isNaN(new Date(at).getTime()) ? new Date(at) : new Date());
   const row = [
-    dmyTime(new Date()), safeStr(containerNo).trim().toUpperCase(), safeStr(leaseId).trim(), safeStr(clientName).trim(),
+    dmyTime(stampAt), safeStr(containerNo).trim().toUpperCase(), safeStr(leaseId).trim(), safeStr(clientName).trim(),
     safeStr(event).trim(), safeStr(reason).trim(), safeStr(commentType).trim(), safeStr(remarks).trim(),
     safeStr(date).trim(), safeStr(fromStage).trim(), safeStr(toStage).trim(), safeStr(by || '').trim()
   ];

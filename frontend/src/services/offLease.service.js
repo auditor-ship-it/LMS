@@ -81,8 +81,23 @@ export async function saveFinalConfirmationTableData(containerNo, table, rowNum)
 export async function lookupContainer(containerNo, leaseId, row) {
   return getOffLeaseContainerDetail(containerNo, leaseId, row);
 }
-export async function trackContainer(containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange) {
-  const res = await addToOffLeaseTracking(containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange);
+/* BUG FOUND AND FIXED 2026-12-11 (live report: "data aaya nhi offlease
+   intimation last billing and email conformation file", with the
+   notification mail for two freshly-raised containers showing OL
+   Intimation Date, Final Billing Date, Client Email and Email
+   Confirmation all as "-"). LeaseExpiryPage's handleOffLeaseSubmit was
+   already passing nine arguments here, and OffLeaseModal was already
+   collecting all three new fields, but this wrapper still declared only
+   six — so intimationDate/finalBillingDate/clientEmailId were dropped one
+   call short of the network, silently, with no error anywhere. Confirmed
+   on SZLU9656796 and SZLU9181601 (tracking rows 114 and 115): cols 10, 13
+   and 423 all written blank.
+
+   A positional pass-through this long is exactly how that happens. It is
+   kept only because the api-layer function is positional too — add the
+   next field at BOTH ends. */
+export async function trackContainer(containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange, intimationDate, finalBillingDate, clientEmailId) {
+  const res = await addToOffLeaseTracking(containerNo, deployedRow, remarks, personName, emailConfirmationUrl, locationChange, intimationDate, finalBillingDate, clientEmailId);
   invalidate('off-lease');
   return res;
 }

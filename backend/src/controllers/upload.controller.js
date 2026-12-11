@@ -2,7 +2,7 @@ import { uploadToDrive } from '../services/googleDrive.service.js';
 import { queuePendingUpload } from '../services/pendingUpload.service.js';
 import { SHEETS } from '../config/sheets.config.js';
 import { SIGNED_COPY_COL, DRAFT_PO_FILE_COL, DRAFT_OTHER_FILE_COL } from '../services/expiry.service.js';
-import { OL_MOVE_PROOF_FILE_COL } from '../services/offlease.service.js';
+import { OL_MOVE_PROOF_FILE_COL, OL_EMAIL_CONFIRMATION_COL, OL_STAGE1_EMAIL_NOTIFICATION_COL } from '../services/offlease.service.js';
 
 /** `attach`/`rowNum` -> the real {sheet, col, mongoCollection, mongoField}
  *  a background-retried upload patches back in later (see
@@ -46,15 +46,63 @@ const ATTACH_TARGETS = {
     sheet: SHEETS.OFF_LEASE_TRACKING,
     mongoCollection: SHEETS.OFF_LEASE_TRACKING,
     fields: { proofFile: OL_MOVE_PROOF_FILE_COL }
+  },
+  /* The Off-Lease Container modal's Email Confirmation — BUG FOUND AND
+     FIXED 2026-12-11 (live: SZLU9656796 and SZLU9181601 raised with a
+     file attached, both landing with a blank Email Confirmation; three
+     `_pending_uploads` rows for that same PDF, all attachTo: null, all
+     status 'done' with a real Drive URL nothing ever read).
+
+     Unlike every target above, this upload happens BEFORE its row
+     exists — the file is uploaded inside the modal, and the Off-Lease
+     Tracking row is only appended once that returns. So there is no
+     rowNum to resolve against, and resolveAttachTo's rowNum/rowNums
+     requirement made it silently return null, which is exactly how the
+     file got orphaned.
+
+     `byContainer` defers the lookup instead: the target carries the
+     container number, and pendingUpload.service.js resolves it to the
+     real row when the retry finally succeeds — by which point the row is
+     long since created (it is appended milliseconds after the upload
+     call returns, not minutes).
+
+     Two columns, not one: 398 is the record of what was attached at
+     intimation, 12 is Stage 1's own Email Notification field, which is
+     pre-filled from the same file (see addToOffLeaseTrackingFast). */
+  offleaseEmailConfirmation: {
+    sheet: SHEETS.OFF_LEASE_TRACKING,
+    mongoCollection: SHEETS.OFF_LEASE_TRACKING,
+    byContainer: true,
+    cols: [OL_EMAIL_CONFIRMATION_COL, OL_STAGE1_EMAIL_NOTIFICATION_COL]
   }
 };
 
 /** `rowNum` — a single row (the normal, single-item Save/Submit case).
  *  `rowNums` — several rows that all get the SAME uploaded file (the bulk
  *  form case, one file applied to every selected container at once). */
-function resolveAttachTo(attach, field, rowNum, rowNums) {
+/* Exported for offleaseUploadAttach.test.js. This function is the single
+   point where "what is this file for" becomes "which cell does it go in",
+   and a null from it means the file is orphaned on a quota outage — which
+   is exactly how 27 uploads were lost. It is worth a test. */
+export function resolveAttachTo(attach, field, rowNum, rowNums, containerNos) {
   const target = attach && ATTACH_TARGETS[attach];
   if (!target) return null;
+  /* Deferred, container-addressed target — see offleaseEmailConfirmation's
+     own doc comment. One entry per container x column; the row number is
+     deliberately absent and filled in later. */
+  if (target.byContainer) {
+    const containers = (Array.isArray(containerNos) ? containerNos : [containerNos])
+      .map((c) => String(c || '').trim())
+      .filter(Boolean);
+    if (!containers.length) return null;
+    const targets = [];
+    for (const containerNo of containers) {
+      for (const c of target.cols) {
+        targets.push({ sheet: target.sheet, mongoCollection: target.mongoCollection, col: c, containerNo });
+      }
+    }
+    return { targets };
+  }
   let col;
   if (target.dynamicField) {
     const m = /^col_(\d+)$/.exec(String(field || ''));
@@ -100,13 +148,13 @@ function resolveAttachTo(attach, field, rowNum, rowNums) {
  * — the user never sees an error either way, but the file isn't lost.
  */
 export async function uploadFile(req, res) {
-  const { base64Data, mimeType, fileName, attach, field, rowNum, rowNums } = req.body;
+  const { base64Data, mimeType, fileName, attach, field, rowNum, rowNums, containerNo, containerNos } = req.body;
   if (!base64Data || !fileName) {
     return res.status(400).json({ error: 'base64Data and fileName are required' });
   }
   const url = await uploadToDrive(base64Data, mimeType, fileName);
   if (!url) {
-    await queuePendingUpload({ base64Data, mimeType, fileName, attachTo: resolveAttachTo(attach, field, rowNum, rowNums) });
+    await queuePendingUpload({ base64Data, mimeType, fileName, attachTo: resolveAttachTo(attach, field, rowNum, rowNums, containerNos || containerNo) });
   }
   res.json({ url });
 }

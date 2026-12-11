@@ -649,9 +649,9 @@ const OL_PAYMENT_DONE_STATUS_COL = 403;
  *  saveOffLeaseInspectionApprovalActionFast and the stageNum===3 clear
  *  block below). */
 const OL_INSPECTION_APPROVAL_REMARK_COL = 404;
-const OL_INSPECTION_APPROVAL_TIMESTAMP_COL = 405;
+export const OL_INSPECTION_APPROVAL_TIMESTAMP_COL = 405;
 const OL_INSPECTION_APPROVAL_USER_COL = 406;
-const OL_INSPECTION_APPROVAL_STATUS_COL = 407;
+export const OL_INSPECTION_APPROVAL_STATUS_COL = 407;
 const OL_INSPECTION_APPROVAL_ITEMS_COL = 408;
 
 /** Stage 4.5 — Final Confirmation, explicit request 2026-12-03 ("stage 4A
@@ -669,9 +669,9 @@ const OL_INSPECTION_APPROVAL_ITEMS_COL = 408;
  *  marker (see the clear block in saveOffLeaseInspectionApprovalAction(Fast)
  *  below), moving the row back into "Final Confirmation" fresh. */
 const OL_FINAL_CONFIRMATION_REMARK_COL = 409;
-const OL_FINAL_CONFIRMATION_TIMESTAMP_COL = 410;
+export const OL_FINAL_CONFIRMATION_TIMESTAMP_COL = 410;
 const OL_FINAL_CONFIRMATION_USER_COL = 411;
-const OL_FINAL_CONFIRMATION_STATUS_COL = 412;
+export const OL_FINAL_CONFIRMATION_STATUS_COL = 412;
 
 /** Stage 4.5's own 4-row cost table — explicit request 2026-12-04, screenshot
  *  of a sheet with rows Repair Estimate (Inspection) / Transport Bill / SD
@@ -1998,7 +1998,12 @@ const OL_TRACKING_PERSON_NAME_COL = 304;
  * OffLeaseModal (Lease Expiry) form as Person Name/Remarks above, captured
  * at the same moment. New column — see olHeaders.generated.js's own doc
  * comment on index 398. */
-const OL_EMAIL_CONFIRMATION_COL = 398;
+export const OL_EMAIL_CONFIRMATION_COL = 398;
+/** Stage 1's own "Email Notification" file cell. Named and exported
+ *  2026-12-11 so upload.controller.js can address it without a bare 12
+ *  travelling through the browser — same reasoning as
+ *  OL_MOVE_PROOF_FILE_COL's own ATTACH_TARGETS entry. */
+export const OL_STAGE1_EMAIL_NOTIFICATION_COL = 12;
 
 /** The CLIENT's own email address(es), captured in the Off-Lease Container
  *  modal — explicit request 2026-12-10. Distinct from
@@ -2215,15 +2220,26 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
   newRow[9] = typeof rateVal === 'number' ? rateVal : safeStr(rateVal);
   newRow[10] = safeStr(intimationDate).trim();      // OL Intimation Date
   /* col_13 Final Billing Date — captured at creation as of 2026-12-10 with
-     a 30-day notice default. 11 and 12 (OL Date, Email Notification URL)
-     stay blank and are Stage 1's to fill, which is why the array is 14 wide
-     rather than stopping at 11. */
+     a 30-day notice default. Col 11 (OL Date) stays blank and is Stage 1's
+     to fill; col 12 (Email Notification) is filled just below from the
+     mail uploaded here. Either way the array is 14 wide, not 11. */
   newRow[13] = safeStr(finalBillingDate).trim();    // Final Billing Date
 
   const rmk = safeStr(remarks).trim();
   const person = safeStr(personName).trim();
   const emailConfirmation = safeStr(emailConfirmationUrl).trim();
   const clientEmail = safeStr(clientEmailId).trim();
+  /* Stage 1's own "Email Notification" cell (col 12) gets the SAME file —
+     explicit request 2026-12-11 ("ol intimation and last billing and
+     attrechemt fethc"). The client's off-lease mail is uploaded once, in
+     the Off-Lease Container modal, and Stage 1 was then asking for it a
+     second time against an empty upload box. Col 398 keeps its own copy
+     as the record of what was attached AT INTIMATION — Stage 1 may later
+     replace col 12 with a different file, and that must not rewrite
+     history. Written into newRow before mirrorRow is cloned and before
+     the replay is queued, so the mirror and the live Sheet get it
+     together. */
+  newRow[OL_STAGE1_EMAIL_NOTIFICATION_COL] = emailConfirmation;
   const mirrorRow = [...newRow];
   mirrorRow[OL_TRACKING_REMARKS_COL] = rmk;
   mirrorRow[OL_TRACKING_PERSON_NAME_COL] = person;
@@ -5154,7 +5170,7 @@ export const OL_MOVE_REASONS = ['Client to Client', 'Client Scope', 'Other', 'Pu
  *  that queue without a Stage 4A approval) and getOffLeaseData (which holds
  *  them out of Billing until the confirmation is made), so the two can
  *  never disagree about which reasons stop at 4.5. */
-const OL_FINAL_CONFIRMATION_MOVE_REASONS = new Set(['Purchased', 'Location Change']);
+export const OL_FINAL_CONFIRMATION_MOVE_REASONS = new Set(['Purchased', 'Location Change']);
 
 /**
  * Is this row sitting at Stage 4.5 (Final Confirmation) right now?
@@ -7691,7 +7707,7 @@ export async function getOffLeaseDashboardData(user) {
     active: 0, pendingApproval: 0, byStage: { ...byStageQueueCounts }, completedThisMonth: 0,
     /* Added for the dashboard's Hold/Outstanding scorecards — 2026-09-04. */
     holdStage1: 0, outstandingCount: 0, outstandingWithDamageCount: 0,
-    // "Stage 4.5 · Billing Send Back" card — explicit request 2026-11-18, see
+    // "Stage 1.1 · Billing Send Back" card — explicit request 2026-11-18, see
     // the billingSendBackNote doc comment below for what it counts.
     billingSendBackPending: 0
   };
@@ -7866,6 +7882,24 @@ export async function getOffLeaseDashboardData(user) {
          actual "when was this off-lease request raised" date a month-wise
          report needs; unlike col 11 it is never a future projection. */
       intimationDate: fmtCell(row[10]),
+      /* When this container was physically gated in — explicit request
+         2026-12-11 ("kitne nov month mai offlease mai kitne aayee kitna
+         gate in hua hai and kitne inpsection hua hai"), for the Reports
+         page's own Off-Lease Throughput table.
+
+         NOT readable from the stage strip: Stage 3 (Gate In, internal 7)
+         is completed by BYPASS from the depot's Gate-In form, never by a
+         human filling its status column — confirmed live, that column
+         (135) is empty on all 112 tracking rows, so stages[].timestamp for
+         it is blank for every container that ever gated in. The real
+         moment lives on the resolved Gate-In form row, which this loop has
+         already picked (client- and cycle-scoped, see
+         pickGateFormForClient).
+
+         Same field offLeaseTatTracking.service.js reads for its own Stage
+         3 actual (`gfRow.timestamp`), deliberately — the TAT page and this
+         report must never disagree about when a container gated in. */
+      gateInDate: isGatedIn(gfRow) ? fmtCell(gfRow?.timestamp) : '',
       raisedBy: safeStr(row[OL_STAGE_INFO[1].statusCol - 1]),
       stages: c.stages,
       approvalStatus: c.approvalStatus,
@@ -10289,7 +10323,10 @@ export async function saveOffLeaseSendBackFromApprovalFast(containerNo, userEmai
     throw new AppError('Stage 1 is not completed yet — nothing pending approval to send back.');
   }
 
-  const rmk = safeStr(remarks).trim() || `Sent back to Stage 1 on ${fmtDMYHM(new Date())} by ${userEmail || 'unknown'}`;
+  /* The real moment of the send-back, as the user experienced it — the
+     replay queued below can run much later (see addMoveHistoryEntry's `at`). */
+  const sentBackAt = new Date();
+  const rmk = safeStr(remarks).trim() || `Sent back to Stage 1 on ${fmtDMYHM(sentBackAt)} by ${userEmail || 'unknown'}`;
   const patch = { [`row.${stage1StatusCol}`]: '', 'row.14': rmk };
 
   const apStatusCol = _findOlColumnMulti(headers, ['intimation approval status', 'intimation appt status', 'approval status']);
@@ -10350,7 +10387,7 @@ export async function saveOffLeaseSendBackFromApprovalFast(containerNo, userEmai
  * no-op on that one cell). The container goes back to Stage 1 either way,
  * which is the actual, explicitly-requested behavior.
  */
-export async function saveOffLeaseSendBackFromBilling(containerNo, userEmail, remarks = '', knownRow) {
+export async function saveOffLeaseSendBackFromBilling(containerNo, userEmail, remarks = '', knownRow, sentBackAtIso = '') {
   await checkActionPermission('offlease5', userEmail);
 
   return withSheetLock(OL_SHEET, async () => {
@@ -10388,6 +10425,41 @@ export async function saveOffLeaseSendBackFromBilling(containerNo, userEmail, re
       console.error('[OL-SEND-BACK] mirror patch failed (reconcile will correct):', e?.message || e);
     }
 
+    /* Audit the send-back — explicit request 2026-12-11 ("stage 1.1 2
+       hours tat time"). Stage 1.1 (Billing Send Back) needs a real "when
+       did Final Billing push this back" moment to measure its 2-hour TAT
+       from, and this row carries none: the send-back CLEARS Stage 1's and
+       Stage 5's status columns and writes its note into two remark cells,
+       not one of which holds a timestamp.
+
+       Rather than add yet another column to a sheet already 424 wide (and
+       while the 420-vs-422 numbering question is still open), it goes in
+       the append-only Move History log, which exists for precisely this
+       ("STAGE 2 'MOVE TO STAGE' / 'SEND BACK' AUDIT TRAIL") and already
+       outlives the clearing of the live row.
+
+       `at` is the moment the Fast path wrote to Mongo, not now — see
+       addMoveHistoryEntry's own doc comment for why that matters here.
+
+       Best-effort, like every other addMoveHistoryEntry call site: this
+       must never fail the send-back itself. The cost of a failure is that
+       Stage 1.1 reads "—" for that record, which is the honest answer when
+       the moment genuinely was not recorded. Records sent back BEFORE this
+       shipped have no entry either, for the same reason. */
+    try {
+      const sbRow = rows[rn - 2] || [];
+      await addMoveHistoryEntry({
+        containerNo, leaseId: safeStr(sbRow[1]), clientName: safeStr(sbRow[5]),
+        event: 'SENT_BACK', reason: 'Billing Send Back', commentType: '', remarks: rmk, date: '',
+        fromStage: stageCaption(OL_BILLING_INTERNAL),
+        toStage: stageCaption(1),
+        by: userEmail,
+        at: sentBackAtIso
+      });
+    } catch (e) {
+      console.error('[OL-SEND-BACK] history log failed (non-fatal):', e?.message || e);
+    }
+
     return 'OK';
   });
 }
@@ -10422,7 +10494,10 @@ export async function saveOffLeaseSendBackFromBillingFast(containerNo, userEmail
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseSendBackFromBilling', [containerNo, userEmail, remarks, resolvedRow], { actor: userEmail });
+  /* 5th arg (sentBackAtIso) is new 2026-12-11. A worker still running the
+     4-argument version ignores it and logs no history entry — the send-back
+     itself replays identically either way. */
+  await enqueueSheetReplay('offlease.saveOffLeaseSendBackFromBilling', [containerNo, userEmail, remarks, resolvedRow, sentBackAt.toISOString()], { actor: userEmail });
 
   return 'OK';
 }

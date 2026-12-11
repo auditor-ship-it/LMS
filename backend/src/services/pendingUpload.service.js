@@ -32,6 +32,50 @@ import { batchUpdateValues, colLetter } from './googleSheets.service.js';
 import { logger } from '../utils/logger.js';
 
 export const PENDING_UPLOADS_COLLECTION = '_pending_uploads';
+
+/**
+ * A target that names a CONTAINER instead of a row — see
+ * upload.controller.js's offleaseEmailConfirmation entry for why that
+ * exists (the file is uploaded before its row is created, so there is no
+ * row number to record at queue time). Resolves to the live row now, when
+ * the upload has finally gone through and the row certainly exists.
+ *
+ * The LAST matching row wins. Container numbers are NOT unique on this
+ * sheet — the same box is re-leased and off-leased again (TRIU6681671 has
+ * two rows) — and the row this file belongs to is the one just created,
+ * which is the newest. Matching the first would attach today's mail to a
+ * cycle that closed months ago.
+ *
+ * Returns null when the container cannot be found at all, which leaves the
+ * upload recorded as done with its Drive URL still on the doc: recoverable
+ * by hand, which is what the orphaned entries this fixes already were.
+ */
+/** The pure half of the lookup above: newest mirror doc whose column 0 is
+ *  this container, or null. Split out and exported so it can be tested
+ *  without Mongo — see offleaseUploadAttach.test.js. */
+export function _pickNewestRowForContainer(docs, containerNo) {
+  const norm = (v) => String(v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const want = norm(containerNo);
+  if (!want) return null;
+  let hit = null;
+  for (const d of docs || []) {
+    if (norm((d.row || [])[0]) !== want) continue;
+    const n = parseInt(String(d.key).replace('row_', ''), 10);
+    if (!Number.isFinite(n)) continue;
+    if (!hit || n > hit.n) hit = { n, key: d.key };
+  }
+  return hit;
+}
+
+async function _resolveContainerTarget(t) {
+  const docs = await getCollection(t.mongoCollection)
+    .find({ key: { $exists: true } }).toArray();
+  const hit = _pickNewestRowForContainer(docs, t.containerNo);
+  if (!hit) return null;
+  // mongoKey is row_<n> and the sheet row is n + 2 — the same offset every
+  // writer in offlease.service.js uses (`key: row_${rn - 2}`).
+  return { ...t, mongoKey: hit.key, mongoField: `row.${t.col}`, rowNum: hit.n + 2 };
+}
 const MAX_ATTEMPTS = 200; // background-only, never blocks a user — generous budget before giving up
 const BATCH_SIZE = 10;
 
@@ -82,7 +126,20 @@ export async function processPendingUploads() {
            just a single row — see upload.controller.js's resolveAttachTo
            for how a single rowNum vs. several get normalized into this
            same array shape before the doc is ever queued. */
-        const targets = Array.isArray(doc.attachTo.targets) ? doc.attachTo.targets : [doc.attachTo];
+        const rawTargets = Array.isArray(doc.attachTo.targets) ? doc.attachTo.targets : [doc.attachTo];
+        /* A container-addressed target carries no row of its own — resolve
+           it against the live mirror now. Anything that fails to resolve is
+           dropped from this pass rather than patching the wrong row. */
+        const targets = [];
+        for (const t of rawTargets) {
+          if (t && t.containerNo && !t.mongoKey) {
+            const resolved = await _resolveContainerTarget(t);
+            if (resolved) targets.push(resolved);
+            else logger.error(`[PENDING-UPLOAD] '${doc.fileName}': no Off-Lease row found for container ${t.containerNo} — URL left on the queue doc`);
+            continue;
+          }
+          targets.push(t);
+        }
         const sheetUpdates = [];
         for (const t of targets) {
           const { mongoCollection, mongoKey, mongoField, sheet, rowNum, col: colIdx } = t || {};

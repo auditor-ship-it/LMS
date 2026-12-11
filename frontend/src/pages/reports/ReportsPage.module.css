@@ -75,3 +75,17 @@
 }
 .weekChipLabel { font-size: 11.5px; font-weight: 600; color: var(--text-2); }
 .weekChipCount { font-size: 12.5px; font-weight: 800; color: var(--text); }
+
+/* Off-Lease Throughput — explicit request 2026-12-11. Monthly/Daily
+   switch, and the table's own totals row (a real row, not a tfoot — see
+   throughputRows' doc comment for why). */
+.grainRow {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.totalRow {
+  background: var(--surface-2);
+  font-weight: 800;
+}
+.totalRow td { border-top: 2px solid var(--line); }
