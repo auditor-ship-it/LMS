@@ -89,3 +89,28 @@
   font-weight: 800;
 }
 .totalRow td { border-top: 2px solid var(--line); }
+
+/* Off-Lease Throughput drill-down — explicit request 2026-12-12
+   ("clickable no and show data"): every non-zero count opens the
+   containers behind it, in place under the table. */
+.zero { color: var(--text-3); }
+.drill {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.drillHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.drillCount {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+/* Pushes Close to the right without a spacer element. */
+.drillHead > :last-child { margin-left: auto; }
