@@ -88,13 +88,25 @@ const stageStampOf = (it, stageNum) =>
    field the TAT page reads. The status column is still used as a fallback,
    in case anyone ever does fill it by hand. */
 const THROUGHPUT_STEPS = [
-  /* Raised = the OL Intimation Date the Off-Lease Container modal
-     captured (col 10): when the client actually gave notice. It is
-     routinely BACKDATED to the real notice date, which is why this column
-     reaches months the Stage 1 one does not. Falls back to the Stage 1
-     timestamp for a row that has no intimation date at all, so the column
-     stays a complete count rather than quietly losing rows. */
-  { key: 'raised', label: 'Off-Lease Raised', stampOf: (it) => String(it.intimationDate || '').trim() || stageStampOf(it, 1) },
+  /* Raised = when the off-lease was RAISED IN THE APP, from the Deployed
+     sheet's own Update stamp (see _offLeaseRaisedAtIndex on the backend).
+
+     CORRECTED 2026-12-12 on explicit report ("this two container offlease
+     raise 11 dec"). This column first used the Stage 1 timestamp, then —
+     when Stage 1 Entry became its own column — the OL Intimation Date.
+     Both were wrong for a column called "Raised": the intimation date is
+     when the CLIENT gave notice and is routinely backdated, so
+     SZLU9656796 and SZLU9181601, raised on 11-Dec against a 27-Nov
+     notice, were counted under November.
+
+     The notice date has not been thrown away — it is shown per container
+     in the drill-down, where it belongs: as a property of each record,
+     not as the thing the month buckets are built from.
+
+     The fallbacks matter only if the Deployed row were ever missing its
+     stamp (all 114 have one today): notice date, then Stage 1's, so the
+     column stays a complete count rather than quietly losing rows. */
+  { key: 'raised', label: 'Off-Lease Raised', stampOf: (it) => String(it.offLeaseRaisedAt || '').trim() || String(it.intimationDate || '').trim() || stageStampOf(it, 1) },
   /* Stage 1 Entry = when the Stage 1 form was actually submitted —
      explicit request 2026-12-11 ("add one konse month mai stage 1 mai
      entry aaya"). Deliberately separate from Raised above: the two answer
@@ -109,6 +121,11 @@ const THROUGHPUT_STEPS = [
 /** A zeroed bucket, derived from THROUGHPUT_STEPS so adding a step above
  *  is the only edit a new column needs. */
 const emptyThroughput = () => Object.fromEntries(THROUGHPUT_STEPS.map((st) => [st.key, 0]));
+/** The same shape, but each step holds the CONTAINERS behind its number —
+ *  explicit request 2026-12-12 ("clickable no and show data"). A count
+ *  nobody can open is a number you have to take on trust; this is what
+ *  the drill-down reads. */
+const emptyThroughputLists = () => Object.fromEntries(THROUGHPUT_STEPS.map((st) => [st.key, []]));
 const DAY_LABEL_FMT = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 
 /** Bucket key -> the label shown in the table's first column. */
@@ -247,6 +264,14 @@ export function ReportsPage() {
      Source is the same GET /offlease/dashboard payload the Off-Lease Report
      reads, so the two can never disagree about what happened. */
   const [grain, setGrain] = useState('month');
+  /* Which cell is open, as {bucketKey, stepKey} — NOT the rows themselves.
+     Holding the coordinates means the open panel re-reads from whatever
+     throughputRows currently is, so changing the year/month filter
+     refreshes the list underneath instead of leaving a stale one on
+     screen; a bucket that no longer exists simply closes itself. */
+  const [drill, setDrill] = useState(null);
+  const toggleDrill = (bucketKey, stepKey) => setDrill((d) =>
+    (d && d.bucketKey === bucketKey && d.stepKey === stepKey ? null : { bucketKey, stepKey }));
 
   const throughput = useMemo(() => {
     const keyOf = grain === 'month' ? monthKeyOf : dayKeyOf;
@@ -262,13 +287,31 @@ export function ReportsPage() {
            in the card's own hint so the table never looks like it is
            ignoring the filter bar by accident. */
         if (!inRange(key.slice(0, 7), year, grain === 'month' ? 'all' : month)) continue;
-        if (!buckets.has(key)) buckets.set(key, emptyThroughput());
-        buckets.get(key)[step.key] += 1;
+        if (!buckets.has(key)) buckets.set(key, emptyThroughputLists());
+        buckets.get(key)[step.key].push({
+          container: it.container,
+          clientName: it.clientName,
+          leaseId: it.leaseId,
+          currentStage: it.currentStage,
+          /* Kept on every drill row, not just the Raised column: "when did
+             the client give notice" is the question asked next, whichever
+             number was clicked. */
+          intimationDate: it.intimationDate,
+          /* The date that put this container in THIS bucket — not its
+             intimation date. Which date that is differs per column, so
+             showing it is the only way the drill-down explains itself. */
+          when: step.stampOf(it)
+        });
       }
     }
     return [...buckets.entries()]
       .sort((a, b) => b[0].localeCompare(a[0])) // newest first, same as every table here
-      .map(([key, v]) => ({ key, label: throughputLabel(key, grain), ...v }));
+      .map(([key, v]) => ({
+        key,
+        label: throughputLabel(key, grain),
+        ...Object.fromEntries(THROUGHPUT_STEPS.map((st) => [st.key, v[st.key].length])),
+        items: v
+      }));
   }, [olItems, year, month, grain]);
 
   /* The three tiles above the table. These obey BOTH filters (unlike the
@@ -290,12 +333,28 @@ export function ReportsPage() {
      which rows it adds up (the filtered ones). */
   const throughputRows = useMemo(() => {
     if (!throughput.length) return [];
-    const t = throughput.reduce((a, r) => {
-      for (const st of THROUGHPUT_STEPS) a[st.key] += r[st.key];
-      return a;
-    }, emptyThroughput());
-    return [...throughput, { key: '__total', label: 'Total', ...t, _total: true }];
+    const t = emptyThroughput();
+    const items = emptyThroughputLists();
+    for (const r of throughput) {
+      for (const st of THROUGHPUT_STEPS) {
+        t[st.key] += r[st.key];
+        items[st.key].push(...r.items[st.key]);
+      }
+    }
+    return [...throughput, { key: '__total', label: 'Total', ...t, items, _total: true }];
   }, [throughput]);
+
+  /* The open cell's containers, newest event first. Resolved from the
+     live rows every render — see the drill state's own comment. */
+  const drillView = useMemo(() => {
+    if (!drill) return null;
+    const row = throughputRows.find((r) => r.key === drill.bucketKey);
+    const step = THROUGHPUT_STEPS.find((st) => st.key === drill.stepKey);
+    if (!row || !step) return null;
+    const items = [...(row.items?.[step.key] || [])]
+      .sort((a, b) => String(b.when).localeCompare(String(a.when)));
+    return { title: `${step.label} — ${row.label}`, stepLabel: step.label, items };
+  }, [drill, throughputRows]);
 
   const renewalRows = useMemo(() => rnItems
     .filter((r) => inRange(monthKeyOf(r.timestamp), year, month))
@@ -560,17 +619,19 @@ export function ReportsPage() {
             <p className={styles.hint}>
               Each column counts by its own step&rsquo;s date, so the numbers in a row are not the same
               containers: one raised in October and gated in in November is October&rsquo;s Raised and
-              November&rsquo;s Gate In. <strong>Off-Lease Raised</strong> is the intimation date — when the
-              client gave notice, often backdated; <strong>Stage 1 Entry</strong> is when the Stage 1 form
-              was actually submitted, so a month can show few notices and many entries while a backlog
-              is cleared.
+              November&rsquo;s Gate In. <strong>Off-Lease Raised</strong> is when the off-lease was raised
+              in the app; <strong>Stage 1 Entry</strong> is when the Stage 1 form was actually submitted,
+              so a month can show many raised and few entries while a backlog builds. The client&rsquo;s own
+              notice date is often earlier and is shown per container when you open a number.
               {grain === 'month'
                 ? ' The monthly table shows every month of the selected year; the Month filter applies to the tiles above and to the daily view.'
                 : ' The daily table follows both the Year and Month filters.'}
             </p>
             <div className={styles.grainRow}>
-              <Button size="sm" variant={grain === 'month' ? 'primary' : 'secondary'} onClick={() => setGrain('month')}>Monthly</Button>
-              <Button size="sm" variant={grain === 'day' ? 'primary' : 'secondary'} onClick={() => setGrain('day')}>Daily</Button>
+              {/* Switching grain re-keys every bucket (2026-11 vs
+                  2026-11-04), so an open cell would point at nothing. */}
+              <Button size="sm" variant={grain === 'month' ? 'primary' : 'secondary'} onClick={() => { setGrain('month'); setDrill(null); }}>Monthly</Button>
+              <Button size="sm" variant={grain === 'day' ? 'primary' : 'secondary'} onClick={() => { setGrain('day'); setDrill(null); }}>Daily</Button>
             </div>
             <DataGrid
               headers={[grain === 'month' ? 'Month' : 'Date', ...THROUGHPUT_STEPS.map((st) => st.label)]}
@@ -581,9 +642,50 @@ export function ReportsPage() {
               emptyMessage="No off-lease activity for this period"
               renderRow={(_v, r) => [
                 <td key="l"><strong>{r.label}</strong></td>,
-                ...THROUGHPUT_STEPS.map((st) => <td key={st.key}>{r[st.key]}</td>)
+                /* A zero is plain text, not a dead button — there is
+                   nothing behind it to open. */
+                ...THROUGHPUT_STEPS.map((st) => (
+                  <td key={st.key}>
+                    {r[st.key] > 0 ? (
+                      <button
+                        type="button"
+                        className={styles.link}
+                        aria-expanded={!!(drill && drill.bucketKey === r.key && drill.stepKey === st.key)}
+                        onClick={() => toggleDrill(r.key, st.key)}
+                        title={`Show the ${r[st.key]} container${r[st.key] === 1 ? '' : 's'} behind this`}
+                      >
+                        {r[st.key]}
+                      </button>
+                    ) : <span className={styles.zero}>0</span>}
+                  </td>
+                ))
               ]}
             />
+            {drillView && (
+              <div className={styles.drill}>
+                <div className={styles.drillHead}>
+                  <strong>{drillView.title}</strong>
+                  <span className={styles.drillCount}>
+                    {drillView.items.length} container{drillView.items.length === 1 ? '' : 's'}
+                  </span>
+                  <Button size="sm" variant="secondary" onClick={() => setDrill(null)}>Close</Button>
+                </div>
+                <DataGrid
+                  headers={['Container No', 'Client Name', 'Lease ID', drillView.stepLabel + ' date', 'Notice Given', 'Current Stage']}
+                  rows={drillView.items}
+                  rowKey={(r, i) => `${r.container}-${r.leaseId || ''}-${i}`}
+                  emptyMessage="Nothing in this bucket"
+                  renderRow={(_v, r) => [
+                    <td key="c"><strong>{r.container}</strong></td>,
+                    <td key="n">{r.clientName || '—'}</td>,
+                    <td key="l">{r.leaseId || '—'}</td>,
+                    <td key="w">{r.when || '—'}</td>,
+                    <td key="i">{r.intimationDate || '—'}</td>,
+                    <td key="s">{r.currentStage || '—'}</td>
+                  ]}
+                />
+              </div>
+            )}
           </>
         )}
       </Card>

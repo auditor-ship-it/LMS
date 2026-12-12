@@ -7609,6 +7609,44 @@ function _completedThisMonth(stage8) {
 const OL_DASHBOARD_CACHE_KEY = 'offlease_dashboard_raw_v1';
 const OL_DASHBOARD_TTL_SECS = 20;
 
+/**
+ * Container -> when its off-lease was RAISED in the app, from the Deployed
+ * sheet's own "Update" column (21) on the row whose Status (22) reads
+ * Off-Lease. That stamp is written by addToOffLeaseTracking(Fast) at the
+ * exact moment the tracking row is appended, so it is the only honest
+ * record of "when did this enter the off-lease pipeline".
+ *
+ * Added 2026-12-12 on explicit report ("this two container offlease raise
+ * 11 dec"): the Reports throughput table was counting Raised by the OL
+ * INTIMATION DATE instead, which is the date the CLIENT gave notice and is
+ * routinely backdated — SZLU9656796 / SZLU9181601 were raised on 11-Dec
+ * against a 27-Nov notice, and landed under November.
+ *
+ * Same column offLeaseTatTracking.service.js anchors Stage 1 entry on, for
+ * the same reason; confirmed present on all 114 tracking rows, so nothing
+ * falls through. Mongo-backed and cached upstream, so this costs no live
+ * Sheets read.
+ *
+ * Keyed by container only, NOT container+client. The Deployed row is the
+ * one this off-lease was raised FROM, and a re-leased container gets a new
+ * Deployed row whose Status is no longer Off-Lease, so the filter above
+ * already keeps the two apart; first match wins.
+ */
+async function _offLeaseRaisedAtIndex() {
+  const map = new Map();
+  try {
+    const { rows } = await getSheetDataFromMongo(SHEETS.DEPLOYED);
+    for (const r of rows) {
+      if (!/off[\s-]?lease/i.test(safeStr(r[22]))) continue;
+      const k = _containerKey(r[0]);
+      if (k && !map.has(k)) map.set(k, safeStr(r[21]).trim());
+    }
+  } catch (e) {
+    console.error('[OL-RAISED-AT] index build failed (column degrades to blank):', e?.message || e);
+  }
+  return map;
+}
+
 export async function getOffLeaseDashboardData(user) {
   /* No _ensureOffLeaseSheet() here. It exists to create the tab and widen the
      header row before a WRITE; this function only reads, and reads from the
@@ -7631,6 +7669,7 @@ export async function getOffLeaseDashboardData(user) {
   }, { degradeOnError: true });
   const gate = await _offLeaseAccessGate(user);
   const gateFormIndex = getGateFormIndexSync();
+  const raisedAtIndex = await _offLeaseRaisedAtIndex();
   /* Cache/disk-only, same as the gate form index — cheap enough to always
      resolve. CHANGED 2026-11-20 — now client-matched, same as
      getOffLeaseData's own fix (see that function's own BUG FOUND AND FIXED
@@ -7900,6 +7939,10 @@ export async function getOffLeaseDashboardData(user) {
          3 actual (`gfRow.timestamp`), deliberately — the TAT page and this
          report must never disagree about when a container gated in. */
       gateInDate: isGatedIn(gfRow) ? fmtCell(gfRow?.timestamp) : '',
+      /* When the off-lease was RAISED in the app — distinct from
+         intimationDate just above, which is when the CLIENT gave notice
+         and is routinely backdated. See _offLeaseRaisedAtIndex. */
+      offLeaseRaisedAt: fmtCell(raisedAtIndex.get(containerKey) || ''),
       raisedBy: safeStr(row[OL_STAGE_INFO[1].statusCol - 1]),
       stages: c.stages,
       approvalStatus: c.approvalStatus,
