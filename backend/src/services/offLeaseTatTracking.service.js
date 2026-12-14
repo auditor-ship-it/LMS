@@ -32,7 +32,7 @@
 import { getSheetDataFromMongo } from './mongoSheetData.service.js';
 import { SHEETS } from '../config/sheets.config.js';
 import { safeStr } from '../utils/format.js';
-import { normKey } from '../utils/normalize.js';
+import { normKey, splitContainers } from '../utils/normalize.js';
 import { OL_STAGE_INFO, _findOlColumnMulti, _offLeaseAccessGate, OL_MOVE_REASON_COL, OL_MOVE_TIMESTAMP_COL, OL_MOVE_DATE_COL, OL_MOVE_BY_COL, OL_MOVE_JUMP_TARGET_COL, OL_INSPECTION_APPROVAL_STATUS_COL, OL_INSPECTION_APPROVAL_TIMESTAMP_COL, OL_FINAL_CONFIRMATION_STATUS_COL, OL_FINAL_CONFIRMATION_TIMESTAMP_COL, OL_FINAL_CONFIRMATION_MOVE_REASONS } from './offlease.service.js';
 
 // Jump target (OL_MOVE_JUMP_TARGET_COL) internal stage -> display stage —
@@ -124,15 +124,57 @@ async function _buildRefundIndex(callerEmail) {
   } catch (e) {
     return { byComposite: new Map(), byContainerSingle: new Map(), countByContainer: new Map() };
   }
-  const countByContainer = new Map();
+  /* BUG FOUND AND FIXED 2026-12-14 (explicit report on SJKU4000104/OF0044:
+     "stage 6 mai Delay / Early iska stuts kyu nhi dikha raha hai and 6 a
+     mai kab aaya yah bhi dikh na chhaiye hai"). A BULK bill — one SD Refund
+     form filed for several containers at once, BulkRefundModal — stores ONE
+     joined cell: containerNo "SJKU4000104,TITU9930006,TITU9930069",
+     offLeaseId "OF0044,OF0040,\r\nOF0045". This index keyed that whole
+     joined string, so normKey('SJKU4000104') matched nothing: every
+     container on every bulk bill fell through _matchRefundEntry to null.
+
+     The damage was silent and looked like a rendering fault, because the
+     whole Stage 6 tail chains off that one lookup:
+       · actual['6']  = null -> Stage 6 can never resolve, so the controller
+                        (getContainerDetail's `s.done && !tatV2.actualAt`
+                        guard) blanks its delay label -> "—" on screen
+       · entry['6A']  = actual['6'] = null -> 6A/6B/6C all read Pending with
+                        no entry time at all, which is the "kab aaya" the
+                        report asks for
+       · entry['7']   likewise -> Payment Status stuck Pending
+
+     Fixed by splitting each bill into one index entry per container,
+     position-matched to its own lease ID — exactly what
+     getRefundEntriesForContainer (refunds.service.js) already does for the
+     Stage 6A/6B cards, which is why those cards were right while this
+     report was wrong. A single-container bill splits to itself, so nothing
+     about the non-bulk path changes. */
+  const perContainer = [];
   for (const e of entries) {
+    const containers = splitContainers(e.containerNo).map((c) => c.trim()).filter(Boolean);
+    const leaseIds = splitContainers(e.offLeaseId).map((l) => l.trim());
+    containers.forEach((container, idx) => {
+      perContainer.push({
+        ...e,
+        containerNo: container,
+        offLeaseId: leaseIds[idx] || '',
+        // The ORIGINAL joined cells, same contract getRefundEntriesForContainer
+        // publishes — every container this one decision covers.
+        allContainerNos: e.containerNo,
+        allOffLeaseIds: e.offLeaseId
+      });
+    });
+  }
+
+  const countByContainer = new Map();
+  for (const e of perContainer) {
     const k = normKey(e.containerNo);
     if (!k) continue;
     countByContainer.set(k, (countByContainer.get(k) || 0) + 1);
   }
   const byComposite = new Map();
   const byContainerSingle = new Map();
-  for (const e of entries) {
+  for (const e of perContainer) {
     const ck = normKey(e.containerNo);
     if (!ck) continue;
     if (e.offLeaseId) byComposite.set(`${ck}|${normKey(e.offLeaseId)}`, e);

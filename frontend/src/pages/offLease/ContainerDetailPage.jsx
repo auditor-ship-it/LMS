@@ -13,7 +13,8 @@ import {
 } from './LookupResult.jsx';
 import { useStageSelection, StageSelector } from './StageSelector.jsx';
 import {
-  buildIdentityRows, buildHistoryRows, buildMovements, buildInvoices, buildEstimateTotals, APPROVAL_LABEL
+  buildIdentityRows, buildHistoryRows, buildMovements, buildInvoices, buildEstimateTotals, APPROVAL_LABEL,
+  tatEntryText
 } from './lookupModel.js';
 import { getSdRefundsForContainer } from '../../api/stage.api.js';
 import { fetchAgreementPoPdf } from '../../services/stage.service.js';
@@ -31,7 +32,7 @@ import styles from './ContainerDetailPage.module.css';
  * Full-page record view, opened from the Off-Lease dashboard at
  * /off-lease/record?container=&leaseId=. Layout follows the OMS order page:
  * identity header with progress, a summary strip, tabs, then a stage-card
- * overview beside a remarks / latest-activity rail.
+ * overview beside a remarks / activity-timeline rail.
  *
  * All data still comes from lookupContainer() and the shared builders in
  * lookupModel.js, so the Excel/PDF export, Container Lookup and this page
@@ -328,7 +329,30 @@ export function ContainerDetailPage({ isActive }) {
     const next = stages.find((x) => !x.done && !x.impliedDone && x.displayStage);
     return next ? `Stage ${next.displayStage} · ${next.label}` : 'Completed — container released';
   })();
-  const latest = history.filter((r) => r.on).slice(-4).reverse();
+  /* The FULL stage timeline, Stage 1 first — explicit request 2026-12-14
+     ("stage 1 se dikh ne chhaiye hai kab stagee 1 mai aaya kab submirtted
+     hua stage 2 wese sab"). This was `.slice(-4).reverse()`: only the last
+     four events, newest first. A record sitting at Stage 6 therefore showed
+     Stages 6/5/4/3 and nothing else — when the container actually ENTERED
+     Stage 1 and when that stage was SUBMITTED had no place on the page at
+     all, even though both moments were already loaded and already rendered
+     by the History tab's own table.
+
+     Two moments per stage, which is what the request asks for by name:
+       · "kab aaya"      -> tat.entryAt, via tatEntryText (the same helper
+                            HISTORY_HEAD's "Entered Stage" column uses, so
+                            the panel and the table can't disagree)
+       · "kab submitted" -> r.on, the stage's own completion stamp, with
+                            the user who filed it
+     buildHistoryRows already returns rows in workflow order (Stage 1, 1A,
+     2, 3, 4, 4A... then 6A/6B/6C after SD Refunds, then Stage 9 movements),
+     so this needs no sort of its own — only the truncation removed.
+
+     A stage with NEITHER moment has nothing to report and stays out, which
+     is what keeps still-locked future stages off the list; that is the same
+     `r.on` test as before, just widened to count an entry on its own so the
+     stage the record is sitting in right now finally appears. */
+  const timeline = history.filter((r) => r.on || tatEntryText(r.tat));
 
   /** One PHASES step's tone/name/caption — only used when layoutVariant ===
    *  'phases' (see PHASES' own doc comment). Resolves both kinds of `keys`
@@ -902,17 +926,29 @@ export function ContainerDetailPage({ isActive }) {
           </section>
 
           <section className={styles.panel}>
-            <h3 className={styles.panelTitle}>Latest activity</h3>
-            {latest.length === 0 && <p className={styles.empty}>Nothing recorded yet.</p>}
-            {latest.map((r, i) => (
-              <div key={i} className={styles.activity}>
-                <span className={styles.dot} />
-                <div>
-                  <div className={styles.actTitle}>{r.stage} · {r.name}</div>
-                  <div className={styles.meta}>{[r.on, r.by].filter(Boolean).join(' · ')}</div>
+            <h3 className={styles.panelTitle}>Activity timeline</h3>
+            {timeline.length === 0 && <p className={styles.empty}>Nothing recorded yet.</p>}
+            {timeline.map((r, i) => {
+              const entered = tatEntryText(r.tat);
+              /* The dot was hard-coded green. Now that a stage appears as
+                 soon as it is ENTERED, a green dot on the stage still being
+                 worked on would claim it was finished — it stays amber until
+                 that stage has its own submission stamp. */
+              return (
+                <div key={i} className={styles.activity}>
+                  <span className={`${styles.dot} ${r.on ? '' : styles.dotOpen}`} />
+                  <div>
+                    <div className={styles.actTitle}>{r.stage} · {r.name}</div>
+                    {entered && <div className={styles.meta}>Entered {entered}</div>}
+                    <div className={styles.meta}>
+                      {r.on
+                        ? ['Submitted ' + r.on, r.by].filter(Boolean).join(' · ')
+                        : (r.status && r.status !== 'Pending' ? r.status : 'Not submitted yet')}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </section>
         </aside>
       </div>

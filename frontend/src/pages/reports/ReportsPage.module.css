@@ -94,6 +94,22 @@
    ("clickable no and show data"): every non-zero count opens the
    containers behind it, in place under the table. */
 .zero { color: var(--text-3); }
+
+/* The money under a throughput count — explicit request 2026-12-14
+   ("kitne inpection kitne amount ka hua hai ... kitna biling hua hai").
+   A second line inside the SAME cell, deliberately: it is the value of
+   exactly the containers that count opens, and a column of its own would
+   have doubled the table width to say that less clearly. Smaller and
+   quieter than the count so the throughput numbers still read first. */
+.cellAmt {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.totalRow .cellAmt { color: var(--text-2); }
 .drill {
   margin-top: 14px;
   padding: 12px;

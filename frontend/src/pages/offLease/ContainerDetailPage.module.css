@@ -144,6 +144,13 @@
 .activity { display: flex; gap: 10px; align-items: flex-start; }
 .dot { width: 9px; height: 9px; margin-top: 5px; border-radius: 50%; background: var(--success); flex: none; }
 .actTitle { font-size: 12.5px; font-weight: 700; color: var(--text); }
+/* The activity timeline lists every stage from Stage 1 (see
+   ContainerDetailPage.jsx's `timeline`), so it now includes the stage the
+   record is sitting in RIGHT NOW — entered, but not yet submitted. .dot is
+   green/--success, which on that entry would read as "finished"; this marks
+   it as still open instead. --warn is theme-aware, so it stays legible in
+   dark mode exactly like the stage chips already are. */
+.dotOpen { background: var(--warn); }
 
 @media (max-width: 1100px) {
   .body { grid-template-columns: minmax(0, 1fr); }
