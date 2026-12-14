@@ -31,6 +31,15 @@ import { signJwt, verifyJwt } from '../utils/jwtLite.js';
 import { env } from '../config/env.js';
 import { markOffLeaseSdRefundApproved, markOffLeaseSdRefundRejected, markOffLeaseSdRefundSubmitted, stampBillingMultipleFast } from './offlease.service.js';
 import { isCentral } from './centralSheets.service.js';
+/* Dated send-back trail — explicit request 2026-12-14 ("jo bhi stage se
+   send back hota hai uska bhi date store hona chhaiye hai mango db and
+   sheet pe"). SD Refunds is the one send-back outside offlease.service.js,
+   and the only one on a different sheet; it logs to the SAME Off-Lease Move
+   History the other paths use, keyed by the container(s) this bill covers,
+   so a record's full send-back history reads as one list however it was
+   sent back. No import cycle: offleaseMoveHistory.service.js imports only
+   sheet/mongo/format helpers, never this file or offlease.service.js. */
+import { addMoveHistoryEntry, _resolveStampAt } from './offleaseMoveHistory.service.js';
 import { enqueueSheetReplay } from './outbox.service.js';
 
 const REFUNDS_SHEET = SHEETS.REFUNDS;
@@ -910,7 +919,14 @@ export async function decideRefundSendBack(rowNum, stage, remarks, callerEmail, 
     if (!row) throw notFound(`Refund entry row ${rowNum} not found`);
     if (_mapRow(row, rowNum).currentStage !== stage) return 'INVALID_STATE';
 
-    const stamp = dmyTime(new Date());
+    /* The moment the approver actually clicked, from the Fast path via
+       opts (which this replay already carries). Without it the sheet is
+       stamped whenever the outbox drains while the Mongo mirror already
+       holds the real moment — two different dates for one send-back. Falls
+       back to now for a direct caller, and for anything queued before
+       2026-12-14. */
+    const sentBackAt = _resolveStampAt(opts.sentBackAtIso);
+    const stamp = dmyTime(sentBackAt);
     const status = 'Sent Back';
     const updates = [
       { range: `'${REFUNDS_SHEET}'!${colLetter(cfg.statusCol)}${rowNum}`, values: [[status]] },
@@ -941,6 +957,28 @@ export async function decideRefundSendBack(rowNum, stage, remarks, callerEmail, 
       try {
         await markOffLeaseSdRefundRejected(sentBackContainers[i], sentBackLeaseIds[i] || '');
       } catch (e) { console.error('[REFUND-SENDBACK-OL-MARK]', sentBackContainers[i], e?.message || e); }
+
+      /* One entry per container on the bill — a refund bill can cover
+         several, and each is individually pushed back into Stage 6, so
+         each needs the date on its own history. Best-effort like every
+         other call to this: a send-back already written to the sheet must
+         never be undone by a logging failure. */
+      try {
+        await addMoveHistoryEntry({
+          containerNo: sentBackContainers[i],
+          leaseId: sentBackLeaseIds[i] || '',
+          clientName: '',
+          event: 'SENT_BACK',
+          reason: `SD Refund Send Back (${stage})`,
+          commentType: '',
+          remarks,
+          date: '',
+          fromStage: `SD Refunds · ${stage}`,
+          toStage: 'Stage 6 · SD Refunds',
+          by: callerEmail,
+          at: sentBackAt
+        });
+      } catch (e) { console.error('[REFUND-SENDBACK-HISTORY]', sentBackContainers[i], e?.message || e); }
     }
 
     return 'OK';
@@ -963,7 +1001,9 @@ export async function decideRefundSendBackFast(rowNum, stage, remarks, callerEma
   if (!found) throw notFound(`Refund entry row ${rowNum} not found`);
   if (_mapRow(found.row, rowNum).currentStage !== stage) return 'INVALID_STATE';
 
-  const stamp = dmyTime(new Date());
+  // The real moment of the send-back — carried to the replay in opts below.
+  const sentBackAt = new Date();
+  const stamp = dmyTime(sentBackAt);
   const updates = [
     { range: `'${REFUNDS_SHEET}'!${colLetter(cfg.statusCol)}${rowNum}`, values: [['Sent Back']] },
     { range: `'${REFUNDS_SHEET}'!${colLetter(cfg.remarksCol)}${rowNum}`, values: [[remarks]] },
@@ -971,7 +1011,10 @@ export async function decideRefundSendBackFast(rowNum, stage, remarks, callerEma
     { range: `'${REFUNDS_SHEET}'!${colLetter(cfg.approverCol)}${rowNum}`, values: [[callerEmail || '']] }
   ];
   await patchMongoMirrorRow(REFUNDS_SHEET, rowNum, updates);
-  await enqueueSheetReplay('refunds.decideRefundSendBack', [rowNum, stage, remarks, callerEmail, opts], { actor: callerEmail });
+  /* sentBackAtIso rides inside opts, which this replay already carries —
+     no signature change, and an older deployment ignores the unknown key
+     and stamps at replay time exactly as it does today. */
+  await enqueueSheetReplay('refunds.decideRefundSendBack', [rowNum, stage, remarks, callerEmail, { ...opts, sentBackAtIso: sentBackAt.toISOString() }], { actor: callerEmail });
 
   return 'OK';
 }

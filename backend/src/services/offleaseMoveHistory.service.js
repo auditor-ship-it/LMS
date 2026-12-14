@@ -95,6 +95,26 @@ export async function getMoveHistory(containerNo, leaseId) {
  * Best-effort by design of the caller (never allowed to fail the move
  * itself) — see those functions' own try/catch around this call.
  */
+/**
+ * The moment an entry is STAMPED with: the one the caller supplies when it
+ * knows it (a Date, or an ISO string off the outbox), today's date and time
+ * otherwise. Pulled out of addMoveHistoryEntry and exported 2026-12-14 so
+ * the rule has one definition and a real test — every send-back path now
+ * depends on it (see _logOffLeaseSendBack in offlease.service.js), and a
+ * silent fallback to now is exactly the failure that would go unnoticed:
+ * the entry still appears, just with the wrong time on it.
+ *
+ * Anything unusable — null, undefined, an empty string, a malformed date,
+ * an Invalid Date — falls back to now rather than throwing. A send-back
+ * must never fail because of its own audit trail.
+ */
+export function _resolveStampAt(at) {
+  if (at instanceof Date) return Number.isNaN(at.getTime()) ? new Date() : at;
+  if (at === null || at === undefined || at === '') return new Date();
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? new Date() : d;
+}
+
 export async function addMoveHistoryEntry({ containerNo, leaseId, clientName, event, reason, commentType, remarks, date, fromStage, toStage, by, at }) {
   /* `at` — the moment the event ACTUALLY happened, for a caller that
      knows it and is appending later than that. Added 2026-12-11 for the
@@ -105,9 +125,7 @@ export async function addMoveHistoryEntry({ containerNo, leaseId, clientName, ev
      append time would quietly report the send-back as having happened
      whenever the queue drained. Every existing caller omits it and keeps
      the old behaviour exactly. */
-  const stampAt = (at instanceof Date && !Number.isNaN(at.getTime()))
-    ? at
-    : (at && !Number.isNaN(new Date(at).getTime()) ? new Date(at) : new Date());
+  const stampAt = _resolveStampAt(at);
   const row = [
     dmyTime(stampAt), safeStr(containerNo).trim().toUpperCase(), safeStr(leaseId).trim(), safeStr(clientName).trim(),
     safeStr(event).trim(), safeStr(reason).trim(), safeStr(commentType).trim(), safeStr(remarks).trim(),

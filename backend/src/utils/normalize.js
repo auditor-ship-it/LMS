@@ -13,9 +13,21 @@ export function normKey(s) {
 }
 
 /** Split a multi-container cell — only on comma/semicolon/newline (NOT space,
- *  otherwise "Site Cabin 73" would break). */
+ *  otherwise "Site Cabin 73" would break).
+ *
+ *  BUG FOUND AND FIXED 2026-12-14: \r was missing from the class. Callers
+ *  pair this cell POSITIONALLY with another split cell (container[i] with
+ *  leaseId[i] — markOffLeaseSdRefundSubmitted's loop, decideRefundApproval,
+ *  decideRefundSendBack, _buildRefundIndex), and a sheet cell edited in the
+ *  browser stores CRLF. A real bill held "OF0044,OF0040,\r\nOF0045": the old
+ *  class split on the \n but left the \r as its own element, which trimmed to
+ *  '' — FOUR entries for THREE containers, so every lease ID after the break
+ *  was off by one and the last container silently paired with an empty lease.
+ *  Treating \r as a separator alongside \n keeps the two lists the same length.
+ *  Safe for every caller: \r only ever appears here as part of a line break,
+ *  never inside a container number or an Off-Lease ID. */
 export function splitContainers(raw) {
-  return (raw == null ? '' : raw).toString().split(/[,;\n]+/);
+  return (raw == null ? '' : raw).toString().split(/[,;\r\n]+/);
 }
 
 /** Normalizes a client/company name for fuzzy matching: drops "c/o ..." tails,

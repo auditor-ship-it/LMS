@@ -116,7 +116,20 @@ const THROUGHPUT_STEPS = [
      notices given earlier. */
   { key: 'stage1', label: 'Stage 1 Entry', stampOf: (it) => stageStampOf(it, 1) },
   { key: 'gateIn', label: 'Gate In', stampOf: (it) => String(it.gateInDate || '').trim() || stageStampOf(it, 7) },
-  { key: 'inspection', label: 'Inspection', stampOf: (it) => stageStampOf(it, 3) }
+  /* amountOf — explicit request 2026-12-14 ("kitne inpection kitne amount
+     ka hua hai all techiacisn cost add kar ke haa kitna biling hua hai").
+     A step that carries one shows its money alongside its count, in the
+     table cell, the tile footnote, the drill-down and the export. The two
+     figures are bucketed by the SAME date as the count above them, so a
+     cell's rupees are always the rupees of exactly the containers that
+     cell opens — never a running total of something else. */
+  { key: 'inspection', label: 'Inspection', stampOf: (it) => stageStampOf(it, 3), amountOf: (it) => it.inspectionAmount },
+  /* Final Billing = internal stage 5 (see constants/stages.js — display
+     Stage 5, label 'Final Billing'), the stage that answers "kitna billing
+     hua hai". Added as a real step rather than a bolted-on money column so
+     it gets a count, a tile and a drill-down like every other step, and so
+     its rupees are attributed to the month billing was DONE in. */
+  { key: 'billing', label: 'Final Billing', stampOf: (it) => stageStampOf(it, 5), amountOf: (it) => it.billingAmount }
 ];
 /** A zeroed bucket, derived from THROUGHPUT_STEPS so adding a step above
  *  is the only edit a new column needs. */
@@ -127,6 +140,29 @@ const emptyThroughput = () => Object.fromEntries(THROUGHPUT_STEPS.map((st) => [s
  *  the drill-down reads. */
 const emptyThroughputLists = () => Object.fromEntries(THROUGHPUT_STEPS.map((st) => [st.key, []]));
 const DAY_LABEL_FMT = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+
+/** Indian grouping (12,34,567), same convention the backend's own _olMoney
+ *  and the Off-Lease Lookup PDF/Excel use for these exact figures. */
+const INR_FMT = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+/** '' for "no figure exists" — the backend sends null, not 0, when nothing
+ *  was ever costed, and a blank is honest where a '₹0' would read as a
+ *  priced-at-nothing container. Callers render the blank as a dash. */
+const money = (v) => {
+  if (v === null || v === undefined || v === '') return '';
+  const num = Number(v);
+  return Number.isFinite(num) ? `₹${INR_FMT.format(num)}` : '';
+};
+/** Total across a bucket's drill rows, null when not one of them carried a
+ *  figure — so an all-blank column stays blank instead of claiming ₹0. */
+const sumAmt = (rows) => {
+  let total = 0;
+  let has = false;
+  for (const r of rows || []) {
+    const num = Number(r.amount);
+    if (r.amount !== null && r.amount !== undefined && r.amount !== '' && Number.isFinite(num)) { total += num; has = true; }
+  }
+  return has ? total : null;
+};
 
 /** Bucket key -> the label shown in the table's first column. */
 function throughputLabel(key, grain) {
@@ -297,6 +333,17 @@ export function ReportsPage() {
              the client give notice" is the question asked next, whichever
              number was clicked. */
           intimationDate: it.intimationDate,
+          /* Shown on every drill row whichever column was opened, same
+             reasoning as intimationDate above: "when did it gate in" and
+             "what did it cost" are the questions asked next, and a record
+             that has no Gate In / no costing yet simply shows a dash. */
+          gateInDate: String(it.gateInDate || '').trim() || stageStampOf(it, 7),
+          inspectionAmount: it.inspectionAmount,
+          billingAmount: it.billingAmount,
+          /* THIS column's own money, so the cell total and the drill-down
+             are summing the identical thing. null on a step that has no
+             money of its own (Raised / Stage 1 Entry / Gate In). */
+          amount: step.amountOf ? step.amountOf(it) : null,
           /* The date that put this container in THIS bucket — not its
              intimation date. Which date that is differs per column, so
              showing it is the only way the drill-down explains itself. */
@@ -310,6 +357,7 @@ export function ReportsPage() {
         key,
         label: throughputLabel(key, grain),
         ...Object.fromEntries(THROUGHPUT_STEPS.map((st) => [st.key, v[st.key].length])),
+        ...Object.fromEntries(THROUGHPUT_STEPS.map((st) => [`${st.key}Amt`, st.amountOf ? sumAmt(v[st.key]) : null])),
         items: v
       }));
   }, [olItems, year, month, grain]);
@@ -319,13 +367,25 @@ export function ReportsPage() {
      "how many in November" — for whatever period the filter bar names. */
   const throughputPeriod = useMemo(() => {
     const out = emptyThroughput();
+    /* Money for the same period, so the Inspection and Final Billing tiles
+       can carry their rupees as a footnote under the count. Summed the
+       same way sumAmt does — null stays null so an un-costed period reads
+       as nothing rather than ₹0. */
+    const amt = {};
     for (const it of olItems) {
       for (const step of THROUGHPUT_STEPS) {
         const key = monthKeyOf(step.stampOf(it));
-        if (key && inRange(key, year, month)) out[step.key] += 1;
+        if (!(key && inRange(key, year, month))) continue;
+        out[step.key] += 1;
+        if (!step.amountOf) continue;
+        const raw = step.amountOf(it);
+        const num = Number(raw);
+        if (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(num)) {
+          amt[step.key] = (amt[step.key] || 0) + num;
+        }
       }
     }
-    return out;
+    return { ...out, amt };
   }, [olItems, year, month]);
 
   /* Appended as a real row rather than a <tfoot>: DataGrid has no footer
@@ -341,7 +401,14 @@ export function ReportsPage() {
         items[st.key].push(...r.items[st.key]);
       }
     }
-    return [...throughput, { key: '__total', label: 'Total', ...t, items, _total: true }];
+    return [...throughput, {
+      key: '__total',
+      label: 'Total',
+      ...t,
+      ...Object.fromEntries(THROUGHPUT_STEPS.map((st) => [`${st.key}Amt`, st.amountOf ? sumAmt(items[st.key]) : null])),
+      items,
+      _total: true
+    }];
   }, [throughput]);
 
   /* The open cell's containers, newest event first. Resolved from the
@@ -353,7 +420,24 @@ export function ReportsPage() {
     if (!row || !step) return null;
     const items = [...(row.items?.[step.key] || [])]
       .sort((a, b) => String(b.when).localeCompare(String(a.when)));
-    return { title: `${step.label} — ${row.label}`, stepLabel: step.label, items };
+    /* Both money columns are totalled whichever column was opened — a Gate
+       In list is still worth asking "and what did this lot cost to repair"
+       of. sumAmt reads `amount`, so each column is totalled through a
+       one-field view of the same rows. */
+    const totalRow = {
+      _total: true,
+      inspectionAmount: sumAmt(items.map((r) => ({ amount: r.inspectionAmount }))),
+      billingAmount: sumAmt(items.map((r) => ({ amount: r.billingAmount })))
+    };
+    /* `rows` is what the grid renders (detail plus one totals line);
+       `items` stays the containers alone, for the count in the panel head
+       and for the Excel sheet — neither wants a totals row inside it. */
+    return {
+      title: `${step.label} — ${row.label}`,
+      stepLabel: step.label,
+      items,
+      rows: items.length ? [...items, totalRow] : []
+    };
   }, [drill, throughputRows]);
 
   const renewalRows = useMemo(() => rnItems
@@ -498,9 +582,25 @@ export function ReportsPage() {
 
     /* Exported under the grain currently on screen, same as every other
        sheet here exports exactly what is visible. */
+    /* A step that carries money exports TWO columns — the count and the
+       rupees — so the sheet says what the screen says. Exported as a raw
+       number, not a '₹1,23,456' string, so the figures stay addable in
+       Excel. */
     add(grain === 'month' ? 'Off-Lease Throughput (M)' : 'Off-Lease Throughput (D)',
-      [grain === 'month' ? 'Month' : 'Date', ...THROUGHPUT_STEPS.map((st) => st.label)],
-      throughputRows.map((r) => [r.label, ...THROUGHPUT_STEPS.map((st) => r[st.key])]));
+      [grain === 'month' ? 'Month' : 'Date',
+        ...THROUGHPUT_STEPS.flatMap((st) => (st.amountOf ? [st.label, `${st.label} Amount`] : [st.label]))],
+      throughputRows.map((r) => [r.label,
+        ...THROUGHPUT_STEPS.flatMap((st) => (st.amountOf ? [r[st.key], r[`${st.key}Amt`] ?? ''] : [r[st.key]]))]));
+
+    /* The open drill-down as its own sheet — the per-container detail
+       behind whichever number is on screen. Skipped entirely when nothing
+       is open, rather than adding an empty sheet to every export. */
+    if (drillView) {
+      add('Throughput Detail',
+        ['Container No', 'Client Name', 'Lease ID', `${drillView.stepLabel} date`, 'Gate In', 'Notice Given', 'Inspection Amount', 'Final Billing Amount', 'Current Stage'],
+        drillView.items.map((r) => [r.container, r.clientName, r.leaseId, r.when, r.gateInDate,
+          r.intimationDate, r.inspectionAmount ?? '', r.billingAmount ?? '', r.currentStage]));
+    }
 
     add('New Lease',
       ['Deployed Date', 'Container No', 'Client Name', 'Order No', 'Order Type', 'Qty', 'Size', 'Type', 'Location', 'Sale Executive'],
@@ -606,7 +706,7 @@ export function ReportsPage() {
         )}
       </Card>
 
-      <Card title="Off-Lease Throughput — Raised / Stage 1 / Gate In / Inspection">
+      <Card title="Off-Lease Throughput — Raised / Stage 1 / Gate In / Inspection / Final Billing">
         {!offlease.loading && offlease.error && <ErrorState message={offlease.error} onRetry={offlease.reload} />}
         {(offlease.loading || !offlease.error) && (
           <>
@@ -614,7 +714,12 @@ export function ReportsPage() {
               <StatCard icon="package" label={`Off-lease raised — ${periodLabel}`} value={throughputPeriod.raised} loading={offlease.loading} tint="navy" />
               <StatCard icon="edit" label={`Stage 1 entry — ${periodLabel}`} value={throughputPeriod.stage1} loading={offlease.loading} tint="amber" />
               <StatCard icon="inbox" label={`Gate In — ${periodLabel}`} value={throughputPeriod.gateIn} loading={offlease.loading} tint="info" />
-              <StatCard icon="check" label={`Inspection — ${periodLabel}`} value={throughputPeriod.inspection} loading={offlease.loading} tint="success" />
+              <StatCard icon="check" label={`Inspection — ${periodLabel}`} value={throughputPeriod.inspection} loading={offlease.loading} tint="success"
+                footnote={money(throughputPeriod.amt?.inspection) ? `${money(throughputPeriod.amt.inspection)} estimated` : undefined} />
+              {/* No rupee glyph in the sprite (see IconSprite.jsx) — check-circle
+                  is the nearest honest "this one is done and billed". */}
+              <StatCard icon="check-circle" label={`Final Billing — ${periodLabel}`} value={throughputPeriod.billing} loading={offlease.loading} tint="neutral"
+                footnote={money(throughputPeriod.amt?.billing) ? `${money(throughputPeriod.amt.billing)} billed` : undefined} />
             </div>
             <p className={styles.hint}>
               Each column counts by its own step&rsquo;s date, so the numbers in a row are not the same
@@ -622,7 +727,12 @@ export function ReportsPage() {
               November&rsquo;s Gate In. <strong>Off-Lease Raised</strong> is when the off-lease was raised
               in the app; <strong>Stage 1 Entry</strong> is when the Stage 1 form was actually submitted,
               so a month can show many raised and few entries while a backlog builds. The client&rsquo;s own
-              notice date is often earlier and is shown per container when you open a number.
+              notice date is often earlier and is shown per container when you open a number.{' '}
+              <strong>Inspection</strong> carries the repair estimate for the containers inspected in that
+              period &mdash; every faulted checklist point plus technician cost &mdash; and{' '}
+              <strong>Final Billing</strong> carries the final payable amount, or the outstanding amount
+              where no post-adjustment figure was entered. A dash means nothing was ever costed, which is
+              not the same as zero.
               {grain === 'month'
                 ? ' The monthly table shows every month of the selected year; the Month filter applies to the tiles above and to the daily view.'
                 : ' The daily table follows both the Year and Month filters.'}
@@ -657,6 +767,13 @@ export function ReportsPage() {
                         {r[st.key]}
                       </button>
                     ) : <span className={styles.zero}>0</span>}
+                    {/* The money sits UNDER its own count rather than in a
+                        column of its own: it belongs to those exact
+                        containers, and splitting it off would double the
+                        table's width to say so less clearly. */}
+                    {st.amountOf && money(r[`${st.key}Amt`]) && (
+                      <span className={styles.cellAmt}>{money(r[`${st.key}Amt`])}</span>
+                    )}
                   </td>
                 ))
               ]}
@@ -671,18 +788,29 @@ export function ReportsPage() {
                   <Button size="sm" variant="secondary" onClick={() => setDrill(null)}>Close</Button>
                 </div>
                 <DataGrid
-                  headers={['Container No', 'Client Name', 'Lease ID', drillView.stepLabel + ' date', 'Notice Given', 'Current Stage']}
-                  rows={drillView.items}
-                  rowKey={(r, i) => `${r.container}-${r.leaseId || ''}-${i}`}
+                  headers={['Container No', 'Client Name', 'Lease ID', drillView.stepLabel + ' date', 'Gate In', 'Notice Given', 'Inspection Amount', 'Final Billing Amount', 'Current Stage']}
+                  rows={drillView.rows}
+                  rowKey={(r, i) => (r._total ? '__total' : `${r.container}-${r.leaseId || ''}-${i}`)}
+                  rowClassName={(r) => (r._total ? styles.totalRow : '')}
                   emptyMessage="Nothing in this bucket"
-                  renderRow={(_v, r) => [
+                  renderRow={(_v, r) => (r._total ? [
+                    /* One totals line, for the two money columns only — the
+                       dates and the stage have nothing to add up. */
+                    <td key="c" colSpan={6}><strong>Total</strong></td>,
+                    <td key="ia"><strong>{money(r.inspectionAmount) || '—'}</strong></td>,
+                    <td key="ba"><strong>{money(r.billingAmount) || '—'}</strong></td>,
+                    <td key="s" />
+                  ] : [
                     <td key="c"><strong>{r.container}</strong></td>,
                     <td key="n">{r.clientName || '—'}</td>,
                     <td key="l">{r.leaseId || '—'}</td>,
                     <td key="w">{r.when || '—'}</td>,
+                    <td key="g">{r.gateInDate || '—'}</td>,
                     <td key="i">{r.intimationDate || '—'}</td>,
+                    <td key="ia">{money(r.inspectionAmount) || '—'}</td>,
+                    <td key="ba">{money(r.billingAmount) || '—'}</td>,
                     <td key="s">{r.currentStage || '—'}</td>
-                  ]}
+                  ])}
                 />
               </div>
             )}

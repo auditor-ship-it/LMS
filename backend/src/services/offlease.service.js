@@ -94,7 +94,7 @@ import { getSalePersonResolver } from './salesCrmLeads.service.js';
 import { _deployedRawValues, _resolveRenewalColumns, DEPLOYED_EMAIL_ID_COL, _ensureDeployedEmailIdHeader } from './expiry.service.js';
 import { getGateFormIndexSync, pickGateFormForClient, isGatedIn, isRepairNotRequired, getGateFormForContainer, getGateOutFormForContainer } from './stage3Form.service.js';
 import { getDeliveredKeysWithClient, isDeliveredSinceForClient, getAllOffleaseMovementRows, clientMatches, getMatchedFmsForContainer, getStage8MovementByDo, getClientToClientLeaseMovement, getFmsForContainer, readStage9RawRows } from './stage8.service.js';
-import { addMoveHistoryEntry } from './offleaseMoveHistory.service.js';
+import { addMoveHistoryEntry, _resolveStampAt } from './offleaseMoveHistory.service.js';
 import { sanitizeRemarkHtml } from './offleaseRemarks.service.js';
 import { cacheGetOrLoad } from '../utils/memoryCache.js';
 import { addToNewLeaseQueue } from './newLeaseQueue.service.js';
@@ -1042,6 +1042,14 @@ function _prevActiveStage(stage) {
   // A retired stage: gate on whatever precedes it in workflow order.
   return null;
 }
+
+/* Captions for the three SUB-stages — gates that sit inside the numbering
+   rather than stages of their own, so they have no entry in
+   OL_ACTIVE_STAGE_NUMS and stageCaption() cannot produce them. Written
+   once here, in the same "Stage N · Label" shape the pipeline, the TAT
+   page and the Move History already show. */
+const OL_CAPTION_INSPECTION_APPROVAL = 'Stage 4A · Inspection Approval';
+const OL_CAPTION_FINAL_CONFIRMATION = 'Stage 4.5 · Final Confirmation';
 
 const OL_STAGE_DISPLAY = new Map(OL_ACTIVE_STAGE_NUMS.map((s, i) => [s, i + 1]));
 const displayStageNum = (s) => OL_STAGE_DISPLAY.get(s) ?? null;
@@ -6017,6 +6025,62 @@ export async function checkPendingClientToClientMoves() {
 }
 
 /**
+ * EVERY SEND-BACK, WHATEVER STAGE IT CAME FROM, GETS A DATED ENTRY.
+ *
+ * Explicit request 2026-12-14: "jo bhi stage se send back hota hai uska bhi
+ * date store hona chhaiye hai mango db and sheet pe".
+ *
+ * Before this the picture was uneven. Some send-backs stamped a date on
+ * their own stage's columns (Stage 1A's Intimation Approval Timestamp,
+ * Stage 4A's and 4.5's own timestamp columns, SD Refunds' date column);
+ * others left no date at all — "Move To Stage" send-back CLEARS the move
+ * columns, Billing's send-back only writes two remark cells, and the Hold /
+ * Dispute release clears the hold columns outright. On those paths the
+ * moment was simply gone — and a stage-column stamp is overwritten by the
+ * next decision on that row anyway, so even where one existed it recorded
+ * the CURRENT state, never a history.
+ *
+ * So every path now also appends one SENT_BACK row to the append-only Move
+ * History, which addMoveHistoryEntry writes to BOTH stores in a single
+ * call: appendRow to the Off-Lease Move History sheet, appendMongoMirrorRow
+ * to its Mongo mirror. That is the "mongo db and sheet pe" this was asked
+ * with, without widening a tracking sheet already 424 columns across, and
+ * it survives the very clearing that used to destroy the evidence.
+ *
+ * The "at" argument is the moment the user actually clicked, threaded down
+ * from the Fast path — NOT the moment this runs. Every one of these actions
+ * writes to Mongo immediately and is replayed onto the sheet later by the
+ * outbox worker, and during a Sheets quota outage that replay can run hours
+ * behind. See addMoveHistoryEntry's own doc comment for that argument.
+ *
+ * Best-effort on purpose, like every addMoveHistoryEntry call site: a
+ * logging failure must never roll back a send-back already written. The
+ * cost of a failure is one record reading "—", which is the honest answer
+ * when the moment genuinely was not recorded.
+ */
+async function _logOffLeaseSendBack({ row, containerNo, fromStage, toStage, reason, remarks, by, at }) {
+  try {
+    const r = row || [];
+    await addMoveHistoryEntry({
+      containerNo: safeStr(r[0]) || containerNo,
+      leaseId: safeStr(r[1]),
+      clientName: safeStr(r[5]),
+      event: 'SENT_BACK',
+      reason: reason || '',
+      commentType: '',
+      remarks: remarks || '',
+      date: '',
+      fromStage: fromStage || '',
+      toStage: toStage || '',
+      by,
+      at
+    });
+  } catch (e) {
+    console.error('[OL-SEND-BACK] history log failed (non-fatal):', e?.message || e);
+  }
+}
+
+/**
  * Reverses an active "Move To Stage" jump — either reason, both set a
  * destination stage now. Clears the live move-state columns, which is what
  * naturally makes the record reappear in Stage 2's own pending queue again
@@ -6048,7 +6112,7 @@ export async function checkPendingClientToClientMoves() {
  * extension can retry this same re-fetch later if FMS doesn't have the
  * booking yet at send-back time.
  */
-export async function saveOffLeaseSendBack(containerNo, userEmail, knownRow) {
+export async function saveOffLeaseSendBack(containerNo, userEmail, knownRow, sentBackAtIso = '') {
   return withSheetLock(OL_SHEET, async () => {
     if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
     await _ensureOffLeaseSheet();
@@ -6083,12 +6147,18 @@ export async function saveOffLeaseSendBack(containerNo, userEmail, knownRow) {
       console.error('[OL-MOVE] mirror update failed (reconcile will correct):', e?.message || e);
     }
 
+    /* "at" added 2026-12-14 — this entry existed already, but was stamped
+       whenever the replay happened to run rather than when the send-back
+       was actually done. The same correction is applied on every other
+       path; see _logOffLeaseSendBack. The "date" field keeps carrying the
+       ORIGINAL move's own date, which is a different thing from when that
+       move was reversed, so it is left exactly as it was. */
     try {
       await addMoveHistoryEntry({
         containerNo, leaseId: safeStr(row[1]), clientName: safeStr(row[5]),
         event: 'SENT_BACK', reason: priorReason, commentType: priorCommentType, remarks: priorRemarks, date: priorDate,
         fromStage: stageCaption(jumpTarget), toStage: stageCaption(OL_STAGE2_INTERNAL),
-        by: userEmail
+        by: userEmail, at: sentBackAtIso
       });
     } catch (e) {
       console.error('[OL-MOVE] history log failed (non-fatal):', e?.message || e);
@@ -6133,7 +6203,12 @@ export async function saveOffLeaseSendBackFast(containerNo, userEmail, knownRow)
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseSendBack', [containerNo, userEmail, resolvedRow], { actor: userEmail });
+  /* The real moment of the send-back, carried into the replay so the Move
+     History records when the user clicked and not when the queue drained.
+     A deployment still running the 3-argument version simply ignores the
+     extra argument and falls back to append time — exactly what it does
+     today — so this is safe to ship in either order. */
+  await enqueueSheetReplay('offlease.saveOffLeaseSendBack', [containerNo, userEmail, resolvedRow, new Date().toISOString()], { actor: userEmail });
 
   return 'OK';
 }
@@ -6521,7 +6596,7 @@ export async function saveOffLeaseDisputeFast(containerNo, userEmail, remarks = 
  * unlike Move To Stage's Send Back, there is no other stage this could be
  * acted from.
  */
-export async function saveOffLeaseSendBackToStage1(containerNo, userEmail, knownRow, stage) {
+export async function saveOffLeaseSendBackToStage1(containerNo, userEmail, knownRow, stage, sentBackAtIso = '') {
   await checkActionPermission(_parkPermissionKey(stage), userEmail);
   return withSheetLock(OL_SHEET, async () => {
     if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
@@ -6542,6 +6617,12 @@ export async function saveOffLeaseSendBackToStage1(containerNo, userEmail, known
       .map((c) => ({ range: `'${OL_SHEET}'!${colLetter(c)}${rn}`, values: [['']] }));
     await batchUpdateValues(cellUpdates);
 
+    /* Read BEFORE the clear below, not after: these two cells are exactly
+       what this action wipes, and they are the only record of why the
+       container was parked in the first place. */
+    const parkedReason = _isOnDispute(row) ? 'Dispute Release' : 'Hold Release';
+    const parkedRemarks = safeStr(row[OL_DISPUTE_REMARKS_COL]).trim() || safeStr(row[OL_HOLD_REMARKS_COL]).trim();
+
     try {
       const patch = {};
       for (const c of [...OL_HOLD_ALL_COLS, ...OL_DISPUTE_ALL_COLS]) patch[`row.${c}`] = '';
@@ -6550,6 +6631,24 @@ export async function saveOffLeaseSendBackToStage1(containerNo, userEmail, known
     } catch (e) {
       console.error('[OL-HOLD] mirror update failed (reconcile will correct):', e?.message || e);
     }
+
+    /* This is the button labelled "Send Back To Stage 1", so it is one of
+       the send-backs the 2026-12-14 request covers — and the worst case of
+       the lost-date problem: it CLEARS the hold/dispute columns, timestamp
+       included, leaving the row with no trace that it was ever parked.
+       The history entry is the only surviving record of the release.
+
+       The 7-day auto-expiry (expireOldHolds) reaches the same end state by
+       clearing the same columns itself rather than calling this, so it
+       logs its own entry with reason "Hold Expired" — which is how the two
+       are told apart afterwards. */
+    await _logOffLeaseSendBack({
+      row, containerNo,
+      fromStage: parkedReason === 'Dispute Release' ? 'Dispute' : 'Hold',
+      toStage: stageCaption(1),
+      reason: parkedReason,
+      remarks: parkedRemarks, by: userEmail, at: sentBackAtIso
+    });
 
     return 'OK';
   });
@@ -6573,7 +6672,7 @@ export async function saveOffLeaseSendBackToStage1Fast(containerNo, userEmail, k
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseSendBackToStage1', [containerNo, userEmail, resolvedRow, stage], { actor: userEmail });
+  await enqueueSheetReplay('offlease.saveOffLeaseSendBackToStage1', [containerNo, userEmail, resolvedRow, stage, new Date().toISOString()], { actor: userEmail });
 
   return 'OK';
 }
@@ -6639,6 +6738,24 @@ export async function expireOldHolds() {
       }
 
       const containerNo = safeStr(row[0]);
+
+      /* Dated entry, same as the manual release (2026-12-14) — this is the
+         identical end state reached without anyone clicking, and it wipes
+         the Hold Timestamp that was the only evidence the container was
+         ever parked. The remarks are read off the pre-clear row above.
+         Reason "Hold Expired" distinguishes it from a person pressing Send
+         Back To Stage 1. No "at" argument: this runs on a cron, in the
+         request path of nothing, so append time IS the real moment. */
+      await _logOffLeaseSendBack({
+        row, containerNo,
+        fromStage: 'Hold',
+        toStage: stageCaption(1),
+        reason: 'Hold Expired',
+        remarks: safeStr(row[OL_HOLD_REMARKS_COL]).trim()
+          || `Hold expired automatically after ${OL_HOLD_MAX_DAYS} days.`,
+        by: 'system (hold auto-expiry)'
+      });
+
       expired.push(containerNo);
       console.log(`[OL-HOLD-EXPIRE] ${containerNo} — hold expired after ${Math.floor(ageDays)}d, reverted to Stage 1 queue`);
     }
@@ -7943,6 +8060,36 @@ export async function getOffLeaseDashboardData(user) {
          intimationDate just above, which is when the CLIENT gave notice
          and is routinely backdated. See _offLeaseRaisedAtIndex. */
       offLeaseRaisedAt: fmtCell(raisedAtIndex.get(containerKey) || ''),
+      /* Money behind this record — explicit request 2026-12-14 ("kitne
+         inpection kitne amount ka hua hai all techiacisn cost add kar ke
+         haa kitna biling hua hai"), for the Reports page's Off-Lease
+         Throughput table, which until now counted events and showed no
+         value at all.
+
+         inspectionAmount is _olInspectionEstimateTotal — the SAME figure
+         the Stage 4 inspection email and Stage 5's Cost Reference card
+         show, so the three can never disagree. It already includes
+         Technician Cost (that was the 2026-11-13 fix; see its own doc
+         comment), which is exactly the "all technician cost add kar ke"
+         this was asked with. null, not 0, when no fault point was costed
+         and no technician hours were logged — "no figure exists" is not
+         the same as "zero", and the frontend prints it as a dash.
+
+         billingAmount is Stage 5's Final Payable Amount (col 357, post
+         adjustment) when one has been entered, falling back to its
+         Outstanding Amount (col 306, the raw pre-adjustment figure the
+         Outstanding Payment tile on the dashboard already reads). The
+         fallback matters because Final Payable arrived later (2026-10-30)
+         than Outstanding and older billed rows only ever filled the
+         latter — without it this column would read blank for every
+         container billed before that date. null when neither is a
+         positive number, same "no figure exists" rule as above. */
+      inspectionAmount: _olInspectionEstimateTotal(row),
+      billingAmount: (() => {
+        const payable = toNum(row[OL_FINAL_PAYABLE_AMOUNT_COL]);
+        if (payable > 0) return payable;
+        return outstandingAmount > 0 ? outstandingAmount : null;
+      })(),
       raisedBy: safeStr(row[OL_STAGE_INFO[1].statusCol - 1]),
       stages: c.stages,
       approvalStatus: c.approvalStatus,
@@ -9436,7 +9583,15 @@ export async function saveOffLeaseInspectionApprovalAction(containerNo, status, 
     const row = rows[rn - 2] || [];
     if (safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
 
-    const stamp = dmyTime(new Date());
+    /* The moment Akash actually decided, carried in on opts.decidedAtIso
+       from the Fast path (2026-12-14). Without it this function, which
+       normally runs from the outbox replay, re-stamps the approval columns
+       at replay time while the Mongo mirror already holds the real moment —
+       two different times for one decision. Falls back to now for any
+       caller that does not supply it, including entries queued before this
+       shipped. */
+    const decidedAt = _resolveStampAt(opts.decidedAtIso);
+    const stamp = dmyTime(decidedAt);
     const itemsJson = JSON.stringify(_withFinalAmounts(items));
     const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Approved';
     const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
@@ -9509,6 +9664,23 @@ export async function saveOffLeaseInspectionApprovalAction(containerNo, status, 
       console.error('[OL-4A-EMAIL]', e?.message || e);
     }
 
+    /* A Rejected decision here IS a send-back (see this function's own doc
+       comment) — it reopens Stage 4 — so it gets a dated history entry like
+       every other send-back path. Approved does not: nothing is being sent
+       back, and the approval columns already carry that decision. Logged
+       from the LIVE function for the same reason the decision email is,
+       one line above: this is the one place that runs exactly once in both
+       central and outbox modes. */
+    if (decision === 'Rejected') {
+      await _logOffLeaseSendBack({
+        row, containerNo,
+        fromStage: OL_CAPTION_INSPECTION_APPROVAL,
+        toStage: stageCaption(OL_INSPECTION_INTERNAL),
+        reason: 'Inspection Approval Rejected',
+        remarks: finalRemark, by: userEmail, at: decidedAt
+      });
+    }
+
     return 'OK';
   });
 }
@@ -9526,7 +9698,9 @@ export async function saveOffLeaseInspectionApprovalActionFast(containerNo, stat
   if (!found) throw new AppError(`Not found: ${containerNo}`);
   if (safeStr(found.row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
 
-  const stamp = dmyTime(new Date());
+  // The real moment of the decision — threaded to the replay via opts below.
+  const decidedAt = new Date();
+  const stamp = dmyTime(decidedAt);
   const itemsJson = JSON.stringify(_withFinalAmounts(items));
   const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Approved';
   const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
@@ -9553,7 +9727,10 @@ export async function saveOffLeaseInspectionApprovalActionFast(containerNo, stat
   // itself, which needs skipPermissionCheck too: 'Akash (via review link)' is
   // a label, not a real checkActionPermission-able user (same reasoning as
   // refunds.service.js's own decideRefundApprovalFast replay call).
-  await enqueueSheetReplay('offlease.saveOffLeaseInspectionApprovalAction', [containerNo, status, userEmail, remarks, items, resolvedRow, opts], { actor: userEmail });
+  /* decidedAtIso rides along inside opts, which this replay already
+     carries — no signature change, and an older deployment simply ignores
+     the unknown key and stamps at replay time as it does today. */
+  await enqueueSheetReplay('offlease.saveOffLeaseInspectionApprovalAction', [containerNo, status, userEmail, remarks, items, resolvedRow, { ...opts, decidedAtIso: decidedAt.toISOString() }], { actor: userEmail });
   return 'OK';
 }
 
@@ -9636,7 +9813,7 @@ export async function getOffLeaseFinalConfirmationData(user, preFetchedSheetData
  *  clears this stage's own "Sent Back" marker (see the clear block in
  *  saveOffLeaseInspectionApprovalAction(Fast) above), moving the row back
  *  into "Final Confirmation" fresh rather than leaving it stuck. */
-export async function saveOffLeaseFinalConfirmationAction(containerNo, status, userEmail, remarks, knownRow) {
+export async function saveOffLeaseFinalConfirmationAction(containerNo, status, userEmail, remarks, knownRow, decidedAtIso = '') {
   await checkActionPermission('offleasefinalconfirmation', userEmail);
   const decision = String(status || '').trim();
   if (decision !== 'Approved' && decision !== 'Rejected') throw new AppError('Status must be Approved or Rejected');
@@ -9648,7 +9825,11 @@ export async function saveOffLeaseFinalConfirmationAction(containerNo, status, u
     const row = rows[rn - 2] || [];
     if (safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
 
-    const stamp = dmyTime(new Date());
+    /* The real moment of the decision, from the Fast path — same reasoning
+       as Stage 4A just above: without it the sheet is stamped at replay
+       time while the Mongo mirror holds the true moment. */
+    const decidedAt = _resolveStampAt(decidedAtIso);
+    const stamp = dmyTime(decidedAt);
     const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Confirmed';
     const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
     const cellUpdates = [
@@ -9675,6 +9856,22 @@ export async function saveOffLeaseFinalConfirmationAction(containerNo, status, u
     });
     cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
 
+    /* Rejected here sends the record back to Stage 4A for a fresh review,
+       so it is a send-back and gets its own dated entry. Stage 4.5's own
+       timestamp column holds the latest decision only, and Stage 4A
+       re-approving blanks this whole quad (see the clear block in
+       saveOffLeaseInspectionApprovalAction) — the history copy is the one
+       that survives that. */
+    if (decision === 'Rejected') {
+      await _logOffLeaseSendBack({
+        row, containerNo,
+        fromStage: OL_CAPTION_FINAL_CONFIRMATION,
+        toStage: OL_CAPTION_INSPECTION_APPROVAL,
+        reason: 'Final Confirmation Rejected',
+        remarks: finalRemark, by: userEmail, at: decidedAt
+      });
+    }
+
     return 'OK';
   });
 }
@@ -9692,7 +9889,9 @@ export async function saveOffLeaseFinalConfirmationActionFast(containerNo, statu
   if (!found) throw new AppError(`Not found: ${containerNo}`);
   if (safeStr(found.row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
 
-  const stamp = dmyTime(new Date());
+  // The real moment of the decision — passed to the replay below.
+  const decidedAt = new Date();
+  const stamp = dmyTime(decidedAt);
   const finalStatus = decision === 'Rejected' ? 'Sent Back' : 'Confirmed';
   const finalRemark = safeStr(remarks).trim() || (decision === 'Rejected' ? 'Sent back for correction.' : '');
   const patch = {
@@ -9705,7 +9904,7 @@ export async function saveOffLeaseFinalConfirmationActionFast(containerNo, statu
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationAction', [containerNo, status, userEmail, remarks, resolvedRow], { actor: userEmail });
+  await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationAction', [containerNo, status, userEmail, remarks, resolvedRow, decidedAt.toISOString()], { actor: userEmail });
   return 'OK';
 }
 
@@ -10282,7 +10481,7 @@ export async function saveOffLeaseRejectAndCancel(containerNo, userEmail, remark
  * own Reject sub-tab) — this one is a direct, one-step action right from the
  * Approval queue, and never marks anything Rejected at all.
  */
-export async function saveOffLeaseSendBackFromApproval(containerNo, userEmail, remarks = '', knownRow) {
+export async function saveOffLeaseSendBackFromApproval(containerNo, userEmail, remarks = '', knownRow, sentBackAtIso = '') {
   await checkActionPermission('offleaseapproval', userEmail);
 
   return withSheetLock(OL_SHEET, async () => {
@@ -10299,7 +10498,15 @@ export async function saveOffLeaseSendBackFromApproval(containerNo, userEmail, r
       throw new AppError('Stage 1 is not completed yet — nothing pending approval to send back.');
     }
 
-    const rmk = safeStr(remarks).trim() || `Sent back to Stage 1 on ${fmtDMYHM(new Date())} by ${userEmail || 'unknown'}`;
+    /* The moment the user actually clicked Send Back, not the moment this
+       function runs — on the ordinary path it runs from the outbox replay,
+       which during a Sheets quota outage can be hours later. Without this,
+       the Intimation Approval Timestamp written below (and the one already
+       in the Mongo mirror) record two DIFFERENT times for one send-back.
+       Falls back to now when a caller does not supply it, which is what
+       every pre-2026-12-14 queued entry will do. */
+    const sentBackAt = _resolveStampAt(sentBackAtIso);
+    const rmk = safeStr(remarks).trim() || `Sent back to Stage 1 on ${fmtDMYHM(sentBackAt)} by ${userEmail || 'unknown'}`;
     const cellUpdates = [
       { range: `'${OL_SHEET}'!${colLetter(stage1StatusCol)}${rn}`, values: [['']] },
       { range: `'${OL_SHEET}'!${colLetter(14)}${rn}`, values: [[rmk]] }
@@ -10322,7 +10529,7 @@ export async function saveOffLeaseSendBackFromApproval(containerNo, userEmail, r
     const apTimestampCol = _findOlColumnMulti(headers, ['intimation approval timestamp', 'intimation appt timestamp']);
     const apUserCol = _findOlColumnMulti(headers, ['intimation approval user', 'intimation appt user']);
     const apRemarkCol = _findOlColumnMulti(headers, ['intimation approval remark', 'intimation appt remark', 'approval remark']);
-    const apStamp = dmyTime(new Date());
+    const apStamp = dmyTime(sentBackAt);
     if (apStatusCol >= 0) { cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(apStatusCol)}${rn}`, values: [['Sent Back']] }); mirrorPatch[`row.${apStatusCol}`] = 'Sent Back'; }
     if (apTimestampCol >= 0) { cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(apTimestampCol)}${rn}`, values: [[apStamp]] }); mirrorPatch[`row.${apTimestampCol}`] = apStamp; }
     if (apUserCol >= 0) { cellUpdates.push({ range: `'${OL_SHEET}'!${colLetter(apUserCol)}${rn}`, values: [[userEmail || '']] }); mirrorPatch[`row.${apUserCol}`] = userEmail || ''; }
@@ -10338,6 +10545,19 @@ export async function saveOffLeaseSendBackFromApproval(containerNo, userEmail, r
     } catch (e) {
       console.error('[OL-SEND-BACK] mirror patch failed (reconcile will correct):', e?.message || e);
     }
+
+    /* Dated history entry — see _logOffLeaseSendBack. The approval columns
+       above DO hold a timestamp, but only the latest one: Pushpa deciding
+       again after the resubmission overwrites it, and resubmitting Stage 1
+       blanks the whole quad outright (see the clear block in
+       saveOffLeaseStage). This is the copy that survives both. */
+    await _logOffLeaseSendBack({
+      row, containerNo,
+      fromStage: 'Stage 1A · Intimation Approval',
+      toStage: stageCaption(1),
+      reason: 'Approval Send Back',
+      remarks: rmk, by: userEmail, at: sentBackAt
+    });
 
     return 'OK';
   });
@@ -10376,7 +10596,7 @@ export async function saveOffLeaseSendBackFromApprovalFast(containerNo, userEmai
   const apTimestampCol = _findOlColumnMulti(headers, ['intimation approval timestamp', 'intimation appt timestamp']);
   const apUserCol = _findOlColumnMulti(headers, ['intimation approval user', 'intimation appt user']);
   const apRemarkCol = _findOlColumnMulti(headers, ['intimation approval remark', 'intimation appt remark', 'approval remark']);
-  const apStamp = dmyTime(new Date());
+  const apStamp = dmyTime(sentBackAt);
   if (apStatusCol >= 0) patch[`row.${apStatusCol}`] = 'Sent Back';
   if (apTimestampCol >= 0) patch[`row.${apTimestampCol}`] = apStamp;
   if (apUserCol >= 0) patch[`row.${apUserCol}`] = userEmail || '';
@@ -10384,7 +10604,10 @@ export async function saveOffLeaseSendBackFromApprovalFast(containerNo, userEmai
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseSendBackFromApproval', [containerNo, userEmail, remarks, resolvedRow], { actor: userEmail });
+  /* sentBackAt travels with the replay so the sheet records the same
+     instant the mirror just did — see the live function for why they used
+     to differ. */
+  await enqueueSheetReplay('offlease.saveOffLeaseSendBackFromApproval', [containerNo, userEmail, remarks, resolvedRow, sentBackAt.toISOString()], { actor: userEmail });
 
   return 'OK';
 }
