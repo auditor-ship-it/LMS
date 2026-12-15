@@ -62,6 +62,17 @@ export const PO_AGREEMENT_HISTORY_TYPES = ['PO', 'Agreement'];
 // never rewriting the tab's own existing columns.
 const HEADERS = ['Timestamp', 'Container no', 'Client name', 'Agremnet and Po', 'start date', 'end date', 'file', 'Emails', 'PO No'];
 
+/* Exported for upload.controller.js's ATTACH_TARGETS — the column a
+   quota-deferred Add Period file is patched into once Drive accepts it,
+   and the column its container number is matched on. Kept here, in the
+   module that OWNS this sheet's shape, rather than as bare numbers in the
+   controller: same reasoning offleaseMoveProof's own target gives for
+   importing OL_MOVE_PROOF_FILE_COL instead of hard-coding 355. Both are
+   simply HEADERS' own indices, so they cannot drift from the row
+   addPoAgreementHistoryEntry actually builds below. */
+export const PO_HISTORY_CONTAINER_COL = HEADERS.indexOf('Container no'); // 1
+export const PO_HISTORY_FILE_COL = HEADERS.indexOf('file');              // 6
+
 // Same detection refunds.service.js's own addRefundEntry uses for "the
 // sheet doesn't exist yet" vs. a genuine error worth rethrowing.
 const isMissingSheet = (e) => String(e?.message || '').includes('Unable to parse range');

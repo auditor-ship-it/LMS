@@ -1,8 +1,10 @@
 import { uploadToDrive } from '../services/googleDrive.service.js';
-import { queuePendingUpload } from '../services/pendingUpload.service.js';
+import { queuePendingUpload, resolveAttachTargets, attachUrlToTargets } from '../services/pendingUpload.service.js';
 import { SHEETS } from '../config/sheets.config.js';
 import { SIGNED_COPY_COL, DRAFT_PO_FILE_COL, DRAFT_OTHER_FILE_COL } from '../services/expiry.service.js';
 import { OL_MOVE_PROOF_FILE_COL, OL_EMAIL_CONFIRMATION_COL, OL_STAGE1_EMAIL_NOTIFICATION_COL } from '../services/offlease.service.js';
+import { PO_HISTORY_CONTAINER_COL, PO_HISTORY_FILE_COL } from '../services/poAgreementHistory.service.js';
+import { enqueueSheetReplay } from '../services/outbox.service.js';
 
 /** `attach`/`rowNum` -> the real {sheet, col, mongoCollection, mongoField}
  *  a background-retried upload patches back in later (see
@@ -74,6 +76,33 @@ const ATTACH_TARGETS = {
     mongoCollection: SHEETS.OFF_LEASE_TRACKING,
     byContainer: true,
     cols: [OL_EMAIL_CONFIRMATION_COL, OL_STAGE1_EMAIL_NOTIFICATION_COL]
+  },
+  /* The PO & Agreement Tracker's "Add Period" backfill form — BUG FOUND
+     AND FIXED 2026-12-15 (live reports: five Dr Reddy rows saved 08:52:34
+     with an empty file column, and CICU8118167/AAK India saved 09:03:38
+     the same way — "multiple submmited data all stored but attrmnet not
+     save", then "file dekho upload nahi hua hai maine kiya tha").
+
+     Both files HAD uploaded: _pending_uploads held them one second before
+     each save, status 'done', with a real Drive URL — and attachTo null,
+     so nothing ever read it back. AddPeriodModal sent no attach target at
+     all, which is exactly the orphaning offleaseEmailConfirmation above
+     was added to stop; this form was simply never opted in.
+
+     Same deferred, container-addressed shape as that target, for the same
+     reason: the file is uploaded BEFORE the history row is appended, so
+     there is no rowNum to record at queue time. One difference — this
+     sheet keeps the container number in column 1, not column 0 (column 0
+     is Timestamp), hence matchCol. The newest matching row wins, which is
+     the one this save is about to append: a container legitimately has
+     MANY history rows (that is the whole point of a period backfill), and
+     the newest is the only one that could be waiting on this file. */
+  poAgreementHistory: {
+    sheet: SHEETS.PO_AGREEMENT_HISTORY,
+    mongoCollection: SHEETS.PO_AGREEMENT_HISTORY,
+    byContainer: true,
+    matchCol: PO_HISTORY_CONTAINER_COL,
+    cols: [PO_HISTORY_FILE_COL]
   }
 };
 
@@ -98,7 +127,15 @@ export function resolveAttachTo(attach, field, rowNum, rowNums, containerNos) {
     const targets = [];
     for (const containerNo of containers) {
       for (const c of target.cols) {
-        targets.push({ sheet: target.sheet, mongoCollection: target.mongoCollection, col: c, containerNo });
+        targets.push({
+          sheet: target.sheet,
+          mongoCollection: target.mongoCollection,
+          col: c,
+          containerNo,
+          // Omitted entirely for a column-0 target, so a queued doc looks
+          // byte-for-byte like the ones already on the queue today.
+          ...(target.matchCol ? { matchCol: target.matchCol } : {})
+        });
       }
     }
     return { targets };
@@ -153,8 +190,43 @@ export async function uploadFile(req, res) {
     return res.status(400).json({ error: 'base64Data and fileName are required' });
   }
   const url = await uploadToDrive(base64Data, mimeType, fileName);
+  /* `recoverable` (added 2026-12-15) — explicit request after the Add
+     Period losses: "aese problem koi bhi form mai na aaye". Queueing a
+     deferred upload only actually saves the file when resolveAttachTo
+     produced a target; with a null one the retry succeeds, writes its URL
+     onto the queue document, and nothing ever reads it — which is how 33
+     uploads were orphaned across several different forms.
+
+     The caller cannot tell those two cases apart from { url: null } alone,
+     so it stored a blank either way. Saying which happened lets the one
+     shared client helper (services/upload.service.js) stay silent when the
+     file is genuinely coming back, and fail loudly when it is not —
+     without every individual form having to know any of this. */
+  const attachTo = resolveAttachTo(attach, field, rowNum, rowNums, containerNos || containerNo);
+  let recoverable = false;
+  let attached = false;
   if (!url) {
-    await queuePendingUpload({ base64Data, mimeType, fileName, attachTo: resolveAttachTo(attach, field, rowNum, rowNums, containerNos || containerNo) });
+    await queuePendingUpload({ base64Data, mimeType, fileName, attachTo });
+    recoverable = Boolean(attachTo);
+  } else if (attachTo) {
+    /* Explicit request 2026-12-15: "upload hote hi save hona chhaiye hai".
+       The file used to be held in the browser until Save/Submit, and that
+       gap is where files were lost — a closed tab, a failed submit, or a
+       submit whose own queued Sheet write was later skipped, all ended
+       with the file nowhere. Attaching here closes the gap: once Drive has
+       the file, its cell has the URL.
+
+       MONGO-FIRST, like every other write in this app: the mirror is
+       patched inline (so the form shows the file at once — every read goes
+       to Mongo, not to Sheets) and the Sheet write is queued. No Sheets
+       call happens while the user waits, so a Sheets quota lockout cannot
+       surface here or cost the file. */
+    const targets = await resolveAttachTargets(attachTo, fileName);
+    const sheetUpdates = await attachUrlToTargets(targets, url);
+    if (sheetUpdates.length) {
+      await enqueueSheetReplay('upload.attachFileToCell', [sheetUpdates], { actor: req.user?.email || null });
+    }
+    attached = targets.length > 0;
   }
-  res.json({ url });
+  res.json({ url, deferred: !url, recoverable, attached });
 }

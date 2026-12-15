@@ -9,7 +9,6 @@ import { useAutoRefresh } from '../../hooks/useAutoRefresh.js';
 import { invalidate } from '../../shared/dataBus.js';
 import { useAuth, apiErrorMessage } from '../../shared/auth/index.js';
 import { fetchDocumentList, submitDocumentCompletion, saveDocumentDraft, submitSendBackToPending } from '../../services/renewDocument.service.js';
-import { uploadStageFile } from '../../services/upload.service.js';
 import { isRateOrAmountHeader } from '../../utils/isRateOrAmountHeader.js';
 import { settleSequentially, describeBulkFailures } from '../../utils/bulkRenewalSubmit.js';
 import { CompleteDocumentModal } from './CompleteDocumentModal.jsx';
@@ -231,14 +230,15 @@ export function RenewDocumentPage() {
   /* Shared by Save and Submit — same payload shape, same uploads, only the
      backend call (and what happens to the modal/list after) differs. */
   const buildDocPayload = async (containerNo, rowNum, payload) => {
-    // Uploaded concurrently, not one after the other — the PO file has no
-    // reason to wait on the signed copy finishing first, and this was
-    // roughly doubling the wait whenever a form carried both.
-    const [signedCopyUrl, poFileUrl, otherFileUrl] = await Promise.all([
-      payload.signedCopy ? uploadStageFile(payload.signedCopy) : '',
-      payload.poFile ? uploadStageFile(payload.poFile) : '',
-      payload.otherFile ? uploadStageFile(payload.otherFile) : ''
-    ]);
+    /* Each file reached Drive — and its own cell on the row — the moment it
+       was chosen, not here (explicit request 2026-12-15, "upload hote hi
+       save hona chhaiye hai"; see CompleteDocumentModal's AttachedFileField).
+       What arrives here is therefore the finished URL, so there is nothing
+       left to upload and no window in which a file can go missing between
+       being picked and being saved. */
+    const signedCopyUrl = payload.signedCopy?.url || '';
+    const poFileUrl = payload.poFile?.url || '';
+    const otherFileUrl = payload.otherFile?.url || '';
     return {
       containerNo,
       renewedDate: payload.renewedDate,
@@ -347,11 +347,12 @@ export function RenewDocumentPage() {
     try {
       // Uploaded ONCE — every selected container gets the same file/URL,
       // per the "one form entry for the whole batch" request.
-      const [signedCopyUrl, poFileUrl, otherFileUrl] = await Promise.all([
-        payload.signedCopy ? uploadStageFile(payload.signedCopy) : '',
-        payload.poFile ? uploadStageFile(payload.poFile) : '',
-        payload.otherFile ? uploadStageFile(payload.otherFile) : ''
-      ]);
+      // Already uploaded AND already written to every selected row — the
+      // bulk form sends one file with every container's rowNum, so the
+      // server attached it to all of them at pick time. See buildDocPayload.
+      const signedCopyUrl = payload.signedCopy?.url || '';
+      const poFileUrl = payload.poFile?.url || '';
+      const otherFileUrl = payload.otherFile?.url || '';
 
       const results = await settleSequentially(selectedItems, async (it) => {
         const result = await submitDocumentCompletion({
@@ -400,11 +401,12 @@ export function RenewDocumentPage() {
     setBulkBusy(true);
     setBulkError('');
     try {
-      const [signedCopyUrl, poFileUrl, otherFileUrl] = await Promise.all([
-        payload.signedCopy ? uploadStageFile(payload.signedCopy) : '',
-        payload.poFile ? uploadStageFile(payload.poFile) : '',
-        payload.otherFile ? uploadStageFile(payload.otherFile) : ''
-      ]);
+      // Already uploaded AND already written to every selected row — the
+      // bulk form sends one file with every container's rowNum, so the
+      // server attached it to all of them at pick time. See buildDocPayload.
+      const signedCopyUrl = payload.signedCopy?.url || '';
+      const poFileUrl = payload.poFile?.url || '';
+      const otherFileUrl = payload.otherFile?.url || '';
 
       const results = await settleSequentially(selectedItems, async (it) => {
         const result = await saveDocumentDraft({
@@ -554,7 +556,7 @@ export function RenewDocumentPage() {
 
       <CompleteDocumentModal
         open={bulkOpen}
-        items={selectedItems.map((it) => ({ containerNo: it.row?.[0] }))}
+        items={selectedItems.map((it) => ({ containerNo: it.row?.[0], rowNum: it._rowNum }))}
         submitting={bulkBusy}
         error={bulkError}
         onClose={() => setBulkOpen(false)}

@@ -16,4 +16,8 @@ import { apiClient } from '../shared/auth/index.js';
    Confirmation). See upload.controller.js's offleaseEmailConfirmation
    target for how the row is resolved later. */
 export const uploadFileToDrive = ({ base64Data, mimeType, fileName, attach, field, rowNum, rowNums, containerNo, containerNos }) =>
-  apiClient.post('/uploads', { base64Data, mimeType, fileName, attach, field, rowNum, rowNums, containerNo, containerNos }).then((r) => r.data.url);
+  apiClient.post('/uploads', { base64Data, mimeType, fileName, attach, field, rowNum, rowNums, containerNo, containerNos }).then((r) => r.data);
+/* Returns the whole { url, deferred, recoverable } body, not just the URL
+   (changed 2026-12-15) — uploadStageFile below is the only caller and needs
+   `recoverable` to decide whether a missing URL is safe to ignore. It still
+   hands every form a plain string, so no form changed. */

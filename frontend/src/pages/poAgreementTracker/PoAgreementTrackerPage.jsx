@@ -163,13 +163,28 @@ function resolveCoverageRange({ startStr, endStr, band, deployedDate, year }) {
  *  the plain coverageMonthsForYear directly — none of resolveCoverageRange's
  *  single-month/deploy-date/overdue heuristics apply, those exist only for
  *  the CURRENT period's own often-incomplete data. */
-function isMonthCoveredByAny(m, range, history, year) {
-  if (range && m >= range.from && m <= range.to) return true;
+/* BUG FOUND AND FIXED 2026-12-15 (live crash on /po-agreement-tracker:
+   "Cannot read properties of null (reading 'from')" — the whole page
+   went to the error boundary). This used to return a plain boolean, and
+   the caller then read `range.from` to build the cell tooltip. But the
+   two halves of the OR are not the same object: a month can be covered
+   by a BACKFILLED history entry while the CURRENT period's own `range`
+   is null (resolveCoverageRange returns null whenever the container has
+   no usable current start/valid-till, or was deployed after the covered
+   month) — so `covered === true` never implied `range !== null`.
+   Triggered live by the AAK India agreement period backfilled onto
+   CICU8118070/CICU8118167 at 09:03 today: history covered Nov-Dec, the
+   current range was null, and every render of those two cells threw.
+   Returning the period that actually did the covering removes the
+   mismatch by construction — the caller can no longer reach for a range
+   that was not the one consulted. */
+function coveringPeriodFor(m, range, history, year) {
+  if (range && m >= range.from && m <= range.to) return { range, source: 'current' };
   for (const h of history || []) {
     const r = coverageMonthsForYear(h.startDate, h.endDate, year);
-    if (r && m >= r.from && m <= r.to) return true;
+    if (r && m >= r.from && m <= r.to) return { range: r, source: 'history', entry: h };
   }
-  return false;
+  return null;
 }
 
 /**
@@ -408,7 +423,7 @@ export function PoAgreementTrackerPage() {
                   const range = dataView === 'po' ? poRange : agrRange;
                   // Backfilled historical periods (Add Period) — merged in
                   // ADDITIONALLY to the current period's own range, see
-                  // isMonthCoveredByAny's own doc comment.
+                  // coveringPeriodFor's own doc comment.
                   const history = dataView === 'po' ? c.poHistory : c.agreementHistory;
                   // Explicit request 2026-10-23: highlight the whole row once
                   // either date is due soon OR already overdue (both grey now,
@@ -454,11 +469,17 @@ export function PoAgreementTrackerPage() {
                         // {from, to} range or null — a single valid-till
                         // month comes back as {from: m, to: m}, so there's
                         // no separate single-month case to handle here.
-                        const inRange = isMonthCoveredByAny(m, range, history, displayedYear);
+                        const cover = coveringPeriodFor(m, range, history, displayedYear);
+                        const inRange = Boolean(cover);
                         const label = dataView === 'po' ? 'PO' : 'Agreement';
-                        const title = inRange
-                          ? (range.from !== range.to ? `${label} covers ${c.agreementStartDate} to ${dataView === 'po' ? c.poDate : c.agreementDate}` : `${label} valid upto ${dataView === 'po' ? c.poDate : c.agreementDate}`)
-                          : undefined;
+                        // A month ticked by a backfilled period is described by THAT
+                        // period's own dates — the current period's dates would name a
+                        // span that does not contain this month at all.
+                        const title = cover?.source === 'history'
+                          ? `${label} covers ${cover.entry.startDate} to ${cover.entry.endDate} (backfilled)`
+                          : cover
+                            ? (cover.range.from !== cover.range.to ? `${label} covers ${c.agreementStartDate} to ${dataView === 'po' ? c.poDate : c.agreementDate}` : `${label} valid upto ${dataView === 'po' ? c.poDate : c.agreementDate}`)
+                            : undefined;
                         // Explicit request 2026-10-23 ("oct tak pending dikhe,
                         // nov dec na dikhe, jab woh month aayega tab aaye"): a
                         // "pending" empty box only makes sense for a month

@@ -98,7 +98,30 @@ export function AddPeriodModal({ open, containers, initialContainer, onClose, on
     setError('');
     setBusy(true);
     try {
-      const fileUrl = file ? await uploadStageFile(await readFileAsBase64(file)) : '';
+      /* The attach target (added 2026-12-15) — explicit reports: five Dr
+         Reddy rows and CICU8118167/AAK India all saved with an empty file
+         column ("file dekho upload nahi hua hai maine kiya tha"). The
+         files HAD reached Drive; this call just never said where they
+         belonged.
+
+         When Drive's quota is exhausted, uploadToDrive returns null rather
+         than throwing (deliberately — the 2026-12-03 request was that the
+         user never see that error), the backend queues the file for
+         background retry and answers { url: null }, and this line stored
+         '' for every container. Passing attach/containerNos lets that
+         retry patch the real URL into the history row by itself, which is
+         what offleaseEmailConfirmation already does for the Off-Lease
+         modal's own before-the-row-exists upload.
+
+         containerNos covers the bulk case too: ONE file, every selected
+         container's newest history row. */
+      const attachContainers = bulkList ? bulkList.map((c) => c.container) : [form.container];
+      const fileUrl = file
+        ? await uploadStageFile(await readFileAsBase64(file), {
+          attach: 'poAgreementHistory',
+          containerNos: attachContainers
+        })
+        : '';
       const basePayload = {
         type: form.type,
         startDate: form.startDate,

@@ -64,22 +64,73 @@ const META_ID = '__meta__';
  * off-leased) in the same action — the one 'offlease.' kind now needs to
  * protect two sheets, not one, so each prefix maps to a LIST of sheets
  * instead of a single sheet name. */
-const OUTBOX_KIND_SHEET_PREFIX = {
-  'offlease.': [SHEETS.OFF_LEASE_TRACKING, SHEETS.DEPLOYED],
-  'expiry.': [SHEETS.DEPLOYED],
-  'poAgreementHistory.': [SHEETS.PO_AGREEMENT_HISTORY],
-  'offleaseRemarks.': [SHEETS.OFF_LEASE_REMARKS]
+/* BUG FOUND AND FIXED 2026-12-15 ("sheet pe update kar raha hu tho mango pe
+   read kyu nahi ho raha hai"). Confirmed live: the Deployed sheet had not
+   been refreshed for 25 minutes — five cycles skipped in a row — and the
+   only thing holding it was a single failed 'offlease.saveOffLeaseStage'
+   entry, a STAGE SAVE ON AN OFF-LEASE CONTAINER, which cannot touch the
+   Deployed sheet at all.
+
+   The prefix below was written for one kind that genuinely writes both
+   sheets (addToOffLeaseTrackingSheetWrite, see the note above), and it
+   quietly conscripted its ~16 siblings along with it. Grep-verified across
+   offlease.service.js: addToOffLeaseTrackingSheetWrite is the ONLY
+   'offlease.' replay with any SHEETS.DEPLOYED reference; saveOffLeaseStage,
+   saveOffLeaseApprovalAction, saveOffLeaseMoveToStage, saveOffLeaseHold,
+   saveOffLeaseVoucherRaised and saveOffLeasePaymentDone have none.
+
+   That mattered because a quota failure keeps an entry 'failed' through an
+   escalating backoff (15s doubling to a 15 min cap), and 'failed' counts as
+   still-queued here. Under sustained quota pressure there is nearly always
+   one such entry, so the Deployed refresh starved and manual sheet edits
+   stopped reaching Mongo.
+
+   Narrowed by KIND, not by prefix. A kind listed in OUTBOX_KIND_SHEET_EXACT
+   is taken from there and NOT from the prefix map, so the one kind that
+   really does write both sheets still protects both. */
+const OUTBOX_KIND_SHEET_EXACT = {
+  'offlease.addToOffLeaseTrackingSheetWrite': [SHEETS.OFF_LEASE_TRACKING, SHEETS.DEPLOYED]
 };
 
+const OUTBOX_KIND_SHEET_PREFIX = {
+  'offlease.': [SHEETS.OFF_LEASE_TRACKING],
+  'expiry.': [SHEETS.DEPLOYED],
+  'poAgreementHistory.': [SHEETS.PO_AGREEMENT_HISTORY],
+  'offleaseRemarks.': [SHEETS.OFF_LEASE_REMARKS],
+  /* 2026-12-15: an upload now patches Mongo and queues its own cell write
+     (upload.attachFileToCell). Exactly the same race as every entry above
+     — a full refresh in that window would read a Sheet that has no URL in
+     the cell yet and wipe the just-attached file out of Mongo. It can
+     target any sheet an ATTACH_TARGETS entry names. */
+  'upload.': [SHEETS.DEPLOYED, SHEETS.OFF_LEASE_TRACKING, SHEETS.PO_AGREEMENT_HISTORY]
+};
+
+/**
+ * Does a queued write of `kind` target `sheetName`?
+ *
+ * One pure rule, so it can be tested without a database — the whole point
+ * of the 2026-12-15 fix above is WHICH kinds block WHICH sheet, and that
+ * question should not be locked inside a Mongo query. An exact entry wins
+ * outright: a kind that names its own sheets is answered by those alone,
+ * never widened again by its prefix.
+ */
+export function kindBlocksSheet(kind, sheetName) {
+  const exact = OUTBOX_KIND_SHEET_EXACT[kind];
+  if (exact) return exact.includes(sheetName);
+  for (const [prefix, sheets] of Object.entries(OUTBOX_KIND_SHEET_PREFIX)) {
+    if (String(kind || '').startsWith(prefix)) return sheets.includes(sheetName);
+  }
+  return false;
+}
+
 async function _hasPendingOutboxForSheet(sheetName) {
-  const prefixes = Object.keys(OUTBOX_KIND_SHEET_PREFIX).filter((p) => OUTBOX_KIND_SHEET_PREFIX[p].includes(sheetName));
-  if (!prefixes.length) return false;
-  const regex = new RegExp(`^(${prefixes.map((p) => p.replace('.', '\\.')).join('|')})`);
-  const count = await getCollection(OUTBOX_COLLECTION).countDocuments({
-    kind: { $regex: regex },
+  /* distinct, not find: the unfinished set is tiny (a handful at any
+     moment) and only the KINDS decide this, so one cheap round trip
+     answers it and the rule itself stays in plain JavaScript above. */
+  const kinds = await getCollection(OUTBOX_COLLECTION).distinct('kind', {
     status: { $in: ['pending', 'processing', 'failed'] }
   });
-  return count > 0;
+  return kinds.some((k) => kindBlocksSheet(k, sheetName));
 }
 
 /* STAGE-8's "Delivery Order" column (G) is a hyperlink in the live sheet;

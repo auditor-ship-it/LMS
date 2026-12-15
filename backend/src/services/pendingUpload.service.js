@@ -29,6 +29,7 @@
 import { getCollection } from './mongo.service.js';
 import { uploadToDrive } from './googleDrive.service.js';
 import { batchUpdateValues, colLetter } from './googleSheets.service.js';
+import { cacheRemove } from '../utils/memoryCache.js';
 import { logger } from '../utils/logger.js';
 
 export const PENDING_UPLOADS_COLLECTION = '_pending_uploads';
@@ -53,13 +54,18 @@ export const PENDING_UPLOADS_COLLECTION = '_pending_uploads';
 /** The pure half of the lookup above: newest mirror doc whose column 0 is
  *  this container, or null. Split out and exported so it can be tested
  *  without Mongo — see offleaseUploadAttach.test.js. */
-export function _pickNewestRowForContainer(docs, containerNo) {
+export function _pickNewestRowForContainer(docs, containerNo, matchCol = 0) {
   const norm = (v) => String(v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   const want = norm(containerNo);
   if (!want) return null;
   let hit = null;
   for (const d of docs || []) {
-    if (norm((d.row || [])[0]) !== want) continue;
+    /* matchCol (added 2026-12-15): Off-Lease Tracking keeps the container
+       number in column 0, but 'Master Po and Agremnet data' keeps it in
+       column 1 (Timestamp is 0) — see PO_HISTORY_CONTAINER_COL. Defaulted
+       to 0 so every existing caller and queued doc behaves exactly as
+       before. */
+    if (norm((d.row || [])[matchCol]) !== want) continue;
     const n = parseInt(String(d.key).replace('row_', ''), 10);
     if (!Number.isFinite(n)) continue;
     if (!hit || n > hit.n) hit = { n, key: d.key };
@@ -70,7 +76,7 @@ export function _pickNewestRowForContainer(docs, containerNo) {
 async function _resolveContainerTarget(t) {
   const docs = await getCollection(t.mongoCollection)
     .find({ key: { $exists: true } }).toArray();
-  const hit = _pickNewestRowForContainer(docs, t.containerNo);
+  const hit = _pickNewestRowForContainer(docs, t.containerNo, t.matchCol ?? 0);
   if (!hit) return null;
   // mongoKey is row_<n> and the sheet row is n + 2 — the same offset every
   // writer in offlease.service.js uses (`key: row_${rn - 2}`).
@@ -120,36 +126,12 @@ export async function processPendingUploads() {
       await col.updateOne({ _id: doc._id }, { $set: { status: 'done', resultUrl: url, updatedAt: new Date() } });
 
       if (doc.attachTo) {
-        /* `targets` — explicit request 2026-12-03: a BULK form submission
-           applies one shared file to several containers at once (one
-           upload, several rows), so this must patch every one of them, not
-           just a single row — see upload.controller.js's resolveAttachTo
-           for how a single rowNum vs. several get normalized into this
-           same array shape before the doc is ever queued. */
-        const rawTargets = Array.isArray(doc.attachTo.targets) ? doc.attachTo.targets : [doc.attachTo];
-        /* A container-addressed target carries no row of its own — resolve
-           it against the live mirror now. Anything that fails to resolve is
-           dropped from this pass rather than patching the wrong row. */
-        const targets = [];
-        for (const t of rawTargets) {
-          if (t && t.containerNo && !t.mongoKey) {
-            const resolved = await _resolveContainerTarget(t);
-            if (resolved) targets.push(resolved);
-            else logger.error(`[PENDING-UPLOAD] '${doc.fileName}': no Off-Lease row found for container ${t.containerNo} — URL left on the queue doc`);
-            continue;
-          }
-          targets.push(t);
-        }
-        const sheetUpdates = [];
-        for (const t of targets) {
-          const { mongoCollection, mongoKey, mongoField, sheet, rowNum, col: colIdx } = t || {};
-          if (mongoCollection && mongoKey && mongoField) {
-            await getCollection(mongoCollection).updateOne({ key: mongoKey }, { $set: { [mongoField]: url, updatedAt: new Date() } });
-          }
-          if (sheet && rowNum && colIdx != null) {
-            sheetUpdates.push({ range: `'${sheet}'!${colLetter(colIdx)}${rowNum}`, values: [[url]] });
-          }
-        }
+        const targets = await resolveAttachTargets(doc.attachTo, doc.fileName);
+        const sheetUpdates = await attachUrlToTargets(targets, url);
+        /* This worker is NOT a request path — a live Sheets write here is
+           correct and is the whole point of the retry queue. The request
+           path takes the Mongo-first route instead; see
+           attachFileToCellSheetWrite below. */
         if (sheetUpdates.length) await batchUpdateValues(sheetUpdates);
       }
       logger.info(`[PENDING-UPLOAD] '${doc.fileName}' uploaded on retry (attempt ${doc.attempts + 1})${doc.attachTo ? ' — attached to its row' : ''}`);
@@ -161,4 +143,81 @@ export async function processPendingUploads() {
       logger.error(`[PENDING-UPLOAD] retry failed for '${doc.fileName}':`, e?.message || e);
     }
   }
+}
+
+/**
+ * The queue doc's `attachTo` turned into concrete, row-addressed targets.
+ *
+ * `targets` — explicit request 2026-12-03: a BULK form submission applies
+ * one shared file to several containers at once (one upload, several
+ * rows), so this must cover every one of them, not just a single row —
+ * see upload.controller.js's resolveAttachTo for how a single rowNum vs.
+ * several get normalized into this same array shape.
+ *
+ * A container-addressed target carries no row of its own — it is resolved
+ * against the live mirror here. Anything that fails to resolve is dropped
+ * rather than patching the wrong row.
+ */
+export async function resolveAttachTargets(attachTo, fileName = '') {
+  const rawTargets = Array.isArray(attachTo?.targets) ? attachTo.targets : [attachTo];
+  const targets = [];
+  for (const t of rawTargets) {
+    if (!t) continue;
+    if (t.containerNo && !t.mongoKey) {
+      const resolved = await _resolveContainerTarget(t);
+      if (resolved) targets.push(resolved);
+      else logger.error(`[PENDING-UPLOAD] '${fileName}': no row found for container ${t.containerNo} — URL not attached`);
+      continue;
+    }
+    targets.push(t);
+  }
+  return targets;
+}
+
+/**
+ * Writes `url` into each target's Mongo mirror cell and returns the
+ * matching Sheets updates for the caller to apply however it should —
+ * directly (the retry worker) or through the outbox (a request path).
+ *
+ * Mongo is patched here either way, so the app shows the file immediately:
+ * every read in this codebase goes to the mirror, not to Sheets.
+ */
+export async function attachUrlToTargets(targets, url) {
+  const sheetUpdates = [];
+  const touchedSheets = new Set();
+  for (const t of targets || []) {
+    const { mongoCollection, mongoKey, mongoField, sheet, rowNum, col: colIdx } = t || {};
+    if (mongoCollection && mongoKey && mongoField) {
+      await getCollection(mongoCollection).updateOne({ key: mongoKey }, { $set: { [mongoField]: url, updatedAt: new Date() } });
+      touchedSheets.add(mongoCollection);
+    }
+    if (sheet && rowNum && colIdx != null) {
+      sheetUpdates.push({ range: `'${sheet}'!${colLetter(colIdx)}${rowNum}`, values: [[url]] });
+    }
+  }
+  /* getSheetDataFromMongo's own 8s cache (mongo_raw_v1:<sheet>) — without
+     this the page that just uploaded can re-read a pre-patch snapshot and
+     look as though nothing was saved. Same reasoning as
+     patchMongoMirrorRow's, which every other mirror-patching write path
+     already relies on. */
+  for (const sheetName of touchedSheets) cacheRemove(`mongo_raw_v1:${sheetName}`);
+  return sheetUpdates;
+}
+
+/**
+ * Outbox replay target for an attachment made from a REQUEST path
+ * (upload.controller.js's uploadFile, when the Drive upload succeeded
+ * first time). Registered as 'upload.attachFileToCell'.
+ *
+ * Deliberately dumb: its argument is the finished list of cell writes,
+ * resolved when the upload happened. It re-reads nothing and guards on
+ * nothing, so it has no state to disagree with later and cannot return
+ * INVALID_STATE the way the re-reading replays can — a file URL is also
+ * never in conflict with anything, it is simply the address of a file
+ * that now exists.
+ */
+export async function attachFileToCellSheetWrite(sheetUpdates) {
+  if (!Array.isArray(sheetUpdates) || !sheetUpdates.length) return 'OK';
+  await batchUpdateValues(sheetUpdates);
+  return 'OK';
 }

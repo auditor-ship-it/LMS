@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Modal, Button } from '../../components/ui/index.js';
 import { Icon } from '../../components/ui/Icon.jsx';
 import styles from './Modals.module.css';
+import { uploadStageFile } from '../../services/upload.service.js';
 
 function readFileAsBase64(file) {
   return new Promise((resolve, reject) => {
@@ -18,22 +19,43 @@ function readFileAsBase64(file) {
 /** Explicit request 2026-10-28 ("do not show this [plain text link], show
  *  example this"): same "File attached / Click to replace / View" card
  *  StageDetailModal's own FileFieldInput uses for an uploaded file, not the
- *  plain FileUpload button + separate text link this replaces. Three
- *  states, same as that reference: nothing chosen/attached ("empty"), a
- *  file just picked this session but not yet uploaded ("pending" — no View,
- *  there's nothing on Drive to view yet), or already on file from a prior
- *  Save/Submit ("done" — View opens the existing Drive URL). The whole
- *  control (except View, which stops propagation) opens the file picker. */
-function AttachedFileField({ pendingFile, existingUrl, accept, onSelected, onClear }) {
+ *  plain FileUpload button + separate text link this replaces. The whole
+ *  control (except View, which stops propagation) opens the file picker.
+ *
+ *  REDESIGNED 2026-12-15 — explicit request, "upload hote hi save hona
+ *  chhaiye hai". The chosen file used to sit in this component's state as
+ *  base64 and reach Drive only when the form was saved, which is what the
+ *  "Uploads when you save" hint said. That gap is where files were lost:
+ *  five Add Period rows and a CICU8118167 agreement on 2026-12-15 alone,
+ *  33 orphaned uploads before that. It now uploads the moment the file is
+ *  chosen AND the server writes the Drive URL straight into the row's own
+ *  cell (see upload.controller.js's uploadFile), so the file is saved
+ *  before Save is ever pressed — there is no longer a window in which it
+ *  can be lost.
+ *
+ *  `pendingFile` is therefore now {fileName, url} — an uploaded file —
+ *  rather than the {base64Data, mimeType, fileName} it used to be.
+ *
+ *  An upload that genuinely could not be saved throws (upload.service.js's
+ *  shared guard) and is shown right here, on the field, instead of letting
+ *  the form carry on with a blank. */
+function AttachedFileField({ pendingFile, existingUrl, accept, uploadTarget, onSelected, onClear }) {
   const inputRef = useRef(null);
   const [busy, setBusy] = useState(false);
+  const [uploadError, setUploadError] = useState('');
 
   const handleChange = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setBusy(true);
+    setUploadError('');
     try {
-      onSelected(await readFileAsBase64(file));
+      const payload = await readFileAsBase64(file);
+      const url = await uploadStageFile(payload, uploadTarget);
+      onSelected({ fileName: payload.fileName, url });
+    } catch (err) {
+      setUploadError(err?.message || 'The file could not be uploaded. Please try again.');
+      onClear();
     } finally {
       setBusy(false);
       e.target.value = '';
@@ -43,14 +65,15 @@ function AttachedFileField({ pendingFile, existingUrl, accept, onSelected, onCle
   const state = busy ? 'busy' : pendingFile ? 'pending' : existingUrl ? 'done' : 'empty';
 
   return (
+    <>
     <label className={`${styles.attachedCard} ${styles[`attachedCard_${state}`]}`}>
       <Icon name={state === 'done' ? 'check' : 'upload'} className={styles.attachedIcon} />
       <span className={styles.attachedText}>
-        {state === 'busy' && <span className={styles.attachedName}>Reading…</span>}
+        {state === 'busy' && <span className={styles.attachedName}>Uploading…</span>}
         {state === 'pending' && (
           <>
             <span className={styles.attachedName}>{pendingFile.fileName}</span>
-            <span className={styles.attachedHint}>Uploads when you save</span>
+            <span className={styles.attachedHint}>Saved · click to replace</span>
           </>
         )}
         {state === 'done' && (
@@ -61,9 +84,9 @@ function AttachedFileField({ pendingFile, existingUrl, accept, onSelected, onCle
         )}
         {state === 'empty' && <span className={styles.attachedName}>Choose file</span>}
       </span>
-      {state === 'done' && (
+      {(state === 'done' || state === 'pending') && (
         <a
-          href={existingUrl}
+          href={state === 'pending' ? pendingFile.url : existingUrl}
           target="_blank"
           rel="noopener noreferrer"
           className={styles.attachedView}
@@ -92,6 +115,10 @@ function AttachedFileField({ pendingFile, existingUrl, accept, onSelected, onCle
       )}
       <input ref={inputRef} type="file" accept={accept} onChange={handleChange} disabled={busy} hidden />
     </label>
+    {/* Shown here rather than thrown at the form: the file is this field's
+        business, and the rest of the form is still perfectly fillable. */}
+    {uploadError && <p className={styles.error}>{uploadError}</p>}
+    </>
   );
 }
 
@@ -99,7 +126,7 @@ const ACCEPT = '.pdf,.jpg,.jpeg,.png,.gif,.xls,.xlsx';
 
 const EMPTY_FORM = {
   renewedDate: '', validTill: '', remarks: '', poNo: '', poRenewDate: '', poValidity: '', poValue: '', agreementValue: '', billingCycle: '',
-  signedCopy: null, // {base64Data, mimeType, fileName}
+  signedCopy: null, // {fileName, url} — already uploaded, see AttachedFileField
   poFile: null,
   otherFile: null
 };
@@ -152,9 +179,10 @@ function formFromDraft(draft) {
  *   - Submit (onSubmit -> submitDocumentCompletion ->
  *     POST .../complete-document-stage): the existing, final action —
  *     completes the renewal and clears the container out of Pending.
- * Both send the same shaped payload; the signed copy / PO file are uploaded
- * to Drive first either way (RenewDocumentPage's handleDocSubmit/
- * handleDocSave) and their resulting URLs sent in place of signedCopy/poFile.
+ * Both send the same shaped payload. The signed copy / PO file / other file
+ * are ALREADY on Drive by then — since 2026-12-15 each one uploads the
+ * moment it is chosen and the server attaches it to the row straight away
+ * (see AttachedFileField), so the form only carries the resulting URL.
  *
  * Also doubles as the BULK version: pass `items` (an array, one entry per
  * selected container) instead of `item`. One form, filled once — every
@@ -165,6 +193,13 @@ function formFromDraft(draft) {
  */
 export function CompleteDocumentModal({ open, item, items, submitting, error, onClose, onSubmit, onSave }) {
   const bulk = Array.isArray(items);
+  /* Which row(s) each uploaded file belongs to. The bulk form fills one
+     file in for every selected container, which is the same rowNums shape
+     LeaseExpiryPage already uses. Without this the server has nowhere to
+     put the URL — the exact gap that orphaned 33 uploads. */
+  const uploadRows = bulk
+    ? { rowNums: items.map((it) => it.rowNum).filter(Boolean) }
+    : { rowNum: item?.rowNum };
   const [form, setForm] = useState(() => (bulk ? EMPTY_FORM : formFromDraft(item?.draft)));
 
   useEffect(() => {
@@ -271,6 +306,7 @@ export function CompleteDocumentModal({ open, item, items, submitting, error, on
             pendingFile={form.signedCopy}
             existingUrl={form.existingSignedCopyUrl}
             accept={ACCEPT}
+            uploadTarget={{ attach: 'leaseExpiryDraft', field: 'signedCopy', ...uploadRows }}
             onSelected={(file) => setForm((f) => ({ ...f, signedCopy: file }))}
             onClear={() => setForm((f) => ({ ...f, signedCopy: null }))}
           />
@@ -286,6 +322,7 @@ export function CompleteDocumentModal({ open, item, items, submitting, error, on
             pendingFile={form.otherFile}
             existingUrl={form.existingOtherFileUrl}
             accept={ACCEPT}
+            uploadTarget={{ attach: 'leaseExpiryDraft', field: 'otherFile', ...uploadRows }}
             onSelected={(file) => setForm((f) => ({ ...f, otherFile: file }))}
             onClear={() => setForm((f) => ({ ...f, otherFile: null }))}
           />
@@ -302,6 +339,7 @@ export function CompleteDocumentModal({ open, item, items, submitting, error, on
               pendingFile={form.poFile}
               existingUrl={form.existingPoFileUrl}
               accept={ACCEPT}
+              uploadTarget={{ attach: 'leaseExpiryDraft', field: 'poFile', ...uploadRows }}
               onSelected={(file) => setForm((f) => ({ ...f, poFile: file }))}
               onClear={() => setForm((f) => ({ ...f, poFile: null }))}
             />
