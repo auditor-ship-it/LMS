@@ -359,13 +359,32 @@ export function sheetsDueThisCycle(cycle) {
   return due.sort((a, b) => (MONGO_SHEET_MAPPING[a].refreshEvery || 1) - (MONGO_SHEET_MAPPING[b].refreshEvery || 1));
 }
 
+/* A cycle that has run this long is not slow, it is stuck — the same
+   reasoning, and the same remedy, as outboxWorker's STALE_PROCESSING_MS.
+   A full 24-sheet cycle measured 6m40s, so 20 minutes cannot be reached by
+   a healthy one even with every quota retry it is allowed. */
+const STALE_CYCLE_MS = 20 * 60 * 1000;
+let cycleStartedAt = 0;
+
 export async function runSheetsReconciliation() {
   if (cycleInProgress) {
-    logger.warn('[SYNC] Skipping sync cycle — a previous cycle is still running (likely quota-retry backlog).');
-    return [];
+    const runningFor = Date.now() - cycleStartedAt;
+    if (runningFor < STALE_CYCLE_MS) {
+      logger.warn('[SYNC] Skipping sync cycle — a previous cycle is still running (likely quota-retry backlog).');
+      return [];
+    }
+    /* BUG FOUND AND FIXED 2026-12-15: before this, the flag could only ever
+       be cleared by the finally below, and a Google call that never settled
+       (no HTTP timeout was set — see googleSheets.service.js) meant that
+       finally was never reached. The job then skipped every cycle silently,
+       for ever, and only a redeploy brought Sheets->Mongo back. Taking the
+       flag back is safe: the abandoned cycle only ever writes whole-sheet
+       refreshes, which are idempotent. */
+    logger.error(`[SYNC ERROR] Previous sync cycle has been running for ${Math.round(runningFor / 60000)} min — abandoning it and starting a new one. A Sheets call most likely never returned.`);
   }
   cycleInProgress = true;
   const cycleStart = Date.now();
+  cycleStartedAt = cycleStart;
   try {
     const sheetNames = sheetsDueThisCycle(cycleCount);
     cycleCount++;
