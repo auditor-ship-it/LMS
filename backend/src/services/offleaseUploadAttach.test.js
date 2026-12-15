@@ -35,6 +35,7 @@ import assert from 'node:assert/strict';
 import { resolveAttachTo } from '../controllers/upload.controller.js';
 import { _pickNewestRowForContainer } from './pendingUpload.service.js';
 import { OL_EMAIL_CONFIRMATION_COL, OL_STAGE1_EMAIL_NOTIFICATION_COL } from './offlease.service.js';
+import { PO_HISTORY_CONTAINER_COL, PO_HISTORY_FILE_COL } from './poAgreementHistory.service.js';
 
 const OL = 'Off-Lease Tracking';
 
@@ -161,3 +162,81 @@ test('TC-12 the sheet row is the mongo index + 2', () => {
   const hit = _pickNewestRowForContainer(docs, 'SZLU9656796');
   assert.equal(hit.n + 2, 114, 'mirror row_112 is sheet row 114');
 });
+
+/* ---------------------------------------------------------------
+   PO & Agreement Tracker "Add Period" — added 2026-12-15.
+
+   Same orphaning as TC-1's, found again on a different form: five Dr
+   Reddy rows (08:52:34) and CICU8118167/AAK India (09:03:38) all saved
+   with an empty file column while _pending_uploads held the file one
+   second earlier, status done, real Drive URL, attachTo null.
+
+   The twist this sheet adds is matchCol: its container number is in
+   column 1, not column 0 (column 0 is Timestamp). A target that forgot
+   that would resolve against a TIMESTAMP and silently find nothing —
+   orphaning the file exactly as before, which is why it is asserted
+   rather than assumed.
+   --------------------------------------------------------------- */
+const POH = 'Master Po and Agremnet data';
+
+test('TC-13 poAgreementHistory resolves by container and carries matchCol', () => {
+  const got = resolveAttachTo('poAgreementHistory', undefined, undefined, undefined, ['CICU8118167']);
+  assert.deepEqual(got, {
+    targets: [{
+      sheet: POH,
+      mongoCollection: POH,
+      col: PO_HISTORY_FILE_COL,
+      containerNo: 'CICU8118167',
+      matchCol: PO_HISTORY_CONTAINER_COL
+    }]
+  });
+});
+
+test('TC-14 the file column is 6 and the container column is 1', () => {
+  /* Straight from the sheet's own HEADERS, so a column inserted into
+     that row moves these with it. Pinned because both are written blind
+     by the background retry — nothing downstream would notice a URL
+     landing in "Emails" or a match run against "Timestamp". */
+  assert.equal(PO_HISTORY_FILE_COL, 6);
+  assert.equal(PO_HISTORY_CONTAINER_COL, 1);
+});
+
+test('TC-15 bulk Add Period: one file, every selected container', () => {
+  const got = resolveAttachTo('poAgreementHistory', undefined, undefined, undefined,
+    ['CXRU1309957', 'SEGU9107489', 'GESU9569820', 'GESU9567638', 'SEGU9055868']);
+  assert.equal(got.targets.length, 5, 'one target per container, one file column each');
+  assert.ok(got.targets.every((t) => t.matchCol === PO_HISTORY_CONTAINER_COL));
+  assert.ok(got.targets.every((t) => t.rowNum === undefined), 'the row does not exist yet');
+});
+
+test('TC-16 THE REGRESSION: Add Period without a target orphans the file', () => {
+  /* What the form actually did until 2026-12-15 — uploadStageFile called
+     with no second argument. Kept as an executable record of the bug. */
+  assert.equal(resolveAttachTo(undefined, undefined, undefined, undefined, undefined), null);
+  assert.equal(resolveAttachTo('poAgreementHistory', undefined, undefined, undefined, []), null);
+});
+
+test('TC-17 matchCol selects the column the container is matched on', () => {
+  /* A history-shaped mirror: [Timestamp, Container, Client, ...]. With
+     the default column 0 this finds nothing at all — the exact silent
+     miss matchCol exists to prevent. */
+  const histDocs = [
+    { key: 'row_10', row: ['15/12/2026 08:00:00', 'CICU8118167', 'AAK INDIA PVT LTD'] },
+    { key: 'row_55', row: ['15/12/2026 09:03:38', 'CICU8118167', 'AAK INDIA PVT LTD'] },
+    { key: 'row_20', row: ['15/12/2026 08:52:34', 'SEGU9107489', 'Dr Reddy'] }
+  ];
+  assert.deepEqual(_pickNewestRowForContainer(histDocs, 'CICU8118167', PO_HISTORY_CONTAINER_COL),
+    { n: 55, key: 'row_55' }, 'newest row for that container wins');
+  assert.equal(_pickNewestRowForContainer(histDocs, 'CICU8118167'), null,
+    'column 0 is the Timestamp here — the default must not match');
+});
+
+test('TC-18 default matchCol keeps every existing caller unchanged', () => {
+  /* Off-Lease Tracking targets queued before this change carry no
+     matchCol at all; they must still resolve against column 0. */
+  assert.deepEqual(_pickNewestRowForContainer(docs, 'SZLU9656796', 0),
+    _pickNewestRowForContainer(docs, 'SZLU9656796'));
+  const ol = resolveAttachTo('offleaseEmailConfirmation', undefined, undefined, undefined, ['SZLU9656796']);
+  assert.ok(ol.targets.every((t) => !('matchCol' in t)), 'no matchCol key on a column-0 target');
+});
+

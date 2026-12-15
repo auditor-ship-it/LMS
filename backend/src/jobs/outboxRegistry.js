@@ -31,6 +31,7 @@ import { saveApproveLeaseByContainer } from '../services/approve.service.js';
 import {
   saveEmailPermissionSheetWrite, saveEmailSidebarSheetWrite, addTeamAccountSheetWrite, removeTeamAccountSheetWrite
 } from '../services/roles.service.js';
+import { attachFileToCellSheetWrite } from '../services/pendingUpload.service.js';
 
 export const OUTBOX_REGISTRY = {
   'offlease.saveOffLeaseStage': saveOffLeaseStage,
@@ -84,7 +85,12 @@ export const OUTBOX_REGISTRY = {
   'roles.saveEmailPermission': saveEmailPermissionSheetWrite,
   'roles.saveEmailSidebar': saveEmailSidebarSheetWrite,
   'roles.addTeamAccount': addTeamAccountSheetWrite,
-  'roles.removeTeamAccount': removeTeamAccountSheetWrite
+  'roles.removeTeamAccount': removeTeamAccountSheetWrite,
+  /* A file URL written straight into its cell at upload time — explicit
+     request 2026-12-15 ("upload hote hi save hona chhaiye hai"). The
+     request path patches Mongo itself and queues this for the Sheet, so
+     no Sheets call happens while the user waits. */
+  'upload.attachFileToCell': attachFileToCellSheetWrite
 };
 
 export function resolveReplay(kind) {

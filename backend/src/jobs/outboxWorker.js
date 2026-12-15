@@ -48,6 +48,13 @@ const STALE_PROCESSING_MS = 10 * 60 * 1000; // 10 min
 // 'OK' or a free-form success sentence, never one of these all-caps ones).
 const GUARD_REJECTION_SENTINELS = new Set(['ALREADY_PROCESSED', 'INVALID_STATE', 'MISSING_PO_OR_AGR', 'AWAITING_APPROVAL']);
 
+/* How many times a guard rejection is retried before it is accepted as real
+   — see markGuardRejection. Three attempts with the escalating backoff
+   below spans roughly a minute, which is far longer than the seconds a
+   dependent write needs, and short enough that a genuine rejection still
+   surfaces quickly on the Sync Status page. */
+const GUARD_REJECTION_MAX_ATTEMPTS = 3;
+
 let workerPausedUntil = 0;
 let ticking = false;
 let intervalHandle = null;
@@ -81,15 +88,60 @@ async function markDone(col, entry, durationMs) {
 
 /** See GUARD_REJECTION_SENTINELS above — a terminal state distinct from
  *  'done' (nothing was actually written) and from 'dead' (this isn't a
- *  failure that exhausted retries; retrying it again would just get the
- *  same rejection forever, since the args are fixed). Surfaced on the Sync
- *  Status page for manual review. */
-async function markSkipped(col, entry, result) {
+ *  failure that exhausted retries). Surfaced on the Sync Status page for
+ *  manual review. Only reached once the retries below are exhausted. */
+async function markSkipped(col, entry, result, attempts) {
   const now = new Date();
   await col.updateOne({ _id: entry._id }, {
-    $set: { status: 'skipped', completedAt: now, updatedAt: now, lastError: `Replay returned '${result}' — nothing was written to Sheets. The record's state likely changed before this queued write could be applied; review manually.` }
+    $set: { status: 'skipped', completedAt: now, updatedAt: now, attempts, lastError: `Replay returned '${result}' ${GUARD_REJECTION_MAX_ATTEMPTS} times — nothing was written to Sheets. The record's state in Sheets genuinely does not match what this queued write assumed; review manually.` }
   });
-  logger.warn(`[OUTBOX] entry ${entry._id} (${entry.kind}) skipped — replay returned '${result}', not a Sheets write`);
+  logger.warn(`[OUTBOX] entry ${entry._id} (${entry.kind}) skipped after ${attempts} attempts — replay kept returning '${result}', not a Sheets write`);
+}
+
+/**
+ * BUG FOUND AND FIXED 2026-12-15 — the one that lost real submissions.
+ *
+ * A guard rejection used to be terminal on the FIRST try, on the reasoning
+ * that the args are fixed so a retry would only be rejected again. That is
+ * true when the record really has moved on. It is false in the far more
+ * common case: the write this one depends on simply has not reached Sheets
+ * yet.
+ *
+ * Confirmed live. Submitting a renewal queues TWO writes —
+ * expiry.saveExpiryAction (sets column W to 'Documents Pending') and then
+ * expiry.completeDocStage, which re-reads the live Sheet and refuses with
+ * INVALID_STATE unless W already says exactly that. Nothing orders them:
+ *
+ *   SEGU9055868  saveExpiryAction done 07:53:57, completeDocStage done 07:44:00
+ *   CXRU1309957  saveExpiryAction done 09:05:47, completeDocStage done 09:00:44
+ *
+ * Both read a Sheet whose W was still blank, were marked 'skipped', and
+ * wrote nothing. The reconcile then refreshed Mongo from that Sheet and the
+ * submissions disappeared from Renew Approval Pending entirely. The user
+ * saw their Approval Pending count drop from 5 to 3 with no error anywhere.
+ *
+ * Retrying costs one Sheets read and fixes it, because by the next attempt
+ * the write it was waiting on has landed. 'failed' is the right interim
+ * state: it keeps sheetsReconcile's suppression active meanwhile, so the
+ * full refresh cannot wipe the Mongo-first write while this is still owed
+ * to Sheets. A rejection that survives every attempt is a real one and
+ * still ends terminal, exactly as before.
+ */
+async function markGuardRejection(col, entry, result) {
+  const attempts = entry.attempts + 1;
+  if (attempts >= GUARD_REJECTION_MAX_ATTEMPTS) return markSkipped(col, entry, result, attempts);
+  const now = new Date();
+  const delay = Math.min(BASE_DELAY_MS * 2 ** entry.attempts, MAX_DELAY_MS);
+  await col.updateOne({ _id: entry._id }, {
+    $set: {
+      status: 'failed',
+      attempts,
+      lastError: `Replay returned '${result}' (attempt ${attempts}/${GUARD_REJECTION_MAX_ATTEMPTS}) — retrying; the write this one depends on may not have reached Sheets yet.`,
+      nextAttemptAt: new Date(Date.now() + delay),
+      updatedAt: now
+    }
+  });
+  logger.warn(`[OUTBOX] entry ${entry._id} (${entry.kind}) returned '${result}' (attempt ${attempts}/${GUARD_REJECTION_MAX_ATTEMPTS}) | Retrying in ${Math.round(delay / 1000)}s`);
 }
 
 async function markFailure(col, entry, err) {
@@ -141,7 +193,7 @@ async function tick() {
         // utils/replayContext.js for the ACCESS_DENIED failures that fixed.
         const result = await runAsOutboxReplay(() => fn(...(entry.args || [])));
         if (GUARD_REJECTION_SENTINELS.has(result)) {
-          await markSkipped(col, entry, result);
+          await markGuardRejection(col, entry, result);
         } else {
           await markDone(col, entry, Number(process.hrtime.bigint() - start) / 1e6);
         }
