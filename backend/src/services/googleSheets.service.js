@@ -27,6 +27,33 @@ function isQuotaError(err) {
   return status === 429 || /quota exceeded/i.test(message);
 }
 
+/**
+ * BUG FOUND AND FIXED 2026-12-15 — the reason Sheets->Mongo kept dying.
+ *
+ * googleapis/gaxios applies NO request timeout by default. A stalled
+ * connection to Google therefore never settles, and nothing in this file
+ * noticed: withQuotaRetry below is bounded, but only around a promise that
+ * is assumed to resolve or reject eventually.
+ *
+ * sheetsReconcile.job.js awaits these reads inside a cycle guarded by
+ * cycleInProgress, reset in a finally. A promise that never settles never
+ * reaches that finally, so the flag stays true and EVERY later cron tick
+ * returns immediately — the reconcile is dead until the next deploy.
+ *
+ * Confirmed live: Render up 41 minutes without a restart, exactly one
+ * reconcile cycle completed at 11:09, then nothing at all — all 24 sheet
+ * mirrors stale, the smallest (1 document) as stale as the largest. Manual
+ * sheet edits stopped reaching Mongo entirely. This had been happening for
+ * days, each deploy appearing to fix it because the restart cleared the
+ * stuck flag.
+ *
+ * 90s is far longer than the slowest real read here (a few seconds) and
+ * well inside the 5-minute cron, so a stall now fails, is logged, and the
+ * cycle carries on to the next sheet.
+ */
+const GOOGLE_HTTP_TIMEOUT_MS = Number(process.env.GOOGLE_HTTP_TIMEOUT_MS) || 90000;
+google.options({ timeout: GOOGLE_HTTP_TIMEOUT_MS });
+
 const RETRY_ATTEMPTS = 5;
 const RETRY_BASE_MS = 1000;
 
