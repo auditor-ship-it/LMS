@@ -338,6 +338,27 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // consistent with exactly this race, not a bug in any one cycle's own logic.
 let cycleInProgress = false;
 
+let cycleCount = 0;
+
+/**
+ * Which sheets this cycle reads — see mongoSheetMapping's refreshEvery note.
+ *
+ * A sheet with refreshEvery N is read on one cycle in N. The sheet's own
+ * position is folded into the test so the slow ones land on DIFFERENT
+ * cycles instead of all bunching onto every Nth one, which would just
+ * recreate the 24-sheet cycle periodically. Sheets due every cycle are
+ * returned first, so the tabs people actually work in are refreshed before
+ * the cycle has any chance to run long or trip the quota.
+ */
+export function sheetsDueThisCycle(cycle) {
+  const names = Object.keys(MONGO_SHEET_MAPPING);
+  const due = names.filter((name, i) => {
+    const every = MONGO_SHEET_MAPPING[name].refreshEvery || 1;
+    return every <= 1 || (cycle + i) % every === 0;
+  });
+  return due.sort((a, b) => (MONGO_SHEET_MAPPING[a].refreshEvery || 1) - (MONGO_SHEET_MAPPING[b].refreshEvery || 1));
+}
+
 export async function runSheetsReconciliation() {
   if (cycleInProgress) {
     logger.warn('[SYNC] Skipping sync cycle — a previous cycle is still running (likely quota-retry backlog).');
@@ -346,14 +367,17 @@ export async function runSheetsReconciliation() {
   cycleInProgress = true;
   const cycleStart = Date.now();
   try {
-    logger.info('[SYNC] Starting sync cycle');
-    const sheetNames = Object.keys(MONGO_SHEET_MAPPING);
+    const sheetNames = sheetsDueThisCycle(cycleCount);
+    cycleCount++;
+    logger.info(`[SYNC] Starting sync cycle — ${sheetNames.length} of ${Object.keys(MONGO_SHEET_MAPPING).length} sheets due`);
     const results = [];
     for (let i = 0; i < sheetNames.length; i++) {
       const sheetName = sheetNames[i];
+      let didRead = false;
       try {
         const r = await reconcileSheet(sheetName);
         results.push(r);
+        didRead = !r?.skipped;
       } catch (err) {
         logger.error(`[SYNC ERROR] Failed to fetch sheet ${sheetName}`);
         logger.error(`[SYNC ERROR] Reason: ${err?.message || err}`);
@@ -368,7 +392,10 @@ export async function runSheetsReconciliation() {
       // to 4s: spreads these 9 reads over ~32s instead of ~12s, so fewer of
       // them land inside any single 60-second lookback window. Skip the
       // wait after the last sheet.
-      if (i < sheetNames.length - 1) await sleep(4000);
+      /* Only after a sheet that actually issued a read — a suppressed or
+         failed one spent no quota, so waiting after it buys nothing and
+         just lengthens the cycle. */
+      if (didRead && i < sheetNames.length - 1) await sleep(4000);
     }
     logger.info(`[SYNC] Sync cycle completed in ${((Date.now() - cycleStart) / 1000).toFixed(1)}s`);
     return results;

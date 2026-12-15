@@ -11,6 +11,18 @@ import { SHEETS, EXTERNAL_SPREADSHEETS } from './sheets.config.js';
  *   then on (append-only logs).
  * appendOnly: true for pure operational logs that are never updated in
  *   place, only ever appended to.
+ * refreshEvery: how many reconcile cycles between reads of this sheet; 1 (the
+ *   default, and what every unlisted sheet gets) means every cycle. Added
+ *   2026-12-15 — "itna time lagta hai sheet se mango". Reading all 24 sheets
+ *   every cycle cost 92s of deliberate inter-sheet sleep alone and ran ~6m40s
+ *   end to end, against a 5-minute cron; runSheetsReconciliation's
+ *   cycleInProgress guard then dropped roughly every second tick, so a manual
+ *   sheet edit could wait 10-15 minutes to reach Mongo. The sheets below are
+ *   external workbooks, role tables or append-only logs — none is edited in a
+ *   way anyone waits on. The ones people actually work in (Deployed,
+ *   Off-Lease Tracking, the remarks/history tabs) are untouched and still read
+ *   every cycle. See sheetsDueThisCycle for how the offset spreads them.
+ *
  * fullRefresh: true means Container No (or whatever column looked like a
  *   natural key) is NOT actually unique in this sheet — confirmed by
  *   directly checking the live data: Operation sheet/Billing Sales had 1030+
@@ -53,18 +65,18 @@ export const MONGO_SHEET_MAPPING = {
   // errs conservative rather than risk an upsert silently collapsing distinct
   // rows, matching the treatment OPERATION/DEPLOYED got for the same reason.
   [SHEETS.OFF_LEASE_TRACKING]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true },
-  [SHEETS.BILLING_SALES]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true },
-  [SHEETS.RECEIVABLES]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true },
-  [SHEETS.USER]: { naturalKeyColumn: 3, appendOnly: false, keyCaseInsensitive: true }, // Email — verified unique
-  [SHEETS.TEAM_ACCOUNTS]: { naturalKeyColumn: 0, appendOnly: false, keyCaseInsensitive: true }, // Email — verified unique
-  [SHEETS.SIDEBAR_ACCESS]: { naturalKeyColumn: 0, appendOnly: false, keyCaseInsensitive: true }, // Email — verified unique
+  [SHEETS.BILLING_SALES]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true , refreshEvery: 3},
+  [SHEETS.RECEIVABLES]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true , refreshEvery: 3},
+  [SHEETS.USER]: { naturalKeyColumn: 3, appendOnly: false, keyCaseInsensitive: true , refreshEvery: 4}, // Email — verified unique
+  [SHEETS.TEAM_ACCOUNTS]: { naturalKeyColumn: 0, appendOnly: false, keyCaseInsensitive: true , refreshEvery: 4}, // Email — verified unique
+  [SHEETS.SIDEBAR_ACCESS]: { naturalKeyColumn: 0, appendOnly: false, keyCaseInsensitive: true , refreshEvery: 4}, // Email — verified unique
   // Order No (col D) uniqueness not verified against live data — fullRefresh
   // errs conservative, same reasoning as OPERATION/DEPLOYED above. Added so
   // getVerifyData's agreement-lookup enrichment (Client Code/Agreement Date/
   // Agreement PDF by Order No) can read this from Mongo instead of hitting
   // the live sheet on every Verify Lease page load — confirmed 2026-08-07 as
   // a live quota contributor (project-wide quota shared with 3 other apps).
-  [SHEETS.NEW_LEASE_REFF]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true },
+  [SHEETS.NEW_LEASE_REFF]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true , refreshEvery: 4},
 
   /* EXTERNAL FMS WORKBOOK (2026-08-28) — a completely different Google
    * Sheet (EXTERNAL_SPREADSHEETS.CONSOLIDATE), not the main lease-management
@@ -85,9 +97,9 @@ export const MONGO_SHEET_MAPPING = {
    * unique or even reliably present (confirmed 2026-08-27 — blank cells are
    * written as literal "NA" text, not left empty), so there is no safe
    * natural key to upsert by. */
-  [SHEETS.FMS_STAGE8]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true, ssId: EXTERNAL_SPREADSHEETS.CONSOLIDATE.ssId },
-  [SHEETS.FMS_STAGE9]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true, ssId: EXTERNAL_SPREADSHEETS.CONSOLIDATE.ssId },
-  [SHEETS.FMS_STAGE10]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true, ssId: EXTERNAL_SPREADSHEETS.CONSOLIDATE.ssId },
+  [SHEETS.FMS_STAGE8]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true, ssId: EXTERNAL_SPREADSHEETS.CONSOLIDATE.ssId , refreshEvery: 4},
+  [SHEETS.FMS_STAGE9]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true, ssId: EXTERNAL_SPREADSHEETS.CONSOLIDATE.ssId , refreshEvery: 4},
+  [SHEETS.FMS_STAGE10]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true, ssId: EXTERNAL_SPREADSHEETS.CONSOLIDATE.ssId , refreshEvery: 4},
 
   /* Added 2026-09-23 (explicit request) — Accounts' transportation-invoice
    * vetting/confirmation log, main spreadsheet. DO Number (col A) verified
@@ -98,7 +110,7 @@ export const MONGO_SHEET_MAPPING = {
    * this file's own header comment. No write-through path exists for this
    * sheet (read-only mirror), so fullRefresh costs nothing and cannot lose
    * data the way a wrong key-based upsert could. */
-  [SHEETS.INVOICE_PO]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true },
+  [SHEETS.INVOICE_PO]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true , refreshEvery: 3},
 
   /* Added 2026-09-30 (explicit request — eliminate live-Sheets reads causing
    * quota errors). These five are pure append-only logs with no reliable
@@ -123,9 +135,9 @@ export const MONGO_SHEET_MAPPING = {
   [SHEETS.OFF_LEASE_REMARKS]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true, allowEmpty: true },
   [SHEETS.RENEW_REMARKS]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true, allowEmpty: true },
   [SHEETS.OFF_LEASE_MOVE_HISTORY]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true, allowEmpty: true },
-  [SHEETS.STAGE9_MOVEMENT]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true, allowEmpty: true },
-  [SHEETS.RENEWAL_LOG]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true, allowEmpty: true },
-  [SHEETS.AUTH_SESSION_LOG]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true, allowEmpty: true },
+  [SHEETS.STAGE9_MOVEMENT]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true, allowEmpty: true , refreshEvery: 3},
+  [SHEETS.RENEWAL_LOG]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true, allowEmpty: true , refreshEvery: 4},
+  [SHEETS.AUTH_SESSION_LOG]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true, allowEmpty: true , refreshEvery: 4},
 
   /* Refunds (Off-Lease Bills) — added 2026-09-30 alongside the new form
    * itself (refunds.service.js). Same reasoning as the five entries above:
