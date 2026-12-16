@@ -26,6 +26,7 @@ import renewalReminderLinkRoutes from './routes/renewalReminderLink.routes.js';
 import whatsappReportRoutes from './routes/whatsappReport.routes.js';
 import { getGlobalQuotaLock } from './utils/quotaLock.js';
 import { getLastCycleInfo } from './jobs/sheetsReconcile.job.js';
+import { getOutboxBacklog } from './jobs/outboxWorker.js';
 
 /**
  * Lease Management's own, standalone backend — a narrower copy of the
@@ -74,7 +75,7 @@ export function createApp() {
      and is the decisive one: a process older than your last deploy did not
      pick it up. */
   const STARTED_AT = new Date().toISOString();
-  app.get('/api/health', (req, res) => res.json({
+  app.get('/api/health', async (req, res) => res.json({
     ok: true,
     service: 'lease-management-backend',
     commit: process.env.GIT_COMMIT || 'unset',
@@ -94,7 +95,11 @@ export function createApp() {
         ? { active: true, expiresAt: new Date(lock.expiresAt).toISOString() }
         : { active: false };
     })(),
-    lastSyncCycle: getLastCycleInfo()
+    lastSyncCycle: getLastCycleInfo(),
+    /* Mongo -> Sheets: what is still owed, and how long the oldest has waited
+       against the 30-minute delivery target. overSla above 0 means a write the
+       user made is late reaching the sheet. */
+    outbox: await getOutboxBacklog()
   }));
 
   // Resolves req.user (if a valid session token is present) for every

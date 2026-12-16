@@ -16,11 +16,24 @@ import { OUTBOX_COLLECTION } from '../services/outbox.service.js';
 import { runAsOutboxReplay } from '../utils/replayContext.js';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import { getGlobalQuotaLock } from '../utils/quotaLock.js';
 
 const BATCH_SIZE = 20;
 const BASE_DELAY_MS = 15000; // 15s, doubles per attempt
 const MAX_DELAY_MS = 15 * 60 * 1000; // 15 min cap
-const QUOTA_PAUSE_MS = 5 * 60 * 1000; // mirrors the app's global-lockout duration, but local to this worker only
+/* How long the worker stands down after a REAL Google quota error (2026-12-16:
+   5 min -> 2 min, env-tunable). Google's limit is per minute and resets in 60
+   seconds, so 5 minutes was waiting four minutes for nothing; and because the
+   retry after a pause usually met a still-live lock (see tick) and paused
+   again, the real wait compounded into hours. Two minutes clears one full
+   reset window with margin while still being a genuine back-off. */
+const QUOTA_PAUSE_MS = (Number(process.env.OUTBOX_QUOTA_PAUSE_SECONDS) || 120) * 1000;
+
+/* The delivery target for a Mongo-first write reaching Sheets. Not enforced -
+   Google being down cannot be out-retried - but measured and shouted about
+   (getOutboxBacklog, /api/health, the [OUTBOX SLA] log line) so a breach is
+   seen in minutes instead of being found by a user an hour later. */
+const OUTBOX_SLA_MS = (Number(process.env.OUTBOX_SLA_MINUTES) || 30) * 60 * 1000;
 // BUG FOUND AND FIXED 2026-10-17 ("there should be a log that which... are
 // left to be added in the sheet" — building that log surfaced this): a
 // process restart (deploy, crash) between claimBatch setting an entry to
@@ -149,8 +162,9 @@ async function markFailure(col, entry, err) {
   const message = err?.message || String(err);
 
   if (isGoogleQuotaError(err)) {
-    workerPausedUntil = Date.now() + QUOTA_PAUSE_MS;
-    logger.warn(`[OUTBOX] Google Sheets quota hit — pausing outbox worker for ${QUOTA_PAUSE_MS / 1000}s`);
+    const pauseMs = quotaPauseMs();
+    workerPausedUntil = Date.now() + pauseMs;
+    logger.warn(`[OUTBOX] Google Sheets quota hit — pausing outbox worker for ${Math.round(pauseMs / 1000)}s`);
     // BUG FOUND AND FIXED 2026-10-23: quota exhaustion is never the entry's
     // own fault and has no fixed bound on how long it lasts — it used to
     // still burn an attempt and apply the escalating backoff like any other
@@ -178,13 +192,66 @@ async function markFailure(col, entry, err) {
   logger.warn(`[OUTBOX ERROR] entry ${entry._id} (${entry.kind}) failed (attempt ${attempts}/${entry.maxAttempts}) | Reason: ${message} | Retrying in ${Math.round(delay / 1000)}s`);
 }
 
+/**
+ * How long to stand down after a quota error: at least QUOTA_PAUSE_MS, and
+ * never less than what is left of the shared global lock, so the retry cannot
+ * land inside a lock it already knows about.
+ */
+export function quotaPauseMs(now = Date.now(), lock = getGlobalQuotaLock()) {
+  const left = lock && lock.expiresAt ? lock.expiresAt - now + 1000 : 0;
+  return Math.max(QUOTA_PAUSE_MS, left);
+}
+
+/**
+ * Hand entries this tick claimed but never ran back to the queue.
+ *
+ * BUG FOUND AND FIXED 2026-12-16 (entries taking over an hour to reach
+ * Sheets). The loop used to `break` the moment a quota pause began and leave
+ * the rest of its batch - up to 19 entries - in 'processing'. Nothing
+ * reclaims 'processing' until STALE_PROCESSING_MS (10 min) has passed, so
+ * every quota hit silently parked a whole batch for ten extra minutes, on top
+ * of the pause itself. They were never attempted, so this puts them back as
+ * plain 'pending' with their attempts untouched.
+ */
+async function releaseUnprocessed(col, entries, resumeAt) {
+  if (!entries.length) return;
+  const now = new Date();
+  await col.updateMany(
+    { _id: { $in: entries.map((e) => e._id) }, status: 'processing' },
+    { $set: { status: 'pending', nextAttemptAt: new Date(resumeAt), updatedAt: now } }
+  );
+  logger.warn(`[OUTBOX] released ${entries.length} claimed-but-unrun entr${entries.length === 1 ? 'y' : 'ies'} back to the queue (resume ~${Math.round((resumeAt - Date.now()) / 1000)}s)`);
+}
+
+function resumeAtMs() {
+  const lock = getGlobalQuotaLock();
+  return Math.max(workerPausedUntil, lock && lock.expiresAt ? lock.expiresAt + 1000 : 0, Date.now() + 5000);
+}
+
 async function tick() {
   if (ticking || Date.now() < workerPausedUntil) return;
+  /* While the shared quota lock is up, claim NOTHING. A replay run now would
+     throw "already locked out" without ever reaching Google, and that message
+     is classed as a quota error - so each one used to start a fresh worker
+     pause, which ended in another locked-out replay and another pause. That
+     chain is what turned a one-minute quota blip into hours (2026-12-16).
+     Standing by costs the entries nothing: no attempt is counted and their
+     nextAttemptAt is untouched, so they run on the first tick after the lock
+     clears. */
+  if (getGlobalQuotaLock()) return;
   ticking = true;
   try {
     const col = getCollection(OUTBOX_COLLECTION);
     const claimed = await claimBatch(col);
-    for (const entry of claimed) {
+    for (let i = 0; i < claimed.length; i++) {
+      /* Checked BEFORE each entry, not after: a lock another request tripped
+         mid-batch would otherwise cost every remaining entry a wasted
+         lockout-error round trip. */
+      if (Date.now() < workerPausedUntil || getGlobalQuotaLock()) {
+        await releaseUnprocessed(col, claimed.slice(i), resumeAtMs());
+        break;
+      }
+      const entry = claimed[i];
       const start = process.hrtime.bigint();
       try {
         const fn = resolveReplay(entry.kind);
@@ -200,12 +267,54 @@ async function tick() {
       } catch (err) {
         await markFailure(col, entry, err);
       }
-      if (Date.now() < workerPausedUntil) break; // stop draining this batch once quota-paused mid-loop
     }
+    await warnIfOverSla();
   } catch (err) {
     logger.error('[OUTBOX ERROR] tick failed:', err?.message || err);
   } finally {
     ticking = false;
+  }
+}
+
+/**
+ * Summary of what is still owed to Sheets, against the delivery target.
+ * Pure so it can be tested without a database.
+ */
+export function summarizeBacklog(entries, now = Date.now(), slaMs = OUTBOX_SLA_MS) {
+  let oldest = 0;
+  let overSla = 0;
+  for (const e of entries) {
+    const age = now - new Date(e.createdAt).getTime();
+    if (age > oldest) oldest = age;
+    if (age > slaMs) overSla++;
+  }
+  return { owed: entries.length, oldestMinutes: Math.round(oldest / 60000), overSla, slaMinutes: Math.round(slaMs / 60000) };
+}
+
+let backlogCache = { at: 0, value: null };
+
+/** Cached for 30s - /api/health is polled, and this is a Mongo query. */
+export async function getOutboxBacklog() {
+  if (backlogCache.value && Date.now() - backlogCache.at < 30000) return backlogCache.value;
+  try {
+    const entries = await getCollection(OUTBOX_COLLECTION)
+      .find({ status: { $in: ['pending', 'processing', 'failed'] } }, { projection: { createdAt: 1 } })
+      .toArray();
+    backlogCache = { at: Date.now(), value: summarizeBacklog(entries) };
+  } catch (err) {
+    return { error: String(err?.message || err).slice(0, 120) };
+  }
+  return backlogCache.value;
+}
+
+let lastSlaWarnAt = 0;
+
+async function warnIfOverSla() {
+  if (Date.now() - lastSlaWarnAt < 5 * 60 * 1000) return;
+  const b = await getOutboxBacklog();
+  if (b && b.overSla > 0) {
+    lastSlaWarnAt = Date.now();
+    logger.error(`[OUTBOX SLA] ${b.overSla} entr${b.overSla === 1 ? 'y has' : 'ies have'} been waiting for Sheets longer than ${b.slaMinutes} min (oldest ${b.oldestMinutes} min, ${b.owed} owed in total).`);
   }
 }
 
