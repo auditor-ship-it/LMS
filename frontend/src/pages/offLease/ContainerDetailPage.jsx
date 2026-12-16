@@ -26,6 +26,7 @@ import { isReadOnlyStage, ALL_STAGES } from '../../constants/stages.js';
 import { usePermission } from '../../hooks/usePermission.js';
 import { ROUTES } from '../../constants/routes.js';
 import { finalAmountOf } from '../../utils/inspectionApprovalAmount.js';
+import { isInspectionApprovalDecided } from '../../utils/inspectionApprovalDecided.js';
 import styles from './ContainerDetailPage.module.css';
 
 /**
@@ -1233,6 +1234,11 @@ function InspectionApprovalRecordPanel({ stageForm, container, rowNum, estimateT
   const [error, setError] = useState('');
 
   const seededCount = (stageForm.items || []).length;
+  /* A decided record is history, not a form — see
+     isInspectionApprovalDecided for why the buttons could not work
+     anyway. The table stays on screen, read-only, because what was
+     approved is exactly what someone opening this panel came to see. */
+  const decided = isInspectionApprovalDecided(stageForm.status);
   const setItemField = (i, field, value) => setItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, [field]: value } : it)));
   const addItem = () => setItems((prev) => [...prev, { section: 'Additional', item: '', status: '', originalEstimate: '', photo: '', akashAmount: '', remark: '' }]);
   const removeItem = (i) => setItems((prev) => prev.filter((_, idx) => idx !== i));
@@ -1300,8 +1306,8 @@ function InspectionApprovalRecordPanel({ stageForm, container, rowNum, estimateT
               <tr key={i}>
                 <td>{it.section || '—'}</td>
                 <td>
-                  {i < seededCount
-                    ? it.item
+                  {decided || i < seededCount
+                    ? (it.item || '—')
                     : <input type="text" value={it.item} onChange={(e) => setItemField(i, 'item', e.target.value)} placeholder="New item name" />}
                 </td>
                 <td>
@@ -1322,14 +1328,18 @@ function InspectionApprovalRecordPanel({ stageForm, container, rowNum, estimateT
                       time and re-reported 2026-12-07 with a live case: a row
                       Sitaram had costed at 3000 came back as -0.1 because the
                       wheel scrolled over the focused cell during review. */}
-                  <input type="number" step="0.01" value={it.akashAmount} onChange={(e) => setItemField(i, 'akashAmount', e.target.value)} onWheel={(e) => e.target.blur()} />
+                  {decided
+                    ? (it.akashAmount === '' || it.akashAmount == null ? '—' : it.akashAmount)
+                    : <input type="number" step="0.01" value={it.akashAmount} onChange={(e) => setItemField(i, 'akashAmount', e.target.value)} onWheel={(e) => e.target.blur()} />}
                 </td>
                 <td>{finalAmountOf(it)}</td>
                 <td>
-                  <input type="text" value={it.remark} onChange={(e) => setItemField(i, 'remark', e.target.value)} />
+                  {decided
+                    ? (it.remark || '—')
+                    : <input type="text" value={it.remark} onChange={(e) => setItemField(i, 'remark', e.target.value)} />}
                 </td>
                 <td>
-                  {i >= seededCount && (
+                  {!decided && i >= seededCount && (
                     <button type="button" className={styles.removeBtn} onClick={() => removeItem(i)} aria-label="Remove item">✕</button>
                   )}
                 </td>
@@ -1338,19 +1348,23 @@ function InspectionApprovalRecordPanel({ stageForm, container, rowNum, estimateT
           </tbody>
         </table>
       </div>
-      <Button size="sm" variant="secondary" onClick={addItem}>+ Add item</Button>
+      {!decided && (
+        <>
+          <Button size="sm" variant="secondary" onClick={addItem}>+ Add item</Button>
 
-      <label className={styles.field}>
-        <span className={styles.label}>Remarks (optional)</span>
-        <textarea rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} />
-      </label>
+          <label className={styles.field}>
+            <span className={styles.label}>Remarks (optional)</span>
+            <textarea rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} />
+          </label>
 
-      {error && <p className={styles.error}>{error}</p>}
+          {error && <p className={styles.error}>{error}</p>}
 
-      <div className={styles.actions}>
-        <Button variant="secondary" disabled={busy} onClick={() => decide('Rejected')}>Send Back</Button>
-        <Button variant="primary" loading={busy} onClick={() => decide('Approved')}>Approve</Button>
-      </div>
+          <div className={styles.actions}>
+            <Button variant="secondary" disabled={busy} onClick={() => decide('Rejected')}>Send Back</Button>
+            <Button variant="primary" loading={busy} onClick={() => decide('Approved')}>Approve</Button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
