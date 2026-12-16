@@ -1,10 +1,11 @@
 import { env } from './config/env.js';
 import { createApp } from './app.js';
-import { registerCronJobs, registerSheetsSync, registerWhatsappReportScheduler } from './jobs/index.js';
+import { registerCronJobs, registerSheetsSync, registerMirrorCacheWarmers, registerWhatsappReportScheduler } from './jobs/index.js';
 import { startOutboxWorker } from './jobs/outboxWorker.js';
 import { startPendingUploadWorker } from './jobs/pendingUploadWorker.js';
 import { startSheetsWriteBehind } from './jobs/sheetsWriteBehind.job.js';
 import { warmFmsCache } from './services/stage8.service.js';
+import { refreshStage3FormCache } from './services/stage3Form.service.js';
 import { connectMongo } from './config/db.js';
 import { loadRuntimeSecretsFromMongo } from './config/runtimeSecrets.js';
 import { isCentral, initCentral } from './services/centralSheets.service.js';
@@ -66,17 +67,27 @@ app.listen(env.port, env.host, () => {
   if (env.enableSheetsSync) {
     registerSheetsSync();
     logger.info('[SYNC] Background sync service started');
-    // BUG FOUND AND FIXED 2026-10-19 (Off-Lease Record page stuck on
-    // "Loading stage data..."): warmFmsCache only ran on its cron (every
-    // 5 min, offset :04) — up to ~5 minutes after a fresh deploy/restart,
-    // the FIRST request touching STAGE-8/9/10 paid the full ~17-22s cold
-    // read. Fire-and-forget here so the cache starts warming immediately
-    // instead of waiting for the next cron tick; never blocks startup or
-    // a request, and any failure is just logged (the cron keeps retrying).
-    warmFmsCache().catch((e) => logger.error('[SYNC] warmFmsCache (boot warm-up) failed:', e?.message || e));
   } else {
     logger.info('[SERVER] Sheets<->Mongo sync disabled (set ENABLE_SHEETS_SYNC=true in .env to enable it)');
   }
+
+  /* Deliberately NOT behind either flag — see registerMirrorCacheWarmers
+     in jobs/index.js. These read the Mongo mirrors and never call Google,
+     so an instance with the sync flag off (localhost) still needs them:
+     without this it serves its own boot-time snapshot for ever, which is
+     exactly why gate-ins went stale there. */
+  registerMirrorCacheWarmers();
+
+  /* BUG FOUND AND FIXED 2026-10-19 (Off-Lease Record page stuck on
+     "Loading stage data..."): these only ran on their crons (every 5 min,
+     offsets :03/:04) — so for up to ~5 minutes after a fresh
+     deploy/restart, the FIRST request touching STAGE-8/9/10 paid the full
+     ~17-22s cold read, and (since 2026-12-16) gate-in state was simply
+     unknown. Fire-and-forget so they start warming immediately instead of
+     waiting for the next tick; never blocks startup or a request, and any
+     failure is just logged, because the cron keeps retrying. */
+  warmFmsCache().catch((e) => logger.error('[CACHE] warmFmsCache (boot warm-up) failed:', e?.message || e));
+  refreshStage3FormCache().catch((e) => logger.error('[CACHE] refreshStage3FormCache (boot warm-up) failed:', e?.message || e));
 
   // Daily WhatsApp Report scheduler — own independent gate (env.enableWhatsappReport,
   // default OFF). See jobs/index.js's registerWhatsappReportScheduler doc comment.

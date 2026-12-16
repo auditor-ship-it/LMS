@@ -95,3 +95,50 @@ test('TC-9 an unrelated or unknown kind blocks nothing', () => {
   assert.equal(kindBlocksSheet('', SHEETS.DEPLOYED), false);
   assert.equal(kindBlocksSheet(undefined, SHEETS.DEPLOYED), false);
 });
+
+/* ---- AUDIT 2026-12-16: every registered kind that writes a fullRefresh
+   mirror must block that mirror. Found from a live Verify approval that was
+   in Mongo as Approved while its Sheets write sat failed on the quota
+   lockout — New Lease is fullRefresh and nothing covered it, so the next
+   cycle would have rebuilt the collection from the unchanged Sheet and
+   taken the approval back out. ---- */
+
+test('TC-10 a Verify write blocks the sheet it actually writes, and only that one', () => {
+  for (const kind of ['verify.saveVerifyAction', 'verify.saveVerifyFollowUp', 'verify.updateVerifyLeaseFields', 'verify.saveVerifyDocument', 'verify.uploadAndSaveVerifyDocument']) {
+    assert.equal(kindBlocksSheet(kind, SHEETS.NEW_LEASE), true, kind + ' must block New Lease');
+    assert.equal(kindBlocksSheet(kind, SHEETS.DEPLOYED), false, kind + ' must not freeze Deployed');
+  }
+});
+
+test('TC-11 the two Verify kinds that write Deployed are narrowed to it', () => {
+  for (const kind of ['verify.updateLeasePeriod', 'verify.renewLeaseWithAgreement']) {
+    assert.equal(kindBlocksSheet(kind, SHEETS.DEPLOYED), true);
+    assert.equal(kindBlocksSheet(kind, SHEETS.NEW_LEASE), false, kind + ' writes Deployed, not New Lease');
+  }
+});
+
+test('TC-12 the remaining audited kinds block their own mirror', () => {
+  const expected = {
+    'renewRemarks.addRenewRemarkSheetWrite': SHEETS.RENEW_REMARKS,
+    'renewRemarks.updateRenewRemarkSheetWrite': SHEETS.RENEW_REMARKS,
+    'renewRemarks.deleteRenewRemarkSheetWrite': SHEETS.RENEW_REMARKS,
+    'refunds.addRefundEntrySheetWrite': SHEETS.REFUNDS,
+    'refunds.decideRefundApproval': SHEETS.REFUNDS,
+    'refunds.decideRefundSendBack': SHEETS.REFUNDS,
+    'approve.saveApproveLeaseByContainer': SHEETS.OPERATION,
+    'newLeaseQueue.completeNewLeaseEntrySheetWrite': SHEETS.NEW_LEASE_REQUEST
+  };
+  for (const [kind, sheet] of Object.entries(expected)) {
+    assert.equal(kindBlocksSheet(kind, sheet), true, kind + ' must block ' + sheet);
+  }
+  assert.equal(kindBlocksSheet('newLeaseQueue.completeNewLeaseEntrySheetWrite', SHEETS.DEPLOYED), true, 'it writes Deployed too');
+});
+
+test('TC-13 none of the new entries freezes an unrelated mirror', () => {
+  assert.equal(kindBlocksSheet('refunds.addRefundEntrySheetWrite', SHEETS.DEPLOYED), false);
+  assert.equal(kindBlocksSheet('renewRemarks.addRenewRemarkSheetWrite', SHEETS.DEPLOYED), false);
+  assert.equal(kindBlocksSheet('approve.saveApproveLeaseByContainer', SHEETS.DEPLOYED), false);
+  assert.equal(kindBlocksSheet('approve.saveApproveLeaseByContainer', SHEETS.NEW_LEASE), false);
+  /* The Stage 3 pending tab is not a mirrored sheet at all. */
+  assert.equal(kindBlocksSheet('offleaseStage3Tab.writeStage3PendingTab', SHEETS.OFF_LEASE_TRACKING), false);
+});

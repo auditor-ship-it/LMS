@@ -162,7 +162,18 @@ export const MONGO_SHEET_MAPPING = {
    * NEW_LEASE/OPERATION/DEPLOYED above. No write-through path exists (this
    * app doesn't write to it — the external Google Form does), so nothing is
    * lost by fully replacing the collection each cycle. */
-  [SHEETS.STAGE1_ORDER_FORM]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true }
+  [SHEETS.STAGE1_ORDER_FORM]: { naturalKeyColumn: null, appendOnly: false, fullRefresh: true },
+
+  /* Depot Gate-In/Gate-Out form log - added 2026-12-16, see
+   * sheets.config.js's STAGE3_GATE_FORM comment for why it moved off live
+   * reads. Google Form-linked and append-only; no column is unique (the
+   * same container is gated in and out many times over its life), so
+   * fullRefresh, same as STAGE1_ORDER_FORM above. NO allowEmpty, and that
+   * is deliberate: this log has hundreds of rows and has never been empty,
+   * so a 0-row read is a failed read, not a real state - exactly the case
+   * reconcileSheetFullRefresh's zero-row guard exists for. Wiping it would
+   * silently send every gated-in container back to the Stage 3 queue. */
+  [SHEETS.STAGE3_GATE_FORM]: { naturalKeyColumn: null, appendOnly: true, fullRefresh: true }
 };
 
 /** Normalizes a raw natural-key cell value the same way reconciliation and

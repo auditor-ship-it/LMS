@@ -89,14 +89,54 @@ const META_ID = '__meta__';
    is taken from there and NOT from the prefix map, so the one kind that
    really does write both sheets still protects both. */
 const OUTBOX_KIND_SHEET_EXACT = {
-  'offlease.addToOffLeaseTrackingSheetWrite': [SHEETS.OFF_LEASE_TRACKING, SHEETS.DEPLOYED]
+  'offlease.addToOffLeaseTrackingSheetWrite': [SHEETS.OFF_LEASE_TRACKING, SHEETS.DEPLOYED],
+  /* The two verify kinds that write Deployed rather than New Lease, and
+     the two roles kinds that touch one table rather than both. */
+  'verify.updateLeasePeriod': [SHEETS.DEPLOYED],
+  'verify.renewLeaseWithAgreement': [SHEETS.DEPLOYED],
+  'roles.saveEmailPermission': [SHEETS.TEAM_ACCOUNTS],
+  'roles.saveEmailSidebar': [SHEETS.SIDEBAR_ACCESS]
 };
 
+/* AUDIT 2026-12-16 — 20 of the 53 registered outbox kinds blocked NO
+   fullRefresh sheet at all, so a Mongo-first write of any of them could be
+   erased by the very next reconcile cycle: Mongo patched, Sheets write
+   still queued, full refresh reads the unchanged Sheet and rebuilds the
+   collection from it.
+
+   Found from a live case ("mango pe update ho raha hai sheet pe kyu nahi
+   aaraha hai"): a Verify approval sat in the New Lease mirror as
+   Approved/dmo@crystalgroup.in while its verify.saveVerifyAction entry was
+   parked failed on the quota lockout. New Lease is fullRefresh and nothing
+   here covered it, so that approval was one cycle away from vanishing out
+   of Mongo too, with the Sheet never having had it.
+
+   Every kind below was mapped by reading what its own replay actually
+   writes, not by guessing from the prefix. offleaseStage3Tab.* is
+   deliberately absent: it publishes to 'Stage 3 Pending (Live)', which is
+   not a mirrored sheet, so it has nothing to protect. */
 const OUTBOX_KIND_SHEET_PREFIX = {
   'offlease.': [SHEETS.OFF_LEASE_TRACKING],
   'expiry.': [SHEETS.DEPLOYED],
   'poAgreementHistory.': [SHEETS.PO_AGREEMENT_HISTORY],
   'offleaseRemarks.': [SHEETS.OFF_LEASE_REMARKS],
+  'renewRemarks.': [SHEETS.RENEW_REMARKS],
+  'refunds.': [SHEETS.REFUNDS],
+  'verify.': [SHEETS.NEW_LEASE],
+  'newLeaseQueue.': [SHEETS.DEPLOYED, SHEETS.NEW_LEASE_REQUEST],
+  'approve.': [SHEETS.OPERATION],
+  /* addTeamAccount and removeTeamAccount write BOTH tables; the two
+     single-table kinds are narrowed in the exact map above.
+
+     NOTE, so nobody reads more protection into this than it gives: both
+     roles tables are KEYED mirrors (naturalKeyColumn 0), and the gate in
+     reconcileSheet only consults this map for fullRefresh sheets. So these
+     two entries do nothing today — they record what these kinds write, and
+     take effect if either table is ever remapped. A keyed reconcile
+     overwrites a Mongo-first row from the Sheet rather than deleting the
+     collection, so the exposure is a single stale row, not a wipe; closing
+     that is a separate change to the gate itself, not to this table. */
+  'roles.': [SHEETS.TEAM_ACCOUNTS, SHEETS.SIDEBAR_ACCESS],
   /* 2026-12-15: an upload now patches Mongo and queues its own cell write
      (upload.attachFileToCell). Exactly the same race as every entry above
      — a full refresh in that window would read a Sheet that has no URL in
@@ -366,6 +406,23 @@ export function sheetsDueThisCycle(cycle) {
 const STALE_CYCLE_MS = 20 * 60 * 1000;
 let cycleStartedAt = 0;
 
+/* What the last finished cycle actually did, surfaced on /api/health.
+   This whole class of failure - the reconcile running on schedule but
+   reading NOTHING, hour after hour - was invisible outside Render's logs
+   for days (see quotaLock.js's note on the self-renewing lockout that
+   caused it). sheetsRead is the number that matters: a cycle with
+   sheetsDue > 0 and sheetsRead === 0 is a dead cycle, however healthy
+   everything else looks. */
+let lastCycle = { startedAt: null, endedAt: null, sheetsDue: 0, sheetsRead: 0, failures: [] };
+
+export function getLastCycleInfo() {
+  return {
+    ...lastCycle,
+    cycleInProgress,
+    cycleStartedAt: cycleStartedAt ? new Date(cycleStartedAt).toISOString() : null
+  };
+}
+
 export async function runSheetsReconciliation() {
   if (cycleInProgress) {
     const runningFor = Date.now() - cycleStartedAt;
@@ -390,6 +447,8 @@ export async function runSheetsReconciliation() {
     cycleCount++;
     logger.info(`[SYNC] Starting sync cycle — ${sheetNames.length} of ${Object.keys(MONGO_SHEET_MAPPING).length} sheets due`);
     const results = [];
+    let sheetsRead = 0;
+    const failures = [];
     for (let i = 0; i < sheetNames.length; i++) {
       const sheetName = sheetNames[i];
       let didRead = false;
@@ -397,7 +456,9 @@ export async function runSheetsReconciliation() {
         const r = await reconcileSheet(sheetName);
         results.push(r);
         didRead = !r?.skipped;
+        if (didRead) sheetsRead++;
       } catch (err) {
+        failures.push(`${sheetName}: ${String(err?.message || err).slice(0, 200)}`);
         logger.error(`[SYNC ERROR] Failed to fetch sheet ${sheetName}`);
         logger.error(`[SYNC ERROR] Reason: ${err?.message || err}`);
       }
@@ -415,6 +476,16 @@ export async function runSheetsReconciliation() {
          failed one spent no quota, so waiting after it buys nothing and
          just lengthens the cycle. */
       if (didRead && i < sheetNames.length - 1) await sleep(4000);
+    }
+    lastCycle = {
+      startedAt: new Date(cycleStart).toISOString(),
+      endedAt: new Date().toISOString(),
+      sheetsDue: sheetNames.length,
+      sheetsRead,
+      failures
+    };
+    if (sheetNames.length && !sheetsRead) {
+      logger.error(`[SYNC ERROR] Sync cycle read 0 of ${sheetNames.length} sheets due - Sheets->Mongo is NOT running. Check /api/health sheetsQuotaLock.`);
     }
     logger.info(`[SYNC] Sync cycle completed in ${((Date.now() - cycleStart) / 1000).toFixed(1)}s`);
     return results;

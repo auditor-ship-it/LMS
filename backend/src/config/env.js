@@ -120,6 +120,23 @@ export const env = {
      token. */
   refundReviewSecret: process.env.REFUND_REVIEW_SECRET || '',
 
+  /* Off-Lease Stage 4A (Inspection Approval) approver - confirmed
+     2026-12-16. Recorded as "approved by" when a decision comes in
+     through the no-login review link and nobody is signed in, which is
+     the normal case: that link is opened straight from the Off-Lease
+     Tracking sheet, so the token is the only thing identifying the
+     reviewer (see _inspectionApprovalActor in offlease.service.js).
+     Before this the column held the literal string
+     "Akash (via review link)" - a label sitting in a column every later
+     reader treats as an address.
+
+     Defaulted in code rather than left to the environment on purpose:
+     this has exactly one correct value, the deploy that needs it is the
+     one that ships this line, and a missed Render variable would quietly
+     put approvals back to an unattributed marker. The env var still wins
+     if it is set, for when the approver changes. */
+  offleaseInspectionApproverEmail: process.env.OFFLEASE_INSPECTION_APPROVER_EMAIL || 'aa@crystalgroup.in',
+
   /* Renewal reminder's no-login Renew/Off-Lease action links (explicit
      request 2026-10-30) — same signed-token mechanism as the two above
      (utils/jwtLite.js), own dedicated secret — same "a leaked secret must

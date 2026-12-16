@@ -99,6 +99,23 @@ export const SHEETS = {
      One Way/Return Way, joined by Order No). */
   STAGE1_ORDER_FORM: 'Stage 1',
 
+  /* Depot Gate-In/Gate-Out form log - added 2026-12-16 (explicit request,
+     "aap hai na mango se fetch karo"). Gate staff fill a Google Form for
+     every container movement and it lands here; stage3Form.service.js
+     turns an "Inward (Gate-In)" row into Stage 3 completion with no manual
+     save. It used to be the last hot-read tab still read LIVE from Sheets,
+     which meant a Sheets outage froze gate-ins outright: during the
+     December 2026 quota lockout (see utils/quotaLock.js) four containers
+     gated in on 15-Dec sat in the Stage 3 queue for 19 hours, and
+     localhost - where the reconcile cron is deliberately off - showed data
+     from whenever its own disk cache was last written. Mirroring it here
+     is the same move STAGE-8/9/10 got in 2026-08-28 and for the same
+     reason. THE TRAILING SPACE IS REAL: it is the live tab's own name
+     (confirmed against the spreadsheet metadata), so it is also this
+     mirror's collection name - same as ' Invoice PO' and its leading one.
+     Do not "tidy" it. */
+  STAGE3_GATE_FORM: 'Stage 3 ',
+
   /* PO & Agreement Tracker's historical-period backfill — added 2026-11-04
    * (explicit request): the user created this tab by hand in the live
    * workbook, exact columns Timestamp | Container no | Client name |

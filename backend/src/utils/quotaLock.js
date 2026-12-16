@@ -21,8 +21,42 @@ import { cacheGet, cachePut } from './memoryCache.js';
 export const LOCKOUT_SECONDS = Number(process.env.SHEETS_QUOTA_LOCKOUT_SECONDS) || 300;
 export const GLOBAL_LOCK_KEY = 'httplock:global';
 
+/**
+ * BUG FOUND AND FIXED 2026-12-16 - the lock used to renew itself forever.
+ *
+ * Tripping overwrote the entry unconditionally, pushing the expiry a full
+ * LOCKOUT_SECONDS into the future EVERY time it was called. That made the
+ * lock self-sustaining, because BEING locked out is itself reported as a
+ * quota error:
+ *
+ *   a real 429 -> trip (5 min)
+ *     -> any request that touches Sheets now throws withQuotaRetry's
+ *        "already locked out" message WITHOUT ever calling Google
+ *     -> errorHandler's isGoogleQuotaError matches that message and
+ *        answers 429
+ *     -> responseCache sees a 429 body and trips again (+5 min)
+ *
+ * With ordinary user traffic the window never closed. Every LIVE Sheets
+ * read stayed blocked for days - the Sheets->Mongo reconcile job and the
+ * Stage 3 Gate-In form refresh included - which is why sheet edits stopped
+ * reaching Mongo and gate-ins stopped appearing in the app, and why only a
+ * redeploy (which clears this in-memory lock) ever brought them back.
+ * Confirmed live 2026-12-16: the process had been up 19h and no sheet read
+ * had succeeded in the previous 36 minutes, while the identical read from
+ * another machine on the same service account returned in under a second.
+ *
+ * The lockout is now anchored to the FIRST error: while a lock is live,
+ * tripping is a no-op. If the quota really is still exhausted when it
+ * expires, the next attempt hits a real 429 and opens a fresh window - so
+ * genuine outages are still covered, they just can no longer be extended
+ * by the very traffic they are blocking.
+ */
 export function tripGlobalQuotaLock() {
-  cachePut(GLOBAL_LOCK_KEY, { expiresAt: Date.now() + LOCKOUT_SECONDS * 1000 }, LOCKOUT_SECONDS);
+  const existing = cacheGet(GLOBAL_LOCK_KEY);
+  if (existing) return existing;
+  const lock = { trippedAt: Date.now(), expiresAt: Date.now() + LOCKOUT_SECONDS * 1000 };
+  cachePut(GLOBAL_LOCK_KEY, lock, LOCKOUT_SECONDS);
+  return lock;
 }
 
 export function getGlobalQuotaLock() {

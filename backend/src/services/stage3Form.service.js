@@ -18,7 +18,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { getSheetData } from './googleSheets.service.js';
+import { getSheetDataFromMongo } from './mongoSheetData.service.js';
 import { safeStr, parseDate } from '../utils/format.js';
 import { cacheGet, cachePut } from '../utils/memoryCache.js';
 import { clientMatches } from './stage8.service.js';
@@ -89,7 +89,34 @@ async function readStage3FormRows(force = false) {
   const hit = !force && cacheGet(CACHE_KEY);
   if (hit) return hit;
 
-  const { rows } = await getSheetData(S3_TAB);
+  /* Mongo mirror, not a live Sheets read (changed 2026-12-16 - see
+     sheets.config.js's STAGE3_GATE_FORM comment). The reconcile job
+     refreshes that mirror at :01 past every 5 minutes and this job runs
+     at :03, so a new gate-in is visible about two minutes after it is
+     mirrored - and, unlike before, a Google quota lockout can no longer
+     freeze gate-ins, because nothing on this path calls Google at all. */
+  const { rows } = await getSheetDataFromMongo(S3_TAB);
+
+  /* Zero rows is a failed/not-yet-built mirror, never a real state: this
+     log has hundreds of rows and gate staff only ever add to it. Treating
+     an empty read as truth would drop every gated-in container back into
+     the Stage 3 queue at once - and it WOULD have happened on the very
+     first boot after this file moved off live Sheets, because the mirror
+     does not exist until the reconcile job first writes it. Keep whatever
+     we last knew instead; the next refresh (5 min) picks up the real
+     thing. Same reasoning, and the same fail-closed posture, as
+     reconcileSheetFullRefresh's own zero-row guard. */
+  if (!rows.length) {
+    const previous = cacheGet(CACHE_KEY) || getLastGood(CACHE_KEY);
+    if (previous && previous.length) {
+      console.warn(`[STAGE3-FORM-CACHE] Mongo mirror of "${S3_TAB}" returned 0 rows - keeping ${previous.length} known rows rather than clearing gate-ins.`);
+      cachePut(CACHE_KEY, previous, CACHE_TTL_SECONDS);
+      return previous;
+    }
+    console.warn(`[STAGE3-FORM-CACHE] Mongo mirror of "${S3_TAB}" returned 0 rows and nothing is cached yet - gate-ins will be unknown until the reconcile job builds it.`);
+    return [];
+  }
+
   const out = rows
     .map((r) => ({
       containerNo: safeStr(r[S3.CONTAINER]).trim(),
