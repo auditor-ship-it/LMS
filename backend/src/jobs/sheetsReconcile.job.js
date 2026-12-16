@@ -30,6 +30,7 @@ import { OUTBOX_COLLECTION } from '../services/outbox.service.js';
 import { applyManualMongoEdits } from './mongoEditPush.js';
 import { safeStr } from '../utils/format.js';
 import { logger } from '../utils/logger.js';
+import { getGlobalQuotaLock } from '../utils/quotaLock.js';
 
 const META_ID = '__meta__';
 
@@ -364,6 +365,30 @@ export async function reconcileSheet(sheetName) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/* Longest a cycle will stand and wait for the global quota lock to clear
+   before trying the next sheet anyway. Sized above the lockout itself, so
+   a normal lock is always outwaited, but far below STALE_CYCLE_MS so a
+   stuck lock still cannot hold the whole cycle hostage. */
+const MAX_LOCK_WAIT_MS = 2 * 60 * 1000;
+
+/**
+ * How long to wait before the next sheet read, given the quota lock.
+ *
+ * A cycle used to treat a live lock as a verdict: every sheet threw
+ * "already locked out" instantly and the whole cycle was over in 0.3s,
+ * having read nothing, to be repeated five minutes later against
+ * whatever the lock looked like then. A lock is a short pause, not a
+ * failure - so wait it out and carry on. Returns 0 when there is no lock
+ * (the common case, and the only one that costs nothing).
+ */
+export function lockWaitMs(now = Date.now(), lock = getGlobalQuotaLock()) {
+  if (!lock || !lock.expiresAt) return 0;
+  const left = lock.expiresAt - now;
+  if (left <= 0) return 0;
+  /* +1s so we resume just AFTER expiry rather than racing it. */
+  return Math.min(left + 1000, MAX_LOCK_WAIT_MS);
+}
+
 // Guards against two overlapping cycles racing the SAME collection. Under
 // quota pressure a single sheet's read can retry for 20-30+ seconds (5
 // attempts, exponential backoff), so a full cycle across every mapped sheet
@@ -452,6 +477,11 @@ export async function runSheetsReconciliation() {
     for (let i = 0; i < sheetNames.length; i++) {
       const sheetName = sheetNames[i];
       let didRead = false;
+      const waitMs = lockWaitMs();
+      if (waitMs > 0) {
+        logger.warn(`[SYNC] Quota lock active - waiting ${Math.round(waitMs / 1000)}s before ${sheetName} instead of failing the rest of the cycle.`);
+        await sleep(waitMs);
+      }
       try {
         const r = await reconcileSheet(sheetName);
         results.push(r);

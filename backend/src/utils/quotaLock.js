@@ -18,7 +18,17 @@
  */
 import { cacheGet, cachePut } from './memoryCache.js';
 
-export const LOCKOUT_SECONDS = Number(process.env.SHEETS_QUOTA_LOCKOUT_SECONDS) || 300;
+/* 90s, down from 300s (2026-12-16). The limit this guards is Google's
+   "Read requests per minute per user" - it resets within 60 seconds, so a
+   five-minute lockout blocked every Sheets call for ~4 minutes after the
+   quota had already recovered. Worse, it was exactly the reconcile cron's
+   own period: the cycle's late reads tripped the lock, which then expired
+   about a minute AFTER the next cycle began, so that cycle found it locked
+   and skipped all of its sheets in 0.3s, and the pattern repeated every
+   cycle (observed live: "read 0 / 17" cycle after cycle, with the quota
+   itself long recovered). 90s covers one full reset window with margin and
+   cannot line up with the 5-minute cron. */
+export const LOCKOUT_SECONDS = Number(process.env.SHEETS_QUOTA_LOCKOUT_SECONDS) || 90;
 export const GLOBAL_LOCK_KEY = 'httplock:global';
 
 /**

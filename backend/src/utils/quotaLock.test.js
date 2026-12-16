@@ -43,9 +43,12 @@ test('TC-2: tripping again while locked does NOT push the expiry out', () => {
   const T = 1_800_000_000_000;
   at(T, () => tripGlobalQuotaLock());
   at(T + 2000, () => tripGlobalQuotaLock());
-  at(T + 120_000, () => tripGlobalQuotaLock());
+  /* Scaled to the window, not a fixed number of seconds: the test must
+     stay INSIDE the lock however long LOCKOUT_SECONDS is configured. */
+  const inside = Math.floor(WINDOW_MS / 2);
+  at(T + inside, () => tripGlobalQuotaLock());
   assert.equal(
-    at(T + 120_001, () => getGlobalQuotaLock()).expiresAt,
+    at(T + inside + 1, () => getGlobalQuotaLock()).expiresAt,
     T + WINDOW_MS,
     'expiry must stay anchored to the FIRST error, not the latest trip'
   );
@@ -72,12 +75,12 @@ test('TC-4: the live feedback loop — blocked traffic can no longer hold the lo
      "already locked out" without calling Google, errorHandler answers 429,
      responseCache sees the 429 body and trips. Once every 2s for 4 minutes
      is a quiet app by this system's standards. */
-  for (let t = T + 2000; t < T + 240_000; t += 2000) at(t, () => tripGlobalQuotaLock());
+  for (let t = T + 2000; t < T + WINDOW_MS - 2000; t += 2000) at(t, () => tripGlobalQuotaLock());
 
   assert.equal(
     at(T + WINDOW_MS + 1000, () => getGlobalQuotaLock()),
     null,
-    '120 blocked requests must not extend a 5-minute lockout by even one ms'
+    'blocked requests, one every 2s for the whole window, must not extend the lockout by even one ms'
   );
 });
 
