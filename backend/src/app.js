@@ -24,6 +24,8 @@ import refundReviewRoutes from './routes/refundReview.routes.js';
 import inspectionApprovalReviewRoutes from './routes/inspectionApprovalReview.routes.js';
 import renewalReminderLinkRoutes from './routes/renewalReminderLink.routes.js';
 import whatsappReportRoutes from './routes/whatsappReport.routes.js';
+import { getGlobalQuotaLock } from './utils/quotaLock.js';
+import { getLastCycleInfo } from './jobs/sheetsReconcile.job.js';
 
 /**
  * Lease Management's own, standalone backend — a narrower copy of the
@@ -77,7 +79,22 @@ export function createApp() {
     service: 'lease-management-backend',
     commit: process.env.GIT_COMMIT || 'unset',
     startedAt: STARTED_AT,
-    uptimeSeconds: Math.round(process.uptime())
+    uptimeSeconds: Math.round(process.uptime()),
+    /* Both of the fields below exist because Sheets->Mongo can stop dead
+       with nothing else about the process looking wrong at all: it answers
+       requests normally, serves the (now frozen) Mongo mirrors, and reports
+       a long healthy uptime, while not a single live sheet read has
+       succeeded for hours. That is exactly what happened for days in
+       December 2026 - see quotaLock.js. sheetsQuotaLock.active true for
+       longer than its own 5-minute window, or lastSyncCycle.sheetsRead 0
+       with sheetsDue above 0, is the whole diagnosis in one request. */
+    sheetsQuotaLock: (() => {
+      const lock = getGlobalQuotaLock();
+      return lock
+        ? { active: true, expiresAt: new Date(lock.expiresAt).toISOString() }
+        : { active: false };
+    })(),
+    lastSyncCycle: getLastCycleInfo()
   }));
 
   // Resolves req.user (if a valid session token is present) for every

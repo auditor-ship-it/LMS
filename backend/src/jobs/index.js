@@ -256,19 +256,43 @@ export function registerSheetsSync() {
   // exclusively from the Mongo mirror now, same as every other sheet.
   // DATA_SOURCE=central: no Sheets->Mongo reconcile — the central tables are the data.
   if (!isCentral()) cron.schedule(`${RECONCILE_MINUTES} * * * *`, safeRun('sheetsReconcile', runSheetsReconciliation));
-  cron.schedule(`${FMS_REFRESH_MINUTES} * * * *`, safeRun('refreshStage3FormCache', refreshStage3FormCache));
-  cron.schedule(`${WARM_FMS_CACHE_MINUTES} * * * *`, safeRun('warmFmsCache', warmFmsCache));
   cron.schedule(`${CTC_PENDING_CHECK_MINUTES} * * * *`, safeRun('checkPendingClientToClientMoves', checkPendingClientToClientMoves));
   cron.schedule(`${SLA_ESCALATION_MINUTES} * * * *`, safeRun('slaEscalation', () => runSlaEscalation()));
   cron.schedule(`${REVIEW_LINK_HEAL_MINUTES} * * * *`, safeRun('healInspectionApprovalLinks', healStalePendingInspectionApprovalLinks));
   cron.schedule(`${STAGE3_PENDING_TAB_MINUTES} * * * *`, safeRun('publishStage3PendingTab', publishStage3PendingTab));
   logger.info('[SYNC] Sheets<->Mongo reconciliation registered (every 5 min, offset :01) — now includes STAGE-8/9/10');
-  logger.info('[SYNC] Stage 3 Gate-In form refresh registered (every 5 min, offset :03)');
-  logger.info('[SYNC] STAGE-8/9/10 application cache warm registered (every 5 min, offset :04)');
   logger.info('[SYNC] Transportation "Client to Client" pending-DO check registered (every 5 min, offset :05)');
   logger.info('[SYNC] L7 SLA-escalation scan registered (every 5 min, offset :02 — 1 min after reconcile; no-ops until featureFlags.slaEscalation is on)');
   logger.info('[SYNC] Stage 4A review-link healer registered (every 15 min at :06/:21/:36/:51 — writes only broken links)');
   logger.info(`[SYNC] Stage 3 pending tab publisher registered (every 15 min at :07/:22/:37/:52 -> '${STAGE3_PENDING_TAB}')`);
+}
+
+/**
+ * Caches that are built from the MONGO MIRRORS, not from Google.
+ *
+ * Split out of registerSheetsSync 2026-12-16. Both of these used to sit
+ * behind ENABLE_SHEETS_SYNC, which is correct for anything that calls
+ * Google — two instances reconciling the same spreadsheet doubles every
+ * read and was part of what drove the December quota lockouts, so
+ * localhost deliberately runs with that flag OFF.
+ *
+ * But neither of these touches Google at all any more: stage8.service.js
+ * has had zero live Sheets calls since 2026-08-28, and stage3Form.service.js
+ * joined it on 2026-12-16. They only read collections the reconcile has
+ * already filled. Leaving them behind that flag meant an instance with
+ * the flag off NEVER refreshed them and served its own last disk snapshot
+ * for ever — localhost was showing gate-in data from whenever it was last
+ * started, so four containers gated in on 15-Dec still sat in the Stage 3
+ * queue there the next afternoon, long after the mirror itself was right.
+ *
+ * Reading a Mongo mirror costs nothing anyone else pays for, so these run
+ * everywhere, on every instance.
+ */
+export function registerMirrorCacheWarmers() {
+  cron.schedule(`${FMS_REFRESH_MINUTES} * * * *`, safeRun('refreshStage3FormCache', refreshStage3FormCache));
+  cron.schedule(`${WARM_FMS_CACHE_MINUTES} * * * *`, safeRun('warmFmsCache', warmFmsCache));
+  logger.info('[CACHE] Stage 3 Gate-In form refresh registered (every 5 min, offset :03 — reads the Mongo mirror)');
+  logger.info('[CACHE] STAGE-8/9/10 application cache warm registered (every 5 min, offset :04 — reads the Mongo mirror)');
 }
 
 /**

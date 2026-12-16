@@ -757,8 +757,14 @@ export function PipelineDashboard({ onOpenTab }) {
             1.1"): the card is read as part of the billing hand-off, which
             is where the send-back happens, not as part of Stage 1's own
             intake. Do not "tidy" it up next to Stage 1. */}
+        {/* Owner added 2026-12-16 (explicit request "own cristopgher"):
+            this was the one approval card on the row with no name under it,
+            so it read as unowned next to Stage 4A (Akash) and 6A/6B/6C.
+            Christopher also owns Stage 1.1 (Billing Send Back), the same
+            billing hand-off this stage sits in. */}
         <StatCard size="sm"
           icon="check-circle" label="Stage 4.5 · Final Confirmation" value={(kpis.finalConfirmation ?? 0) + (kpis.finalConfirmationSentBack ?? 0)} loading={loading} tint="approval"
+          footnote="Christopher"
           active={stageFilter === 'finalConfirmation'} onClick={() => toggleFilter('finalConfirmation')}
         />
         {/* Explicit request 2026-11-18 ("yah dono ek bich mai ek stage add

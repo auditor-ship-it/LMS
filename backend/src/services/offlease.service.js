@@ -9553,11 +9553,49 @@ export async function getInspectionApprovalEntryForReview(rowNum, containerNo, t
   };
 }
 
+/**
+ * Who gets recorded in the Stage 4A "approved by" column for a decision
+ * taken through the no-login review link.
+ *
+ * This used to be the fixed string 'Akash (via review link)' — a label,
+ * not an address, which the approval row then carried for ever (explicit
+ * request 2026-12-16 to record the real email instead). There is no
+ * recipient to read it off: the link is written into the Off-Lease
+ * Tracking sheet (OL_INSPECTION_APPROVAL_REVIEW_LINK_COL), not emailed to
+ * anyone, so whoever opens it is only ever identified by the token.
+ *
+ * Two honest sources, in order:
+ *   1. The session, when the reviewer happens to be signed in to the LMS
+ *      in the same browser. optionalAuth runs before this route (app.js),
+ *      so req.user is already resolved — nothing extra is asked of them,
+ *      and the decision itself still rides on the token, not the session.
+ *   2. env.offleaseInspectionApproverEmail, the configured Stage 4A
+ *      approver (aa@crystalgroup.in, confirmed 2026-12-16), for the
+ *      common case of opening the link straight from the sheet with no
+ *      session at all.
+ *
+ * If neither is available it records the bare provenance rather than
+ * inventing an address: a name in an email column is worse than an
+ * admitted blank, because every later reader treats that column as one.
+ */
+export function _inspectionApprovalActor(actorEmail) {
+  const fromSession = safeStr(actorEmail).trim();
+  if (fromSession.includes('@')) return fromSession.toLowerCase();
+  const configured = safeStr(env.offleaseInspectionApproverEmail).trim();
+  if (configured.includes('@')) return configured.toLowerCase();
+  return 'via review link';
+}
+
 /** No-login decision for the review page — the verified token IS the
- *  authorization, same shape as decideRefundApprovalViaLink. */
-export async function decideInspectionApprovalViaLink(rowNum, containerNo, status, remarks, items, token) {
+ *  authorization, same shape as decideRefundApprovalViaLink. actorEmail
+ *  is the signed-in reviewer when there is one; see
+ *  _inspectionApprovalActor for what gets recorded when there is not. */
+export async function decideInspectionApprovalViaLink(rowNum, containerNo, status, remarks, items, token, actorEmail) {
   _verifyInspectionApprovalReviewToken(token, rowNum, containerNo);
-  return saveOffLeaseInspectionApprovalActionFast(containerNo, status, 'Akash (via review link)', remarks, items, rowNum, { skipPermissionCheck: true });
+  return saveOffLeaseInspectionApprovalActionFast(
+    containerNo, status, _inspectionApprovalActor(actorEmail), remarks, items, rowNum,
+    { skipPermissionCheck: true }
+  );
 }
 
 /** Stage 4A decision — explicit request 2026-12-02. Akash is the sole
