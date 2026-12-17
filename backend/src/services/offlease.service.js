@@ -4450,23 +4450,69 @@ export async function markOffLeaseSdRefundSubmitted(containerNo, offLeaseId) {
  * above already moved a normal row from blank to 'Submitted' long before
  * this ever runs, so a blank-only check would make this a permanent no-op.
  */
-export async function markOffLeaseSdRefundApproved(containerNo, note, offLeaseId) {
+/**
+ * Which Off-Lease Tracking rows still need their Stage 6 (SD Refunds) stamped
+ * 'Completed' for this container. Returns row INDEXES into `rows`.
+ *
+ * Lease ID scoping fix (same as markOffLeaseSdRefundSubmitted): a container
+ * number can have several rows (TRIU6681671-style reuse), so when one bill
+ * names its lease and more than one row matches, only that lease's row counts.
+ *
+ * Pure, and shared by the Mongo-mirror fast path and the live write path of
+ * markOffLeaseSdRefundApproved, so the two can never disagree about which
+ * rows need healing.
+ */
+export function sdRefundRowsToComplete(rows, containerNo, offLeaseId, statusCol) {
+  const want = normKey(containerNo);
+  const wantLease = offLeaseId ? normKey(offLeaseId) : '';
+  const matchingRowCount = rows.filter((r) => normKey(r[0]) === want).length;
+  const out = [];
+  rows.forEach((row, i) => {
+    if (normKey(row[0]) !== want) return;
+    if (wantLease && matchingRowCount > 1 && normKey(row[1]) !== wantLease) return;
+    if (safeStr(row[statusCol]).trim() === 'Completed') return; // already done
+    out.push(i);
+  });
+  return out;
+}
+
+export async function markOffLeaseSdRefundApproved(containerNo, note, offLeaseId, opts = {}) {
   const info = OL_STAGE_INFO[11];
+  /* FAST PATH for the read-time self-heals (opts.fastCheck) — 2026-12-16.
+   *
+   * refunds.service.js calls this for every container of every fully-approved
+   * bill on EVERY GET /api/refunds, i.e. every dashboard load and refresh. Each
+   * call used to start with a live read of the whole Off-Lease Tracking sheet,
+   * only to find - nearly always - that Stage 6 is already 'Completed' and
+   * return. Measured on the VPS: 1,406 live reads of that one sheet in ten
+   * minutes, in bursts of up to 325 a minute against Google's limit of 60.
+   * That burst is what kept tripping the quota lock, which in turn delayed
+   * every Mongo -> Sheets write and every Sheets -> Mongo refresh.
+   *
+   * So ask the Mongo mirror first. If nothing needs healing - the steady state
+   * - return without touching Google. Only a row the mirror says is not yet
+   * Completed goes on to the live read below, which still re-verifies before
+   * it writes. A mirror up to a few minutes stale can therefore only cause the
+   * same live read that used to happen every time, never a wrong write.
+   *
+   * Opt-in, so the approval path (decideRefundApproval) keeps its original
+   * behaviour: a one-off write must look at live data. If the mirror cannot
+   * be read, fall through to the live path rather than skip a heal. */
+  if (opts.fastCheck) {
+    try {
+      const { rows: mirrorRows } = await getSheetDataFromMongo(OL_SHEET);
+      if (!sdRefundRowsToComplete(mirrorRows, containerNo, offLeaseId, info.statusCol).length) return;
+    } catch (e) { /* mirror unreadable — use the live path */ }
+  }
   try {
     await withSheetLock(OL_SHEET, async () => {
       const { rows } = await getSheetData(OL_SHEET);
-      const want = normKey(containerNo);
       const stamp = dmyTime(new Date());
       const updates = [];
       const mirrorOps = [];
-      // Same Lease ID scoping fix as markOffLeaseSdRefundSubmitted above —
-      // see that function's own doc comment for the full story.
-      const matchingRowCount = rows.filter((r) => normKey(r[0]) === want).length;
-      const wantLease = offLeaseId ? normKey(offLeaseId) : '';
+      const toComplete = new Set(sdRefundRowsToComplete(rows, containerNo, offLeaseId, info.statusCol));
       rows.forEach((row, i) => {
-        if (normKey(row[0]) !== want) return;
-        if (wantLease && matchingRowCount > 1 && normKey(row[1]) !== wantLease) return;
-        if (safeStr(row[info.statusCol]).trim() === 'Completed') return; // already done
+        if (!toComplete.has(i)) return;
         const rn = i + 2;
         updates.push(
           { range: `'${OL_SHEET}'!${colLetter(info.statusCol - 2)}${rn}`, values: [[stamp]] },
