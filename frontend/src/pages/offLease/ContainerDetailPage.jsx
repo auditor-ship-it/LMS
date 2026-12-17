@@ -1289,7 +1289,7 @@ function InspectionApprovalRecordPanel({ stageForm, container, rowNum, estimateT
               <th>Status</th>
               <th>Original Estimate</th>
               <th>Photo</th>
-              <th>Akash's Amount</th>
+              <th>CEO Amount</th>
               {/* Final Amount — explicit request 2026-12-07. Leaving the
                   Akash cell blank does NOT zero the line: the inspector's
                   original estimate is what carries forward (same rule

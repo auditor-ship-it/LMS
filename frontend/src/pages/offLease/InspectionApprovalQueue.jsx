@@ -135,7 +135,7 @@ function InspectionApprovalRow({ row: r, open, onToggle, onDone }) {
                   <th>Status</th>
                   <th>Original Estimate</th>
                   <th>Photo</th>
-                  <th>Akash's Amount</th>
+                  <th>CEO Amount</th>
                   {/* Final Amount — see utils/inspectionApprovalAmount.js:
                       a blank approver cell keeps the inspector's estimate. */}
                   <th>Final Amount</th>
