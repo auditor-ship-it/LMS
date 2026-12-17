@@ -342,7 +342,7 @@ export async function getRefundEntries(userEmail) {
     const containers = splitContainers(entry.containerNo).map((c) => c.trim()).filter(Boolean);
     const leaseIds = splitContainers(entry.offLeaseId).map((l) => l.trim());
     containers.forEach((container, idx) => {
-      markOffLeaseSdRefundApproved(container, 'SD Refund approved (auto-healed on dashboard read)', leaseIds[idx] || '')
+      markOffLeaseSdRefundApproved(container, 'SD Refund approved (auto-healed on dashboard read)', leaseIds[idx] || '', { fastCheck: true })
         .catch((e) => console.error('[REFUND-SELF-HEAL]', container, e?.message || e));
     });
   }
@@ -437,7 +437,7 @@ export async function getRefundEntriesForContainer(containerNo) {
    * opens one container's own Stage 6/7, not on a dashboard-wide poll. */
   for (const entry of out) {
     if (entry.currentStage !== 'done') continue;
-    markOffLeaseSdRefundApproved(entry.containerNo, 'SD Refund approved (auto-healed on read)', entry.offLeaseId)
+    markOffLeaseSdRefundApproved(entry.containerNo, 'SD Refund approved (auto-healed on read)', entry.offLeaseId, { fastCheck: true })
       .catch((e) => console.error('[REFUND-SELF-HEAL]', entry.containerNo, e?.message || e));
   }
 
