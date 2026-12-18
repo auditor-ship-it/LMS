@@ -61,7 +61,7 @@ const INSPECTION_APPROVAL_TAB = { key: 'inspectionApproval', label: 'Stage 4A (A
    "synthetic tab sitting after a real stage" shape as INSPECTION_APPROVAL_TAB
    just above, one slot further along — after Stage 4A, still before Stage 5
    (Final Billing). */
-const FINAL_CONFIRMATION_TAB = { key: 'finalConfirmation', label: 'Stage 4.5 (Final Confirmation)', countKey: 'finalConfirmation' };
+const FINAL_CONFIRMATION_TAB = { key: 'finalConfirmation', label: 'Stage 4.5 (Christopher)', countKey: 'finalConfirmation' };
 
 const TABS = [
   { key: 'dashboard', label: 'Dashboard' },

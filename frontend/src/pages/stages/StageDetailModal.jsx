@@ -919,7 +919,7 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
                               number at all, only while it's merely pending
                               that action (or the auto-complete effect,
                               which still needs UTR too before it fires). */}
-                          <StatusBadge status={data?.col_348 === 'Completed' || data?._acFmsVoucher?.vrNumber ? 'Completed' : 'Pending'} />
+                          <StatusBadge status={sdZeroRefund(scopedSdRefunds[0]) ? 'Skipped' : data?.col_348 === 'Completed' || data?._acFmsVoucher?.vrNumber ? 'Completed' : 'Pending'} />
                           {/* VR Number — added 2026-11-19 ("vr no show hone
                               chhaiye hai"), right beside the chip, same place
                               UTR's own number is implied by its own field
@@ -951,10 +951,14 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
                               real saved col_351 first — never a false
                               "Completed" once a genuine value is on the
                               sheet, only while it's merely pending Save. */}
-                          <StatusBadge status={data?.col_351 || data?._acFmsVoucher?.utr ? 'Completed' : 'Pending'} />
+                          <StatusBadge status={sdZeroRefund(scopedSdRefunds[0]) ? 'Skipped' : data?.col_351 || data?._acFmsVoucher?.utr ? 'Completed' : 'Pending'} />
                         </span>
                       </div>
-                      {!sdFinalApproved(scopedSdRefunds[0]) ? (
+                      {sdZeroRefund(scopedSdRefunds[0]) ? (
+                        <p className={styles.sectionHint}>
+                          ₹0 refund — nothing to pay, so no VR or UTR is needed. This container moves to Stage 8 (Payment Done) automatically.
+                        </p>
+                      ) : !sdFinalApproved(scopedSdRefunds[0]) ? (
                         <p className={styles.sectionHint}>
                           Waiting for Stage 6 (SD Refunds) to clear its final required approval ({scopedSdRefunds[0]?.ceoRequired ? 'CEO' : 'Accounts'}) before payment can proceed — see SD Refunds Approval for full detail.
                         </p>
@@ -1382,6 +1386,14 @@ const INSPECTION_CHECKLIST_STAGE = 3;
  *  bare `ceoStatus === 'Approved'` check, which would stay permanently false
  *  (and so permanently block Stage 7) for any bill where CEO was never
  *  required in the first place. */
+/** A ₹0 refund: HOD, Accounts and CEO are all literally 'Skipped'. There is
+ *  nothing to pay, so no VR/UTR will ever exist and the container moves on to
+ *  Stage 8 by itself (explicit request 2026-12-18). */
+function sdZeroRefund(entry) {
+  if (!entry) return false;
+  return [entry.hodStatus, entry.accountsStatus, entry.ceoStatus].every((s) => String(s || '').trim().toLowerCase() === 'skipped');
+}
+
 function sdFinalApproved(entry) {
   if (!entry) return false;
   return entry.ceoRequired ? entry.ceoStatus === 'Approved' : entry.accountsStatus === 'Approved';

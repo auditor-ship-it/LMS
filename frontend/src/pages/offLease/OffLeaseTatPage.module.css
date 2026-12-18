@@ -79,6 +79,6 @@
 .statusDelayed { background: color-mix(in srgb, var(--error) 16%, var(--surface)); color: var(--error); }
 .statusInProgress { background: color-mix(in srgb, var(--warn) 16%, var(--surface)); color: var(--warn); }
 .statusPending { background: var(--surface-2); color: var(--text-3); }
-.statusSkipped { background: var(--surface-2); color: var(--text-3); }
+.statusSkipped { background: var(--accent, #4f46e5); color: #fff; }
 
 .emptyCard { padding: 28px; text-align: center; color: var(--text-2); }
