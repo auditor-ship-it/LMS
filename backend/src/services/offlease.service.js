@@ -6977,6 +6977,101 @@ async function _autoFetchVrUtrForPendingStage8(items) {
   }
 }
 
+const ZERO_REFUND_PAYMENT_NOTE = 'N/A — ₹0 refund, no payment';
+
+/** Stage 7 (Payment Status = HOD/CEO/VR/UTR) has nothing to do for a ₹0 refund
+ *  — there is no voucher to raise and no bank transfer to reference. Explicit
+ *  request 2026-12-18 ("Stage 7 amount zero hai tho skipped huye hai na tho
+ *  woh direct stage 8 mai jana chhaiye automatically"). Stage 6 was already
+ *  auto-completed for these (2026-12-02) but Stage 7 was left blank, so the
+ *  container sat in Stage 7's pending queue waiting for a VR/UTR that can never
+ *  exist (8 containers live on 2026-12-18).
+ *  Pure: returns the Mongo patch, or null if this row is not an
+ *  untouched zero-refund row (Stage 6 not auto-completed-for-zero, or Stage 7
+ *  / VR already has a value — never overwrite a real voucher or UTR). */
+export function zeroRefundPaymentPatch(row, stamp, actor = AUTO_VR_UTR_ACTOR) {
+  const s6 = OL_STAGE_INFO[11];
+  const s7 = OL_STAGE_INFO[8];
+  if (safeStr(row[s6.statusCol]).trim() !== 'Completed') return null;
+  if (safeStr(row[s7.statusCol]).trim() !== '') return null;
+  if (safeStr(row[OL_UTR_NUMBER_COL]).trim() !== '') return null;
+  const patch = {
+    [`row.${OL_UTR_NUMBER_COL}`]: ZERO_REFUND_PAYMENT_NOTE,
+    [`row.${s7.statusCol}`]: 'Completed',
+    [`row.${s7.statusCol - 2}`]: stamp,
+    [`row.${s7.statusCol - 1}`]: actor
+  };
+  // A voucher someone already raised is kept as is.
+  if (safeStr(row[OL_VR_STATUS_COL]).trim() === '') {
+    patch[`row.${OL_VR_STATUS_COL}`] = 'Completed';
+    patch[`row.${OL_VR_TIMESTAMP_COL}`] = stamp;
+    patch[`row.${OL_VR_USER_COL}`] = actor;
+    patch[`row.${OL_VR_NUMBER_COL}`] = ZERO_REFUND_PAYMENT_NOTE;
+  }
+  return patch;
+}
+
+/** Is this a zero-refund container? True only when the Refunds sheet has at
+ *  least one bill for it and EVERY such bill has Amount to Pay = 0 with HOD,
+ *  Accounts and CEO all 'Skipped'. Decided from the bills, not from Stage 6's
+ *  remark: that remark is overwritten by the read-time self-heals ("SD Refund
+ *  approved (auto-healed on read)"), which is why 20 of the 28 stuck
+ *  containers on 2026-12-18 did not carry the zero-refund note. Pure. */
+export function isZeroRefundContainer(refundHeaders, refundRows, containerNo) {
+  const idx = (re) => refundHeaders.findIndex((h) => re.test(String(h || '').trim()));
+  const iPay = idx(/^amount to pay/i), iHod = idx(/^hod approval status/i), iAcc = idx(/^accounts approval status/i),
+    iCeo = idx(/^ceo approval status/i), iCont = idx(/^container no/i);
+  if ([iPay, iHod, iAcc, iCeo, iCont].some((i) => i < 0)) return false;
+  const key = safeStr(containerNo).trim().toUpperCase();
+  if (!key) return false;
+  const bills = refundRows.filter((r) => safeStr(r[iCont]).split(/[,\n;]+/).some((c) => c.trim().toUpperCase() === key));
+  if (!bills.length) return false;
+  return bills.every((r) => {
+    const pay = safeStr(r[iPay]).replace(/[,₹\s]/g, '');
+    return pay !== '' && Number(pay) === 0
+      && [iHod, iAcc, iCeo].every((i) => safeStr(r[i]).trim().toLowerCase() === 'skipped');
+  });
+}
+
+/** Self-heal on the Stage 7 queue read (same convention as
+ *  _autoFetchVrUtrForPendingStage8): Mongo first, then the same two outbox
+ *  replays the AC-FMS auto-fetch uses (VR, then the Stage 7 save with UTR), so
+ *  the Process Sheet follows through the normal retry machinery. Best-effort. */
+async function _autoSkipZeroRefundPaymentStatus(items) {
+  if (!items?.length) return;
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const refunds = await getSheetDataFromMongo(SHEETS.REFUNDS);
+  for (const item of items) {
+    const containerNo = safeStr(item.row?.[0]).trim();
+    if (!containerNo) continue;
+    try {
+      const found = _resolveOlMongoDoc(docs, containerNo, item._rowNum);
+      if (!found) continue;
+      if (!isZeroRefundContainer(refunds.headers, refunds.rows, containerNo)) continue;
+      const stamp = dmyTime(new Date());
+      const patch = zeroRefundPaymentPatch(found.row, stamp);
+      if (!patch) continue;
+      await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
+      cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
+      const resolvedRow = item._rowNum ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
+      if (patch[`row.${OL_VR_STATUS_COL}`]) await enqueueSheetReplay('offlease.saveOffLeaseVoucherRaised', [containerNo, AUTO_VR_UTR_ACTOR, resolvedRow, ZERO_REFUND_PAYMENT_NOTE], { actor: AUTO_VR_UTR_ACTOR });
+      await enqueueSheetReplay('offlease.saveOffLeaseStage', [containerNo, 8, { col_351: ZERO_REFUND_PAYMENT_NOTE }, AUTO_VR_UTR_ACTOR, resolvedRow], { actor: AUTO_VR_UTR_ACTOR });
+    } catch (e) {
+      console.error('[ZERO-REFUND-SKIP]', containerNo, e?.message || e);
+    }
+  }
+}
+
+/** Same auto-skip, triggered at the moment a ₹0 refund is filed rather than
+ *  waiting for someone to open the Stage 7 queue (refunds.service.js calls this
+ *  right after Stage 6 is auto-completed). Best-effort, never throws. */
+export async function autoSkipZeroRefundPaymentFor(containerNos) {
+  try {
+    const items = (containerNos || []).map((c) => safeStr(c).trim()).filter(Boolean).map((c) => ({ row: [c], _rowNum: null }));
+    await _autoSkipZeroRefundPaymentStatus(items);
+  } catch (e) { console.error('[ZERO-REFUND-SKIP] immediate skip failed:', e?.message || e); }
+}
+
 /**
  * Stage 8 (Payment Done, internal 12) — explicit request 2026-11-19 ("add
  * the one stage add stage 8 paymnet done"), confirmed via AskUserQuestion:
@@ -7886,6 +7981,7 @@ export async function getOffLeaseDashboardData(user) {
       // load (or this same container's own Stage 7 detail page) picks up
       // whatever got auto-completed just now.
       if (s === 8) _autoFetchVrUtrForPendingStage8(d.data).catch((e) => console.error('[AUTO-VR-UTR] batch failed:', e?.message || e));
+      if (s === 8) _autoSkipZeroRefundPaymentStatus(d.data).catch((e) => console.error('[ZERO-REFUND-SKIP] batch failed:', e?.message || e));
     } catch (e) { /* leave this stage's count/containers unrepresented rather than fail the whole dashboard */ }
   }));
   let approvalPendingRows = new Set();

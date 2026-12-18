@@ -851,7 +851,7 @@ export function ContainerDetailPage({ isActive }) {
                 <button
                   key="finalConfirmation"
                   type="button"
-                  title={`Stage 4.5 (Final Confirmation) — ${fcDisplayStatus}`}
+                  title={`Stage 4.5 (Final Confirmation, Christopher) — ${fcDisplayStatus}`}
                   className={`${styles.railDot} ${fcTone}`}
                   onClick={() => setStageForm({
                     finalConfirmation: true,

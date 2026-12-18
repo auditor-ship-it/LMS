@@ -29,7 +29,7 @@ import { checkActionPermission } from './permissions.service.js';
 import { sendMail } from './email.service.js';
 import { signJwt, verifyJwt } from '../utils/jwtLite.js';
 import { env } from '../config/env.js';
-import { markOffLeaseSdRefundApproved, markOffLeaseSdRefundRejected, markOffLeaseSdRefundSubmitted, stampBillingMultipleFast } from './offlease.service.js';
+import { autoSkipZeroRefundPaymentFor, markOffLeaseSdRefundApproved, markOffLeaseSdRefundRejected, markOffLeaseSdRefundSubmitted, stampBillingMultipleFast } from './offlease.service.js';
 import { isCentral } from './centralSheets.service.js';
 /* Dated send-back trail — explicit request 2026-12-14 ("jo bhi stage se
    send back hota hai uska bhi date store hona chhaiye hai mango db and
@@ -660,6 +660,9 @@ export async function addRefundEntrySheetWrite(row, submittedContainers, submitt
       await markStage11(submittedContainers[i], submittedLeaseIds[i] || '');
     } catch (e) { console.error('[REFUND-SUBMIT-OL-MARK]', submittedContainers[i], e?.message || e); }
   }
+  // ₹0 refund: there will never be a VR/UTR, so Stage 7 is skipped too and the
+  // container goes straight to Stage 8 (explicit request 2026-12-18).
+  if (isZeroRefund) await autoSkipZeroRefundPaymentFor(submittedContainers);
 }
 
 /**

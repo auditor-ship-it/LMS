@@ -50,7 +50,10 @@ const OWNER_BY_TAB = {
   stage1: 'Christopher', approval: 'Pushpalata', stage6: 'Kshirod Khatua',
   stage7: 'Nikhil', stage3: 'Sitaram', stage5: 'Shivani', stage11: 'Christopher',
   sdRefundsHod: 'Pushpalata', sdRefundsAccounts: 'Shivani', sdRefundsCeo: 'Akash Sir',
-  stage8: 'FMS Done'
+  stage8: 'FMS Done',
+  /* 4A/4.5 rows used to show "—" in the With column: neither tab was in this
+     map. Same owners the KPI cards' footnotes name (2026-12-18). */
+  inspectionApproval: 'Akash', finalConfirmation: 'Christopher'
 };
 
 /** Plain text from a remark's stored HTML (RichTextEditor output) — same
@@ -1025,7 +1028,11 @@ export function PipelineDashboard({ onOpenTab }) {
                      what's going on with a given record. */
                   const status = statusOf(it, refundEntry);
                   const currentTat = currentTatStage(tatRecord, status.tatKey);
-                  const owner = status.tab ? (OWNER_BY_TAB[status.tab] || '—') : '—';
+                  /* Stage 4.5 is flagged on the record itself (pendingFinalConfirmation),
+                     not always via the status tab, so test the flag first — otherwise
+                     those rows showed "—" (2026-12-18). */
+                  const owner = it.pendingFinalConfirmation ? OWNER_BY_TAB.finalConfirmation
+                    : (status.tab ? (OWNER_BY_TAB[status.tab] || '—') : '—');
                   return (
                   /* Row itself opens the full record page (same destination
                      View 1's cards already use, openRecord) — explicit

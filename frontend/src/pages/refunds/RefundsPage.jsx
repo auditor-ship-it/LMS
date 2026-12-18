@@ -7,9 +7,10 @@ import styles from './RefundsPage.module.css';
 
 function StageBadge({ status }) {
   const s = (status || '').trim();
-  const cls = s === 'Approved' ? styles.stageApproved : s === 'Rejected' ? styles.stageRejected : s === 'Pending' ? styles.stagePending : styles.stageDone;
+  const cls = s === 'Approved' ? styles.stageApproved : s === 'Rejected' ? styles.stageRejected : s === 'Pending' ? styles.stagePending : s === 'Skipped' ? styles.stageSkipped : styles.stageDone;
   // "Skipped" (explicit request 2026-10-07) — CEO on a bill whose amount
-  // doesn't call for it, same neutral tone as the "—" blank state.
+  // doesn't call for it. Blue like a completed stage in the pipeline strip
+  // (2026-12-18: "jo skipped hota hai woh bhi blue hona chhaiye"), not grey.
   return <span className={`${styles.stageBadge} ${cls}`}>{s || '—'}</span>;
 }
 

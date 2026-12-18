@@ -135,12 +135,16 @@ export function buildChips(item, refundEntry, tatRecord) {
   const hodStatus = String(refundEntry?.hodStatus || '').trim().toLowerCase();
   const accountsStatus = String(refundEntry?.accountsStatus || '').trim().toLowerCase();
   const ceoStatus = String(refundEntry?.ceoStatus || '').trim().toLowerCase();
+  /* A refund entry whose own status cell literally says 'Skipped' (a ₹0 refund:
+     refunds.service.js writes 'Skipped' on all three at submit time) is as
+     settled as 'approved' — blue, not grey (2026-12-18: the container page
+     showed 6A/6B/6C green but this strip left them grey). */
   const sdHod = {
     key: 'sdHod',
     label: '6A',
     title: `Stage 6A · HOD Approval — ${sdChainSkipped ? 'skipped' : (hodStatus || 'pending')}${tatSuffix(tatRecord, '6A')}`,
     tab: 'sdRefundsHod',
-    tone: hodStatus === 'approved' ? 'done'
+    tone: hodStatus === 'approved' || hodStatus === 'skipped' ? 'done'
       : hodStatus === 'rejected' ? 'rejected'
         : sdChainSkipped ? 'done'
           : refundEntry?.currentStage === 'hod' ? 'current' : 'future'
@@ -150,7 +154,7 @@ export function buildChips(item, refundEntry, tatRecord) {
     label: '6B',
     title: `Stage 6B · Accounts Approval — ${sdChainSkipped ? 'skipped' : (accountsStatus || 'pending')}${tatSuffix(tatRecord, '6B')}`,
     tab: 'sdRefundsAccounts',
-    tone: accountsStatus === 'approved' ? 'done'
+    tone: accountsStatus === 'approved' || accountsStatus === 'skipped' ? 'done'
       : accountsStatus === 'rejected' ? 'rejected'
         : sdChainSkipped ? 'done'
           : refundEntry?.currentStage === 'accounts' ? 'current' : 'future'
@@ -169,7 +173,7 @@ export function buildChips(item, refundEntry, tatRecord) {
     title: `Stage 6C · CEO Approval — ${ceoResolved || sdChainSkipped ? 'skipped' : (ceoStatus || 'pending')}${tatSuffix(tatRecord, '6C')}`,
     tab: 'sdRefundsCeo',
     tone: ceoResolved ? 'done'
-      : ceoStatus === 'approved' ? 'done'
+      : ceoStatus === 'approved' || ceoStatus === 'skipped' ? 'done'
         : ceoStatus === 'rejected' ? 'rejected'
           : sdChainSkipped ? 'done'
             : refundEntry?.currentStage === 'ceo' ? 'current' : 'future'
@@ -208,7 +212,7 @@ export function buildChips(item, refundEntry, tatRecord) {
   const finalConfirmation = {
     key: 'finalConfirmation',
     label: '4.5',
-    title: `Stage 4.5 · Final Confirmation — ${item.finalConfirmationSentBack ? 'sent back' : item.pendingFinalConfirmation ? 'pending' : item.finalConfirmationSkipped ? 'skipped' : inspApproval.tone === 'done' ? 'confirmed' : 'not reached yet'}`,
+    title: `Stage 4.5 · Final Confirmation (Christopher) — ${item.finalConfirmationSentBack ? 'sent back' : item.pendingFinalConfirmation ? 'pending' : item.finalConfirmationSkipped ? 'skipped' : inspApproval.tone === 'done' ? 'confirmed' : 'not reached yet'}`,
     tab: 'finalConfirmation',
     tone: item.finalConfirmationSentBack ? 'rejected' : item.pendingFinalConfirmation ? 'current' : (item.finalConfirmationSkipped || inspApproval.tone === 'done') ? 'done' : 'future'
   };
