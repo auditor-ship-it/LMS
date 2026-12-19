@@ -466,9 +466,9 @@ export function LeaseExpiryPage() {
        retried in the background and the real URL lands on this exact row
        once Drive accepts it (see upload.controller.js's ATTACH_TARGETS). */
     const [signedCopyUrl, poFileUrl, otherFileUrl] = await Promise.all([
-      payload.signedCopy ? uploadStageFile(payload.signedCopy, { attach: 'leaseExpiryDraft', field: 'signedCopy', rowNum }) : '',
-      payload.poFile ? uploadStageFile(payload.poFile, { attach: 'leaseExpiryDraft', field: 'poFile', rowNum }) : '',
-      payload.otherFile ? uploadStageFile(payload.otherFile, { attach: 'leaseExpiryDraft', field: 'otherFile', rowNum }) : ''
+      payload.signedCopy?.url || '',
+      payload.poFile?.url || '',
+      payload.otherFile?.url || ''
     ]);
     return {
       containerNo,
@@ -557,9 +557,9 @@ export function LeaseExpiryPage() {
       // shape this feeds into).
       const bulkRowNums = selectedItems.map((it) => it._rowNum);
       const [signedCopyUrl, poFileUrl, otherFileUrl] = await Promise.all([
-        payload.signedCopy ? uploadStageFile(payload.signedCopy, { attach: 'leaseExpiryDraft', field: 'signedCopy', rowNums: bulkRowNums }) : '',
-        payload.poFile ? uploadStageFile(payload.poFile, { attach: 'leaseExpiryDraft', field: 'poFile', rowNums: bulkRowNums }) : '',
-        payload.otherFile ? uploadStageFile(payload.otherFile, { attach: 'leaseExpiryDraft', field: 'otherFile', rowNums: bulkRowNums }) : ''
+        payload.signedCopy?.url || '',
+        payload.poFile?.url || '',
+        payload.otherFile?.url || ''
       ]);
       const results = await settleSequentially(selectedItems, async (it) => {
         const containerNo = it.row?.[0];
@@ -620,9 +620,9 @@ export function LeaseExpiryPage() {
       // shape this feeds into).
       const bulkRowNums = selectedItems.map((it) => it._rowNum);
       const [signedCopyUrl, poFileUrl, otherFileUrl] = await Promise.all([
-        payload.signedCopy ? uploadStageFile(payload.signedCopy, { attach: 'leaseExpiryDraft', field: 'signedCopy', rowNums: bulkRowNums }) : '',
-        payload.poFile ? uploadStageFile(payload.poFile, { attach: 'leaseExpiryDraft', field: 'poFile', rowNums: bulkRowNums }) : '',
-        payload.otherFile ? uploadStageFile(payload.otherFile, { attach: 'leaseExpiryDraft', field: 'otherFile', rowNums: bulkRowNums }) : ''
+        payload.signedCopy?.url || '',
+        payload.poFile?.url || '',
+        payload.otherFile?.url || ''
       ]);
       const results = await settleSequentially(selectedItems, async (it) => {
         const containerNo = it.row?.[0];
@@ -948,7 +948,7 @@ export function LeaseExpiryPage() {
           one-at-a-time queue. */}
       <CompleteDocumentModal
         open={!!renewBulkItems}
-        items={renewBulkItems ? renewBulkItems.map((it) => ({ containerNo: it.row?.[0] })) : null}
+        items={renewBulkItems ? renewBulkItems.map((it) => ({ containerNo: it.row?.[0], rowNum: it._rowNum })) : null}
         submitting={renewBulkBusy}
         error={renewBulkError}
         onClose={() => setRenewBulkItems(null)}

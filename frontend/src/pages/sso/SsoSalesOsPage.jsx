@@ -104,8 +104,8 @@ export function SsoSalesOsPage() {
    *  ONCE, then applies the same form values to every selected container. */
   const buildRenewalBody = async (form) => {
     const [signedCopyUrl, poFileUrl] = await Promise.all([
-      form.signedCopy ? uploadStageFile(form.signedCopy) : '',
-      form.poFile ? uploadStageFile(form.poFile) : ''
+      form.signedCopy?.url || '',
+      form.poFile?.url || ''
     ]);
     return {
       existingLeadId: context.existingLeadId,
