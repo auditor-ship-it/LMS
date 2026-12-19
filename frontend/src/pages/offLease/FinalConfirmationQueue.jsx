@@ -5,7 +5,10 @@ import { useAsync } from '../../hooks/useAsync.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
 import { uploadStageFile } from '../../services/upload.service.js';
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
-import { fetchFinalConfirmationQueue, decideFinalConfirmation, saveFinalConfirmationTableData } from '../../services/offLease.service.js';
+import { InvoiceCell, AccountsInvoicePanel } from './FinalConfirmationInvoiceCells.jsx';
+import { invoiceBlockers, mergeInvoiceStamps } from '../../utils/finalConfirmationInvoice.js';
+import { usePermission } from '../../hooks/usePermission.js';
+import { fetchFinalConfirmationQueue, decideFinalConfirmation, saveFinalConfirmationTableData, fetchFinalConfirmationTable } from '../../services/offLease.service.js';
 import styles from './InspectionApprovalQueue.module.css';
 
 /**
@@ -82,6 +85,9 @@ export function FinalConfirmationQueue() {
 }
 
 function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
+  const { canAct } = usePermission();
+  const canTick = canAct('offleasefinalconfirmation');
+  const canAccounts = canTick || canAct('offlease12');
   const [table, setTable] = useState(() => r.table.map((row) => ({ ...row })));
   const [remarks, setRemarks] = useState('');
   const [busy, setBusy] = useState(false);
@@ -103,11 +109,37 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
     }
   };
 
-  const saveTable = async () => {
+  /* Tick / invoice upload / Payment Received save at once: the tick is what
+     mails Accounts, and Accounts should not have to find Save Table. */
+  const commit = (i, patch) => {
+    const next = table.map((row, idx) => (idx === i ? { ...row, ...patch } : row));
+    setTable(next);
+    return saveTable(next);
+  };
+  const uploadInvoiceFor = async (i, file) => {
+    try {
+      const url = await uploadStageFile(file);
+      await commit(i, { invoiceFileUrl: url });
+    } catch (e) {
+      setError(apiErrorMessage(e));
+    }
+  };
+  const blockers = invoiceBlockers(table);
+
+  const saveTable = async (tableToSave = table) => {
     setTableBusy(true);
     setError('');
     try {
-      await saveFinalConfirmationTableData(r.container, table, r._rowNum);
+      const saved = await saveFinalConfirmationTableData(r.container, tableToSave, r._rowNum);
+      // The server stamps who/when a box was ticked and, a moment later, whether the mail went out.
+      if (saved?.table) setTable((prev) => mergeInvoiceStamps(prev, saved.table));
+      if ((saved?.table || []).some((x) => x.invoiceMailStatus === 'Sending…')) {
+        for (const ms of [4000, 12000]) {
+          setTimeout(() => {
+            fetchFinalConfirmationTable(r.container, r._rowNum).then((t) => setTable((prev) => mergeInvoiceStamps(prev, t))).catch(() => {});
+          }, ms);
+        }
+      }
       setTableSaved(true);
     } catch (e) {
       setError(apiErrorMessage(e));
@@ -166,7 +198,7 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
                         ? (row.amount || '—')
                         : <input type="number" step="0.01" value={row.amount} onChange={(e) => setTableField(i, 'amount', e.target.value)} onWheel={(e) => e.target.blur()} />}
                     </td>
-                    <td>
+                    <td>{row.key !== 'repairEstimate' ? '—' : (<>
                       {readOnly
                         ? (row.clientEmailSent || '—')
                         : (
@@ -176,19 +208,19 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
                             <option value="No">No</option>
                           </select>
                         )}
-                    </td>
-                    <td>
+                    </>)}</td>
+                    <td>{row.key !== 'repairEstimate' ? '—' : (<>
                       {readOnly
                         ? (row.clientApproval || '—')
                         : (
-                          <select value={row.clientApproval} onChange={(e) => setTableField(i, 'clientApproval', e.target.value)}>
+                          <select value={row.clientApproval} onChange={(e) => { setTableField(i, 'clientApproval', e.target.value); setTableField(i, 'invoiceRaised', false); }}>
                             <option value="">—</option>
                             <option value="Yes">Yes</option>
                             <option value="No">No</option>
                           </select>
                         )}
-                    </td>
-                    <td>
+                    </>)}</td>
+                    <td>{row.key !== 'repairEstimate' ? '—' : (<>
                       {row.fileUrl && <div>{renderCellValue(row.fileUrl)}</div>}
                       {!readOnly && (
                         <FileUpload
@@ -196,13 +228,17 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
                           onSelected={(file) => uploadFileFor(i, 'fileUrl', file)}
                         />
                       )}
+                    </>)}</td>
+                    <td>
+                      <InvoiceCell row={row} i={i} readOnly={readOnly} canTick={canTick} commit={commit} />
                     </td>
-                    <td className={styles.label} style={{ textTransform: 'none', letterSpacing: 0 }}>{row.invoiceNote || '—'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+
+          <AccountsInvoicePanel table={table} readOnly={readOnly} canAccounts={canAccounts} commit={commit} onUpload={uploadInvoiceFor} />
 
           {!readOnly && (
             <div className={styles.actions} style={{ justifyContent: 'flex-start' }}>
@@ -221,9 +257,10 @@ function FinalConfirmationRow({ row: r, readOnly, open, onToggle, onDone }) {
 
               {error && <p className={styles.error}>{error}</p>}
 
+              {blockers.length > 0 && <p style={{ fontSize: 12.5, opacity: 0.75, margin: 0 }}>Waiting for Accounts — {blockers.join("; ")}</p>}
               <div className={styles.actions}>
                 <Button variant="secondary" disabled={busy} onClick={() => decide('Rejected')}>Send Back</Button>
-                <Button variant="primary" loading={busy} onClick={() => decide('Approved')}>Confirm</Button>
+                <Button variant="primary" loading={busy} disabled={blockers.length > 0} onClick={() => decide('Approved')}>Confirm</Button>
               </div>
             </>
           )}

@@ -9,6 +9,7 @@ import { SsoRenewDocumentPage } from '../pages/sso/SsoRenewDocumentPage.jsx';
 import { SsoApprovalPendingPage } from '../pages/sso/SsoApprovalPendingPage.jsx';
 import { RefundReviewPage } from '../pages/refundReview/RefundReviewPage.jsx';
 import { InspectionApprovalReviewPage } from '../pages/inspectionApprovalReview/InspectionApprovalReviewPage.jsx';
+import { FinalConfirmationInvoicePage } from '../pages/finalConfirmationInvoice/FinalConfirmationInvoicePage.jsx';
 import { RenewalReminderLinkPage } from '../pages/renewalReminderLink/RenewalReminderLinkPage.jsx';
 import { IconSprite } from '../components/ui/IconSprite.jsx';
 import { ROUTES } from '../constants/routes.js';
@@ -51,6 +52,10 @@ export default function App() {
             Review Link" button. See
             pages/inspectionApprovalReview/InspectionApprovalReviewPage.jsx. */}
         <Route path="/inspection-approval-review" element={<InspectionApprovalReviewPage />} />
+        {/* No-login Stage 4.5 Accounts invoice page (PI / Tax upload) — explicit
+            request 2026-12-19. Reached only via the signed link in the "please
+            raise PI / Tax Invoice" mail. See pages/finalConfirmationInvoice/. */}
+        <Route path="/final-confirmation-invoice" element={<FinalConfirmationInvoicePage />} />
         {/* No-login renewal reminder action (explicit request 2026-10-30) —
             reached only via the signed ?token= link minted into the renewal
             reminder digest email. Unlike /refund-review, this one SSOs the

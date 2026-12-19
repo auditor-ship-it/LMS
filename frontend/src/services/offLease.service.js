@@ -5,7 +5,7 @@ import {
   getRemarkThread, addRemark, updateRemark, deleteRemark,
   getInspectionApprovalData, saveInspectionApprovalAction, getInspectionApprovalReviewLink, relinkAllInspectionApprovals,
   getInspectionApprovalReviewEntry, decideInspectionApprovalReview,
-  getFinalConfirmationData, saveFinalConfirmationAction, saveFinalConfirmationTable
+  getFinalConfirmationData, saveFinalConfirmationAction, saveFinalConfirmationTable, getFinalConfirmationTable, getFinalConfirmationInvoiceEntry, saveFinalConfirmationInvoiceLink
 } from '../api/offlease.api.js';
 import { invalidate } from '../shared/dataBus.js';
 
@@ -57,6 +57,14 @@ export async function fetchInspectionApprovalReviewLink(containerNo, rowNum) {
 export async function relinkAllPendingInspectionApprovals() {
   return relinkAllInspectionApprovals();
 }
+export async function fetchFinalConfirmationInvoiceEntry(payload) {
+  return getFinalConfirmationInvoiceEntry(payload);
+}
+export async function saveFinalConfirmationInvoiceViaLink(payload) {
+  const res = await saveFinalConfirmationInvoiceLink(payload);
+  invalidate('off-lease');
+  return res;
+}
 export async function fetchInspectionApprovalReviewEntry(payload) {
   return getInspectionApprovalReviewEntry(payload);
 }
@@ -77,6 +85,9 @@ export async function decideFinalConfirmation(containerNo, status, remarks, rowN
 }
 export async function saveFinalConfirmationTableData(containerNo, table, rowNum) {
   return saveFinalConfirmationTable(containerNo, table, rowNum);
+}
+export async function fetchFinalConfirmationTable(containerNo, rowNum) {
+  return getFinalConfirmationTable(containerNo, rowNum);
 }
 export async function lookupContainer(containerNo, leaseId, row) {
   return getOffLeaseContainerDetail(containerNo, leaseId, row);

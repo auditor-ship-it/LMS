@@ -81,8 +81,9 @@ import { withSheetLock } from '../utils/sheetMutex.js';
 import { AppError, accessDenied, notFound } from '../utils/AppError.js';
 import { signJwt, verifyJwt } from '../utils/jwtLite.js';
 import { checkActionPermission, userHasAction } from './permissions.service.js';
+import { isOutboxReplay } from '../utils/replayContext.js';
 import { sendMail } from './email.service.js';
-import { extractFileId, downloadFromDrive } from './googleDrive.service.js';
+import { extractFileId, downloadFromDrive, uploadToDrive } from './googleDrive.service.js';
 import { runAutoApproval } from './approve.service.js';
 import { getCollection } from './mongo.service.js';
 import { getSheetDataFromMongo, getMongoRowsWithKeys, appendMongoMirrorRow, patchMongoMirrorRowByKey } from './mongoSheetData.service.js';
@@ -747,6 +748,307 @@ function _readFinalConfirmationTableForRow(row) {
     }
   }
   return table;
+}
+
+/* Stage 4.5 invoice step — explicit request 2026-12-19. Christopher ticks
+   "PI raised" (Client Approval = No) or "Tax Invoice raised" (= Yes) on a
+   row; Accounts is mailed, makes the PI / Tax invoice and uploads it on the
+   same row, and for a PI also records Payment Received. Stored on the row
+   itself (the table is JSON): invoiceRaised, invoiceFileUrl, paymentReceived. */
+// Only the Repair Estimate row carries Client Approval (explicit request 2026-12-19).
+function _fcRowIsPi(r) { return r?.key === 'repairEstimate' && safeStr(r?.clientApproval).trim() === 'No'; }
+function _fcRowIsTax(r) { return r?.key === 'repairEstimate' && safeStr(r?.clientApproval).trim() === 'Yes'; }
+
+/** What still stops this container moving on to Stage 5: every ticked PI row
+ *  needs Payment Received = Yes; every ticked Tax row needs its invoice
+ *  uploaded. Rows nobody ticked never block. */
+export function finalConfirmationInvoiceBlockers(table) {
+  const out = [];
+  for (const r of Array.isArray(table) ? table : []) {
+    if (!r || !r.invoiceRaised) continue;
+    if (_fcRowIsPi(r) && safeStr(r.paymentReceived).trim() !== 'Yes') out.push(`${r.label}: PI payment not received yet`);
+    else if (_fcRowIsTax(r) && !safeStr(r.invoiceFileUrl).trim()) out.push(`${r.label}: Tax Invoice not uploaded yet`);
+  }
+  return out;
+}
+
+function _assertFinalConfirmationInvoicesReady(row) {
+  let table = [];
+  try { table = JSON.parse(safeStr(row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
+  const blockers = finalConfirmationInvoiceBlockers(table);
+  if (blockers.length) throw new AppError(`Cannot confirm yet — waiting for Accounts. ${blockers.join('; ')}`);
+}
+
+/** The people who edit this table: Christopher (Stage 4.5) and Accounts
+ *  (uploads the invoice, records payment). Accounts already holds the
+ *  Stage 8 (Payment Done) permission, so that is reused rather than adding a
+ *  positional key to the Team Accounts sheet. */
+async function _checkFinalConfirmationTablePermission(userEmail) {
+  if (isOutboxReplay()) return;
+  if (await userHasAction(userEmail, 'offleasefinalconfirmation')) return;
+  await checkActionPermission('offlease12', userEmail);
+}
+
+/* TESTING MODE — same convention as OL_4A_EMAIL_TESTING above (explicit
+   request 2026-12-19: "mails auditor ko"): the Accounts notification goes to
+   auditor@crystalgroup.in alone until the real Accounts address is given.
+   TO GO LIVE: put the Accounts address(es) in OL_FC_INVOICE_LIVE_TO and set
+   OL_FC_INVOICE_EMAIL_TESTING to false. */
+const OL_FC_INVOICE_EMAIL_TESTING = true;
+const OL_FC_INVOICE_TEST_RECIPIENT = 'auditor@crystalgroup.in';
+const OL_FC_INVOICE_LIVE_TO = [];
+const OL_FC_RECORD_URL = 'https://lease.crystalgrp.xyz/off-lease/record';
+
+function _escHtml(v) { return safeStr(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+/** Stamp WHO ticked an invoice box and WHEN (explicit request 2026-12-19: the
+ *  page must show when the tick happened and whether the mail went out), and
+ *  clear the stamps when a box is unticked. Idempotent: a row that already
+ *  carries a stamp keeps it, so the outbox replay (which re-runs the central
+ *  save with the stamped table) never re-stamps. */
+/* Every checkbox event is kept for good (explicit request 2026-12-19: "checkbox
+   all history store the mongodb and sheet"). The log lives on the row itself
+   (invoiceHistory), in the same table cell Mongo and the Sheet both hold, so it
+   is written to both by the normal save + outbox path with no new sheet or
+   outbox kind. It is server-owned: only the server appends, and it survives an
+   untick (which clears the live stamps but never the history). */
+const FC_HISTORY_MAX = 100;
+function _fcHistoryEvent(by, event) { return { at: dmyTime(new Date()), by: by || '', event }; }
+function _fcCapHistory(h) { return h.length > FC_HISTORY_MAX ? h.slice(h.length - FC_HISTORY_MAX) : h; }
+
+export function _fcStampTicks(oldTable, newTable, userEmail) {
+  const old = new Map((Array.isArray(oldTable) ? oldTable : []).map((r) => [r.key, r || {}]));
+  const now = dmyTime(new Date());
+  const replay = isOutboxReplay();
+  return (Array.isArray(newTable) ? newTable : []).map((r) => {
+    if (!r) return r;
+    const o = old.get(r.key) || {};
+    // Server-owned: keep the longer of what is stored and what arrived (the outbox
+    // replay re-runs this with the already-logged table, which must not be logged twice).
+    const oldH = Array.isArray(o.invoiceHistory) ? o.invoiceHistory : [];
+    const newH = Array.isArray(r.invoiceHistory) ? r.invoiceHistory : [];
+    let history = newH.length > oldH.length ? newH : oldH;
+    if (!replay) {
+      const kind = _fcRowIsPi(r) ? 'PI' : _fcRowIsTax(r) ? 'Tax Invoice' : 'Invoice';
+      const ev = [];
+      if (r.invoiceRaised && !o.invoiceRaised) ev.push(`${kind} raised (box ticked)`);
+      if (!r.invoiceRaised && o.invoiceRaised) ev.push(`${kind} box unticked`);
+      if (r.invoiceRaised && r.invoiceFileUrl && r.invoiceFileUrl !== (o.invoiceFileUrl || '')) ev.push(`${kind} file uploaded`);
+      if (r.invoiceRaised && (r.paymentReceived || '') !== (o.paymentReceived || '')) ev.push(`Payment Received: ${r.paymentReceived || 'cleared'}`);
+      if (ev.length) history = _fcCapHistory([...history, ...ev.map((e) => _fcHistoryEvent(userEmail, e))]);
+    }
+    const withHistory = (row) => (history.length ? { ...row, invoiceHistory: history } : row);
+    if (!r.invoiceRaised) {
+      const { invoiceRaisedAt, invoiceRaisedBy, invoiceMailStatus, invoiceMailAt, invoiceHistory, ...rest } = r;
+      return withHistory(rest);
+    }
+    if (r.invoiceRaisedAt) return withHistory(r);
+    return withHistory(o.invoiceRaised
+      ? r
+      : { ...r, invoiceRaisedAt: now, invoiceRaisedBy: userEmail || '', invoiceMailStatus: (_fcRowIsPi(r) || _fcRowIsTax(r)) ? 'Sending…' : '' });
+  });
+}
+
+/** Write the mail outcome back onto the ticked rows (read-modify-write on the
+ *  CURRENT stored table, so a save made while the mail was going out is kept). */
+async function _recordInvoiceMailResult(containerNo, rowNum, keys, status, actor) {
+  try {
+    const key = `row_${rowNum - 2}`;
+    const doc = await getCollection(OL_SHEET).findOne({ key });
+    if (!doc) return;
+    let table = [];
+    try { table = JSON.parse(safeStr(doc.row?.[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
+    const at = dmyTime(new Date());
+    let touched = false;
+    table = table.map((r) => (keys.includes(r.key) && r.invoiceRaised
+      ? (touched = true, { ...r, invoiceMailStatus: status, invoiceMailAt: at, invoiceHistory: _fcCapHistory([...(Array.isArray(r.invoiceHistory) ? r.invoiceHistory : []), _fcHistoryEvent('system', `Mail to Accounts: ${status}`)]) })
+      : r));
+    if (!touched) return;
+    await getCollection(OL_SHEET).updateOne({ key }, { $set: { [`row.${OL_FINAL_CONFIRMATION_TABLE_COL}`]: JSON.stringify(table), updatedAt: new Date() } });
+    cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
+    await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationTable', [containerNo, table, actor || '', rowNum], { actor: actor || '' });
+  } catch (e) {
+    console.error('[OL-4.5-INVOICE-MAIL] could not record the mail result:', e?.message || e);
+  }
+}
+
+/* ---- No-login Accounts invoice page (explicit request 2026-12-19) ----------
+   The Accounts mail links here. The signed token is the credential; it is
+   signed with a secret DERIVED from the Stage 4A one, so an invoice link can
+   never be replayed against the Stage 4A review endpoints (or vice versa). */
+const FC_INVOICE_LINK_BASE_URL = 'https://lease.crystalgrp.xyz/final-confirmation-invoice';
+const FC_INVOICE_PURPOSE = 'fc-invoice';
+function _fcInvoiceSecret() { return env.inspectionApprovalLinkSecret ? `${env.inspectionApprovalLinkSecret}:${FC_INVOICE_PURPOSE}` : ''; }
+function _mintFcInvoiceLink(rowNum, containerNo) {
+  const secret = _fcInvoiceSecret();
+  if (!secret) return null;
+  const token = signJwt({ rowNum, containerNo, purpose: FC_INVOICE_PURPOSE }, secret, INSPECTION_APPROVAL_REVIEW_TOKEN_TTL_SECS);
+  return `${FC_INVOICE_LINK_BASE_URL}?rowNum=${rowNum}&containerNo=${encodeURIComponent(containerNo)}&token=${encodeURIComponent(token)}`;
+}
+function _verifyFcInvoiceToken(token, rowNum, containerNo) {
+  const secret = _fcInvoiceSecret();
+  if (!secret) throw accessDenied('Invoice links are not enabled on this server.');
+  let payload;
+  try { payload = verifyJwt(token, secret); } catch (e) {
+    console.warn(`[OL-4.5-INVOICE-LINK] verify failed for row ${rowNum}/${containerNo}: ${e?.message || e}`);
+    throw accessDenied('This invoice link is invalid or has expired.');
+  }
+  if (payload.purpose !== FC_INVOICE_PURPOSE || Number(payload.rowNum) !== Number(rowNum) || safeStr(payload.containerNo).trim() !== safeStr(containerNo).trim()) {
+    throw accessDenied('This invoice link does not match the requested entry.');
+  }
+}
+async function _fcInvoiceDoc(rowNum, containerNo, token) {
+  _verifyFcInvoiceToken(token, rowNum, containerNo);
+  const key = `row_${Number(rowNum) - 2}`;
+  const doc = await getCollection(OL_SHEET).findOne({ key });
+  if (!doc) throw notFound(`Row ${rowNum} not found`);
+  const row = doc.row || [];
+  if (safeStr(row[0]).trim() !== safeStr(containerNo).trim()) throw accessDenied('This invoice link does not match the requested entry.');
+  return { key, row };
+}
+
+/** What the no-login page shows: the container, the Stage 4A inspection lines
+ *  with final amounts, and the Stage 4.5 table with each ticked invoice. */
+export async function getFinalConfirmationInvoiceForLink(rowNum, containerNo, token) {
+  const { row } = await _fcInvoiceDoc(rowNum, containerNo, token);
+  let items = [];
+  try { items = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { items = []; }
+  if (!items.length) { try { items = _seedInspectionApprovalItems(row); } catch (e) { items = []; } }
+  const lines = items.filter((it) => safeStr(it?.item).trim()).map((it) => ({
+    section: safeStr(it.section), item: safeStr(it.item), status: safeStr(it.status), photo: safeStr(it.photo),
+    originalEstimate: safeStr(it.originalEstimate), akashAmount: safeStr(it.akashAmount),
+    finalAmount: _olFinalLineAmount({ akashAmount: safeStr(it.akashAmount), originalEstimate: safeStr(it.originalEstimate) })
+  }));
+  const num = (v) => { const n = Number(safeStr(v).replace(/,/g, '')); return Number.isFinite(n) ? n : 0; };
+  return {
+    container: safeStr(row[0]), clientName: safeStr(row[5]), leaseId: safeStr(row[1]), rowNum: Number(rowNum),
+    inspection: { lines, originalTotal: lines.reduce((a, l) => a + num(l.originalEstimate), 0), finalTotal: lines.reduce((a, l) => a + num(l.finalAmount), 0) },
+    table: _readFinalConfirmationTableForRow(row)
+  };
+}
+
+/** Accounts' action from the page: upload the PI / Tax invoice for one ticked
+ *  row and, for a PI, record Payment Received. Mongo-first, Sheet via outbox. */
+export async function saveFinalConfirmationInvoiceViaLink(rowNum, containerNo, token, rowKey, { base64Data, mimeType, fileName, paymentReceived } = {}) {
+  const { key, row } = await _fcInvoiceDoc(rowNum, containerNo, token);
+  if (safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== '') throw new AppError('This container was already decided at Stage 4.5 — nothing more to upload.', 409);
+  let table = [];
+  try { table = JSON.parse(safeStr(row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
+  const idx = table.findIndex((r) => r && r.key === rowKey && r.invoiceRaised && (_fcRowIsPi(r) || _fcRowIsTax(r)));
+  if (idx === -1) throw new AppError('That invoice has not been requested for this container.', 400);
+  const next = { ...table[idx] };
+  const at = dmyTime(new Date());
+  if (base64Data) {
+    if (!fileName) throw new AppError('fileName is required', 400);
+    const url = await uploadToDrive(base64Data, mimeType, fileName);
+    if (!url) throw new AppError('The file could not be saved right now. Please try again in a minute.', 503);
+    next.invoiceFileUrl = url;
+    next.invoiceFileAt = at;
+    next.invoiceFileBy = 'Accounts (via invoice link)';
+    next.invoiceHistory = _fcCapHistory([...(Array.isArray(next.invoiceHistory) ? next.invoiceHistory : []), _fcHistoryEvent('Accounts (via invoice link)', `${_fcRowIsPi(next) ? 'PI' : 'Tax Invoice'} file uploaded`)]);
+  }
+  if (paymentReceived !== undefined) {
+    const v = safeStr(paymentReceived).trim();
+    if (!['', 'Yes', 'No'].includes(v)) throw new AppError('Payment Received must be Yes or No', 400);
+    if (!_fcRowIsPi(next)) throw new AppError('Payment Received only applies to a PI.', 400);
+    next.paymentReceived = v;
+    next.paymentReceivedAt = v ? at : '';
+    next.invoiceHistory = _fcCapHistory([...(Array.isArray(next.invoiceHistory) ? next.invoiceHistory : []), _fcHistoryEvent('Accounts (via invoice link)', `Payment Received: ${v || 'cleared'}`)]);
+  }
+  table[idx] = next;
+  await getCollection(OL_SHEET).updateOne({ key }, { $set: { [`row.${OL_FINAL_CONFIRMATION_TABLE_COL}`]: JSON.stringify(table), updatedAt: new Date() } });
+  cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
+  await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationTable', [containerNo, table, 'Accounts (via invoice link)', Number(rowNum)], { actor: 'Accounts (via invoice link)' });
+  return { row: next, blockers: finalConfirmationInvoiceBlockers(table) };
+}
+
+/** Current Stage 4.5 table of one container, straight from the Mongo mirror. */
+export async function readOffLeaseFinalConfirmationTableFast(containerNo, knownRow) {
+  const docs = await getMongoRowsWithKeys(OL_SHEET);
+  const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
+  if (!found) throw new AppError(`Not found: ${containerNo}`);
+  return _readFinalConfirmationTableForRow(found.row);
+}
+
+/** Mail Accounts for every row newly ticked (old table vs new). Best-effort:
+ *  a mail failure never fails or rolls back the table save. */
+async function _notifyAccountsInvoiceTicked(row, containerNo, knownRow, oldTable, newTable, userEmail = '') {
+  let freshKeys = [];
+  try {
+    const was = new Map((Array.isArray(oldTable) ? oldTable : []).map((r) => [r.key, !!r.invoiceRaised]));
+    const fresh = (Array.isArray(newTable) ? newTable : []).filter((r) => r && r.invoiceRaised && !was.get(r.key) && (_fcRowIsPi(r) || _fcRowIsTax(r)));
+    if (!fresh.length) return;
+    freshKeys = fresh.map((r) => r.key);
+    const leaseId = safeStr(row[1]);
+    const clientName = safeStr(row[5]);
+    const q = new URLSearchParams({ container: containerNo });
+    if (leaseId) q.set('leaseId', leaseId);
+    if (knownRow) q.set('row', String(knownRow));
+    /* No-login page (explicit request 2026-12-19: "bina login ke container ka
+       data dikhe ... woh PI upload kare") — signed like the Stage 4A review link,
+       but with its own derived secret so it can never approve Stage 4A. Falls
+       back to the normal login page if link signing is not configured. */
+    const link = (knownRow && _mintFcInvoiceLink(knownRow, containerNo)) || `${OL_FC_RECORD_URL}?${q}`;
+
+    /* Explicit request 2026-12-19 ("mails inspection report all final amount
+       and requesting PI and tax create"): the mail carries the whole Stage 4A
+       inspection report (same figures/photos as the Stage 4A decision mail,
+       built by the same helper) plus the Stage 4.5 amounts, so Accounts can
+       raise the invoice without opening the app first. */
+    let items = [];
+    try { items = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { items = []; }
+    if (!items.length) { try { items = _seedInspectionApprovalItems(row); } catch (e) { items = []; } }
+    const rep = await _buildInspectionReport(row, items, 'fc-photo');
+    const { th, td, money, itemsTable, attachments, finalTotal, originalTotal } = rep;
+
+    const kindOf = (r) => (_fcRowIsPi(r) ? 'PI (Proforma Invoice)' : 'Tax Invoice');
+    const requestLines = fresh.map((r) => `${kindOf(r)} — ${r.label}, amount ${safeStr(r.amount).trim() ? '₹' + _olMoney(r.amount) : '—'}`);
+    const amountRows = (Array.isArray(newTable) ? newTable : []).filter((r) => r && safeStr(r.amount).trim() !== '');
+    const amountsTable = amountRows.length ? `
+      <table style="border-collapse:collapse;font-family:Arial,sans-serif;">
+        <tr>${th('Final Confirmation (Stage 4.5)')}${th('Amount')}</tr>
+        ${amountRows.map((r) => `<tr>${td(_escHtml(r.label))}${td(money(r.amount))}</tr>`).join('')}
+      </table>` : '';
+    const kinds = new Set(fresh.map((r) => (_fcRowIsPi(r) ? 'PI' : 'Tax Invoice')));
+    const subject = `Please raise ${[...kinds].join(' / ')} — ${containerNo} (${clientName || leaseId})`;
+
+    const html = `<div style="font-family:Arial,sans-serif;font-size:13px;">
+      <p>Please <strong>create the ${[...kinds].join(' / ')}</strong> for <strong>${_escHtml(containerNo)}</strong> (${_escHtml(clientName)} · ${_escHtml(leaseId)}):</p>
+      <ul>${requestLines.map((l) => `<li>${_escHtml(l)}</li>`).join('')}</ul>
+      <p>Upload it on the Stage 4.5 page${fresh.some(_fcRowIsPi) ? ' and record <em>Payment Received</em> once the money arrives' : ''}:
+         <a href="${link}">Open ${_escHtml(containerNo)}</a></p>
+      ${amountsTable}
+      <h4 style="margin:16px 0 6px;">Inspection report</h4>
+      <p style="margin:0 0 6px;">Sitaram's estimate total <strong>₹${_olMoney(originalTotal)}</strong> · final approved total <strong>₹${_olMoney(finalTotal)}</strong></p>
+      ${itemsTable}
+    </div>`;
+    const body = [
+      `Container: ${containerNo}`, `Client: ${clientName}`, `Lease: ${leaseId}`, '',
+      'Please create:', ...requestLines, '',
+      `Estimate total ₹${_olMoney(originalTotal)} · final approved total ₹${_olMoney(finalTotal)}`,
+      'The full inspection report (per-line amounts and photos) is in the HTML version of this email.', '',
+      `Upload on the Stage 4.5 page${fresh.some(_fcRowIsPi) ? ' and record Payment Received' : ''}:`, link
+    ].join('\n');
+
+    const liveTo = OL_FC_INVOICE_LIVE_TO.join(',');
+    const to = OL_FC_INVOICE_EMAIL_TESTING || !liveTo ? OL_FC_INVOICE_TEST_RECIPIENT : liveTo;
+    /* sendMail never throws — it returns { ok, stub, error } — so the outcome must
+       be read from the result, or a failed or stubbed send is recorded as "Sent". */
+    const sent = await sendMail({
+      to,
+      subject: OL_FC_INVOICE_EMAIL_TESTING ? `[TEST] ${subject}` : subject,
+      body: OL_FC_INVOICE_EMAIL_TESTING ? `*** TEST MODE — would go to ${liveTo || '(Accounts address not set)'} ***\n\n${body}` : body,
+      html,
+      attachments
+    });
+    if (!sent?.ok) throw new Error(sent?.error || 'the mail server did not accept the message');
+    if (sent.stub) throw new Error('mail is not configured on this server (nothing was sent)');
+    console.log(`[OL-4.5-INVOICE-MAIL] ${containerNo}: ${requestLines.length} row(s) -> ${to}`);
+    await _recordInvoiceMailResult(containerNo, knownRow, freshKeys, `Sent to ${to}${OL_FC_INVOICE_EMAIL_TESTING ? ' (test mode)' : ''}`, userEmail);
+  } catch (e) {
+    console.error('[OL-4.5-INVOICE-MAIL] failed (table save unaffected):', e?.message || e);
+    if (freshKeys.length) await _recordInvoiceMailResult(containerNo, knownRow, freshKeys, `Failed — ${String(e?.message || e).slice(0, 120)}`, userEmail);
+  }
 }
 
 /** Sheet-reading-staff convenience columns for Stage 4A — explicit request
@@ -7410,34 +7712,11 @@ export async function _sendOffLeaseInspectionEmail(mergedRow, row, toOverride) {
 const OL_4A_EMAIL_TESTING = false;
 const OL_4A_TEST_RECIPIENT = 'auditor@crystalgroup.in';
 
-/**
- * Stage 4A (Inspection Approval) decision notification — explicit request
- * 2026-12-07 ("dono ka value shivani maam ko mail jayega samjhe and pushpa
- * and mansi ... sitaram filed add hoga yah bhi jayega and image bhi").
- *
- * Shows BOTH figures side by side on every line: the inspector's own Stage 4
- * estimate (what Sitaram costed) and the approver's amount (what Akash
- * typed), plus the Final Amount actually carried forward. That last column
- * follows the SAME rule _olApprovedInspectionTotal already uses for the
- * Stage 4.5 prefill — Akash's number only where he actually typed one, the
- * inspector's original everywhere he left the cell alone. A line he never
- * touched therefore reads 3000 / — / 3000, not a blank or a zero, which is
- * the exact confusion this request came from.
- *
- * Stage 4's own inspector-side fields (condition, remark, damage photo) are
- * read back out of the live sheet row by item name rather than trusted from
- * the submitted `items` payload — that payload is seeded once and then owned
- * by the approver's browser, so the sheet is the better source for anything
- * the approver does not edit. Photos are embedded inline as cid: attachments,
- * identical to _sendOffLeaseInspectionEmail above.
- *
- * Best-effort by contract: every caller wraps it in try/catch, because a mail
- * failure must never roll back or block an approval that is already written.
- */
-async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatus, items, approverEmail, remarks) {
-  const clientName = safeStr(row[5]);
-  const leaseId = safeStr(row[1]);
-
+/** The Stage 4A line-item report (inspector vs approver vs final amount, damage
+ *  photos embedded inline) as reusable pieces — shared by the Stage 4A decision
+ *  mail and the Stage 4.5 "please raise PI / Tax Invoice" mail so both show the
+ *  exact same figures. */
+export async function _buildInspectionReport(row, items, cidPrefix = 'appr-photo') {
   /* Inspector-side lookup by item name — OL_INSPECTION_POINTS and
      OL_MACHINE_POINTS are the same two lists _seedInspectionApprovalItems
      built the approver's grid from, so every seeded line finds its match;
@@ -7492,7 +7771,7 @@ async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatu
     if (!l.photo) return;
     const fileId = extractFileId(l.photo);
     const buffer = fileId ? await downloadFromDrive(fileId) : null;
-    if (buffer) attachments.push({ filename: `appr-photo-${l.n}.jpg`, content: buffer, cid: `appr-photo-${l.n}` });
+    if (buffer) attachments.push({ filename: `${cidPrefix}-${l.n}.jpg`, content: buffer, cid: `${cidPrefix}-${l.n}` });
   }));
   const embeddedCids = new Set(attachments.map((a) => a.cid));
 
@@ -7500,8 +7779,8 @@ async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatu
   const td = (s) => `<td style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;">${s === '' || s == null ? '-' : s}</td>`;
   const tdPhoto = (l) => {
     if (!l.photo) return `<td style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;">-</td>`;
-    if (embeddedCids.has(`appr-photo-${l.n}`)) {
-      return `<td style="padding:6px 10px;border:1px solid #ddd;"><img src="cid:appr-photo-${l.n}" alt="Damage photo" style="max-width:120px;max-height:90px;border-radius:4px;display:block;" /></td>`;
+    if (embeddedCids.has(`${cidPrefix}-${l.n}`)) {
+      return `<td style="padding:6px 10px;border:1px solid #ddd;"><img src="cid:${cidPrefix}-${l.n}" alt="Damage photo" style="max-width:120px;max-height:90px;border-radius:4px;display:block;" /></td>`;
     }
     return `<td style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;"><a href="${l.photo}" target="_blank">View</a></td>`;
   };
@@ -7519,6 +7798,39 @@ async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatu
         <td colspan="3" style="padding:6px 10px;border:1px solid #ddd;"></td>
       </tr>
     </table>` : '<p style="font-family:Arial,sans-serif;font-size:13px;">No costed line items were recorded for this container.</p>';
+
+  return { lines, originalTotal, finalTotal, itemsTable, attachments, th, td, money };
+}
+
+/**
+ * Stage 4A (Inspection Approval) decision notification — explicit request
+ * 2026-12-07 ("dono ka value shivani maam ko mail jayega samjhe and pushpa
+ * and mansi ... sitaram filed add hoga yah bhi jayega and image bhi").
+ *
+ * Shows BOTH figures side by side on every line: the inspector's own Stage 4
+ * estimate (what Sitaram costed) and the approver's amount (what Akash
+ * typed), plus the Final Amount actually carried forward. That last column
+ * follows the SAME rule _olApprovedInspectionTotal already uses for the
+ * Stage 4.5 prefill — Akash's number only where he actually typed one, the
+ * inspector's original everywhere he left the cell alone. A line he never
+ * touched therefore reads 3000 / — / 3000, not a blank or a zero, which is
+ * the exact confusion this request came from.
+ *
+ * Stage 4's own inspector-side fields (condition, remark, damage photo) are
+ * read back out of the live sheet row by item name rather than trusted from
+ * the submitted `items` payload — that payload is seeded once and then owned
+ * by the approver's browser, so the sheet is the better source for anything
+ * the approver does not edit. Photos are embedded inline as cid: attachments,
+ * identical to _sendOffLeaseInspectionEmail above.
+ *
+ * Best-effort by contract: every caller wraps it in try/catch, because a mail
+ * failure must never roll back or block an approval that is already written.
+ */
+async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatus, items, approverEmail, remarks) {
+  const clientName = safeStr(row[5]);
+  const leaseId = safeStr(row[1]);
+
+  const { lines, originalTotal, finalTotal, itemsTable, attachments, th, td, money } = await _buildInspectionReport(row, items);
 
   const subject = `Inspection Approval ${finalStatus} – ${containerNo}`;
   const html = `
@@ -10004,6 +10316,7 @@ export async function saveOffLeaseFinalConfirmationAction(containerNo, status, u
     if (rn === -1) throw new AppError(`Not found: ${containerNo}`);
     const row = rows[rn - 2] || [];
     if (safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
+    if (decision === 'Approved') _assertFinalConfirmationInvoicesReady(row);
 
     /* The real moment of the decision, from the Fast path — same reasoning
        as Stage 4A just above: without it the sheet is stamped at replay
@@ -10068,6 +10381,7 @@ export async function saveOffLeaseFinalConfirmationActionFast(containerNo, statu
   const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
   if (!found) throw new AppError(`Not found: ${containerNo}`);
   if (safeStr(found.row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim() !== '') return 'ALREADY_PROCESSED';
+  if (decision === 'Approved') _assertFinalConfirmationInvoicesReady(found.row);
 
   // The real moment of the decision — passed to the replay below.
   const decidedAt = new Date();
@@ -10096,20 +10410,31 @@ export async function saveOffLeaseFinalConfirmationActionFast(containerNo, statu
  *  gate of its own and can be saved any number of times while the row sits
  *  in "Final Confirmation". */
 export async function saveOffLeaseFinalConfirmationTable(containerNo, table, userEmail, knownRow) {
-  await checkActionPermission('offleasefinalconfirmation', userEmail);
-  const tableJson = JSON.stringify(Array.isArray(table) ? table : []);
+  await _checkFinalConfirmationTablePermission(userEmail);
 
   return withSheetLock(OL_SHEET, async () => {
     const { rows } = await getSheetData(OL_SHEET);
     const rn = _resolveOlRow(rows, containerNo, knownRow);
     if (rn === -1) throw new AppError(`Not found: ${containerNo}`);
+    const prevRow = rows[rn - 2] || [];
+    let prevTable = [];
+    try { prevTable = JSON.parse(safeStr(prevRow[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { prevTable = []; }
+    const stamped = _fcStampTicks(prevTable, table, userEmail);
+    const tableJson = JSON.stringify(stamped);
 
     await batchUpdateValues([
       { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_TABLE_COL)}${rn}`, values: [[tableJson]] }
     ]);
-    await getCollection(OL_SHEET).updateOne({ key: `row_${rn - 2}` }, { $set: { [`row.${OL_FINAL_CONFIRMATION_TABLE_COL}`]: tableJson, updatedAt: new Date() } }).catch((e) => {
-      console.error('[OL-4.5-TABLE] mirror patch failed (reconcile will correct):', e?.message || e);
-    });
+    if (!isOutboxReplay()) _notifyAccountsInvoiceTicked(prevRow, containerNo, rn, prevTable, stamped, userEmail);
+    /* An outbox replay only brings the SHEET up to date: Mongo already holds the
+       newer truth (the mail result and the history are appended to it while the
+       replay waits in the queue), and re-writing the older table over it is what
+       left the page stuck on "Sending…". */
+    if (!isOutboxReplay()) {
+      await getCollection(OL_SHEET).updateOne({ key: `row_${rn - 2}` }, { $set: { [`row.${OL_FINAL_CONFIRMATION_TABLE_COL}`]: tableJson, updatedAt: new Date() } }).catch((e) => {
+        console.error('[OL-4.5-TABLE] mirror patch failed (reconcile will correct):', e?.message || e);
+      });
+    }
     cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
 
     return 'OK';
@@ -10120,16 +10445,22 @@ export async function saveOffLeaseFinalConfirmationTable(containerNo, table, use
  *  other Fast path in this file. */
 export async function saveOffLeaseFinalConfirmationTableFast(containerNo, table, userEmail, knownRow) {
   if (isCentral()) return saveOffLeaseFinalConfirmationTable(containerNo, table, userEmail, knownRow);
-  await checkActionPermission('offleasefinalconfirmation', userEmail);
-  const tableJson = JSON.stringify(Array.isArray(table) ? table : []);
+  await _checkFinalConfirmationTablePermission(userEmail);
 
   const docs = await getMongoRowsWithKeys(OL_SHEET);
   const found = _resolveOlMongoDoc(docs, containerNo, knownRow);
   if (!found) throw new AppError(`Not found: ${containerNo}`);
 
+  let prevTable = [];
+  try { prevTable = JSON.parse(safeStr(found.row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { prevTable = []; }
+  const stamped = _fcStampTicks(prevTable, table, userEmail);
+  const tableJson = JSON.stringify(stamped);
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { [`row.${OL_FINAL_CONFIRMATION_TABLE_COL}`]: tableJson, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationTable', [containerNo, table, userEmail, resolvedRow], { actor: userEmail });
+  /* Mailed here (the user's own save), never from the outbox replay above —
+     the replay re-runs the central function, which would mail a second time. */
+  _notifyAccountsInvoiceTicked(found.row, containerNo, resolvedRow, prevTable, stamped, userEmail);
+  await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationTable', [containerNo, stamped, userEmail, resolvedRow], { actor: userEmail });
   return 'OK';
 }
 
