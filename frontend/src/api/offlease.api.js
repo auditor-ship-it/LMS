@@ -35,6 +35,13 @@ export const relinkAllInspectionApprovals = () =>
 
 /** GET /api/inspection-approval-review — fetch the one entry this link
  *  points at. */
+/** No-login Stage 4.5 Accounts invoice page (signed link) — read / save. */
+export const getFinalConfirmationInvoiceEntry = ({ rowNum, containerNo, token }) =>
+  apiClient.get('/final-confirmation-invoice', { params: { rowNum, containerNo, token } }).then((r) => r.data);
+export const saveFinalConfirmationInvoiceLink = ({ rowNum, containerNo, token, rowKey, base64Data, mimeType, fileName, paymentReceived }) =>
+  apiClient.post('/final-confirmation-invoice/save', { rowNum, containerNo, token, rowKey, base64Data, mimeType, fileName, paymentReceived }).then((r) => r.data);
+
+/** GET /api/inspection-approval-review — see above. */
 export const getInspectionApprovalReviewEntry = ({ rowNum, containerNo, token }) =>
   apiClient.get('/inspection-approval-review', { params: { rowNum, containerNo, token } }).then((r) => r.data);
 
@@ -58,7 +65,11 @@ export const saveFinalConfirmationAction = (containerNo, status, remarks, rowNum
  *  Outstanding Amount), independent of the Confirm/Send Back decision above
  *  — explicit request 2026-12-04. */
 export const saveFinalConfirmationTable = (containerNo, table, rowNum) =>
-  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/final-confirmation-table`, { table, rowNum }).then((r) => r.data.message);
+  apiClient.post(`/offlease/${encodeURIComponent(containerNo)}/final-confirmation-table`, { table, rowNum }).then((r) => r.data);
+
+/** GET the stored Stage 4.5 table — carries the invoice tick stamp and mail status. */
+export const getFinalConfirmationTable = (containerNo, rowNum) =>
+  apiClient.get(`/offlease/${encodeURIComponent(containerNo)}/final-confirmation-table`, { params: { rowNum } }).then((r) => r.data.table);
 
 /** POST /api/offlease/:containerNo/approval — status: 'Approved' | 'Rejected'.
  *  `remarks` (RejectModal) is only ever meaningful when status is 'Rejected'.

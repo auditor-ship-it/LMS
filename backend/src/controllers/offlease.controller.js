@@ -412,7 +412,15 @@ export async function saveFinalConfirmationAction(req, res) {
 export async function saveFinalConfirmationTable(req, res) {
   const { table, rowNum } = req.body;
   const message = await offLeaseService.saveOffLeaseFinalConfirmationTableFast(req.params.containerNo, table, req.user.email, rowNum);
-  res.json({ message });
+  // Return the stored table too — it now carries the tick stamp and mail status the page shows.
+  const stored = await offLeaseService.readOffLeaseFinalConfirmationTableFast(req.params.containerNo, rowNum).catch(() => null);
+  res.json({ message, table: stored });
+}
+
+/** GET /api/offlease/:containerNo/final-confirmation-table?rowNum= — the current table (tick stamp + mail status). */
+export async function getFinalConfirmationTable(req, res) {
+  const rowNum = Number(req.query.rowNum) || undefined;
+  res.json({ table: await offLeaseService.readOffLeaseFinalConfirmationTableFast(req.params.containerNo, rowNum) });
 }
 
 /** Damage Estimate Report — explicit request 2026-12-02. */

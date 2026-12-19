@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { LoadingState, ErrorState, Button, FileUpload } from '../../components/ui/index.js';
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
 import { useAsync } from '../../hooks/useAsync.js';
-import { lookupContainer, fetchRemarkThread, decideInspectionApproval, decideFinalConfirmation, saveFinalConfirmationTableData } from '../../services/offLease.service.js';
+import { lookupContainer, fetchRemarkThread, decideInspectionApproval, decideFinalConfirmation, saveFinalConfirmationTableData, fetchFinalConfirmationTable } from '../../services/offLease.service.js';
 import { uploadStageFile } from '../../services/upload.service.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
@@ -24,6 +24,8 @@ import { RefundDecisionPanel } from './RefundDecisionPanel.jsx';
 import { StageDetailModal } from '../stages/StageDetailModal.jsx';
 import { isReadOnlyStage, ALL_STAGES } from '../../constants/stages.js';
 import { usePermission } from '../../hooks/usePermission.js';
+import { InvoiceCell, AccountsInvoicePanel } from './FinalConfirmationInvoiceCells.jsx';
+import { invoiceBlockers, mergeInvoiceStamps } from '../../utils/finalConfirmationInvoice.js';
 import { ROUTES } from '../../constants/routes.js';
 import { finalAmountOf } from '../../utils/inspectionApprovalAmount.js';
 import { isInspectionApprovalDecided } from '../../utils/inspectionApprovalDecided.js';
@@ -112,6 +114,21 @@ export function ContainerDetailPage({ isActive }) {
   // The stage whose form is open inline in place of the tabs, or null.
   const [stageForm, setStageForm] = useState(null);
   const [tab, setTab] = useState('overview');
+  /* BUG FIXED 2026-12-19 (explicit report, MYRU4513729: Stage 4.5 amounts
+     "alag hi dikh the koi dusre container ke, fir late update hote hai"):
+     this page stays mounted between records, and `stageForm` (an open stage
+     form, with its table copied in at click time) and `tab` were never reset
+     when the record changed — so a form opened on the PREVIOUS container
+     came back showing that container's amounts. Reset them the moment the
+     requested record changes (adjusting state during render, so not even
+     one frame of the old form is painted). */
+  const recordKey = `${container}|${leaseId}|${row}`;
+  const [shownKey, setShownKey] = useState(recordKey);
+  if (shownKey !== recordKey) {
+    setShownKey(recordKey);
+    setStageForm(null);
+    setTab('overview');
+  }
 
   const { data, loading, error, reload } = useAsync(
     () => (container ? lookupContainer(container, leaseId || undefined, row || undefined) : Promise.resolve(null)),
@@ -171,7 +188,11 @@ export function ContainerDetailPage({ isActive }) {
   );
 
   if (!container) return <ErrorState message="No container selected" />;
-  if (loading) return <LoadingState label="Loading stage data…" showElapsed />;
+  /* `data` still holds the PREVIOUS record for the render before the new
+     fetch starts (useAsync only flips loading on in an effect) — never paint
+     another container's figures under this one's header. */
+  const dataIsStale = !!data && !!row && !!data._rowNum && Number(data._rowNum) !== Number(row);
+  if (loading || dataIsStale) return <LoadingState label="Loading stage data…" showElapsed />;
   if (error) return <ErrorState message={error} onRetry={reload} />;
   /* A container off-leased by more than one client has more than one
      record — without a leaseId to pick one, show the same disambiguation
@@ -244,8 +265,20 @@ export function ContainerDetailPage({ isActive }) {
   const stage1Done = !!stages.find((x) => x.stage === 1)?.done;
   const gateBlocking = stage1Done && approvalLower !== 'approved';
   const gatePending = gateBlocking && approvalLower !== 'rejected';
+  /* BUG FIXED 2026-12-19 (explicit report: "ab tak 4.5 mai hai tho 5 mai kaise
+     dikha raha hai pending mai"): Stage 4.5 (Final Confirmation) is not in the
+     stage list, so with Stage 4A approved and 4.5 still open the first
+     unfinished stage was Stage 5 — it showed as the current stage (header
+     chip, yellow dot, "In progress" card, an "Entered … Not submitted yet"
+     timeline row) while Final Confirmation had not been confirmed. Stage 5
+     only becomes current once 4.5 is Confirmed. */
+  const fcStage = stages.find((x) => x.finalConfirmation);
+  const firstOpenStage = stages.find((x) => !x.done && !x.impliedDone);
+  const fcHoldsBilling = !!firstOpenStage && firstOpenStage.stage === 5
+    && fcStage?.inspectionApproval?.status === 'Approved'
+    && fcStage?.finalConfirmation?.status !== 'Confirmed';
   const openStage = (s) => {
-    const isCurrent = !gateBlocking && s.stage === stages.find((x) => !x.done && !x.impliedDone)?.stage;
+    const isCurrent = !gateBlocking && !fcHoldsBilling && s.stage === firstOpenStage?.stage;
     if (!s.done && !isCurrent) return;
     const readOnlyType = isReadOnlyStage(s.stage);
     const canEditNow = !readOnlyType && isCurrent && canAct(`offlease${s.stage}`);
@@ -314,7 +347,7 @@ export function ContainerDetailPage({ isActive }) {
      jump bypassed it)". The backend's own `next`/currentStageNum already
      skip impliedDone stages — this local recomputation didn't, so the two
      disagreed about which stage was "current". */
-  const currentNum = (approvalCurrent || gateBlocking) ? null : stages.find((x) => !x.done && !x.impliedDone)?.stage;
+  const currentNum = (approvalCurrent || gateBlocking || fcHoldsBilling) ? null : stages.find((x) => !x.done && !x.impliedDone)?.stage;
   /* Derived from the same stage list the cards and rail draw, not from the
      API's own `currentStage` string: that one is computed separately and could
      name a stage (e.g. Transportation) the cards already show as completed. */
@@ -322,6 +355,7 @@ export function ContainerDetailPage({ isActive }) {
     if (data.stageClass && data.stageClass !== 'stage') return data.currentStage;
     if (approvalLower === 'rejected') return 'Rejected — container stays on lease';
     if (gatePending) return 'Pending Approval';
+    if (fcHoldsBilling) return 'Stage 4.5 · Final Confirmation';
     if (approvalCurrent) {
       return approvalCurrent === '6a' ? 'Stage 6A · HOD approval'
         : approvalCurrent === '6b' ? 'Stage 6B · Accounts approval'
@@ -353,7 +387,7 @@ export function ContainerDetailPage({ isActive }) {
      is what keeps still-locked future stages off the list; that is the same
      `r.on` test as before, just widened to count an entry on its own so the
      stage the record is sitting in right now finally appears. */
-  const timeline = history.filter((r) => r.on || tatEntryText(r.tat));
+  const timeline = history.filter((r) => (r.on || tatEntryText(r.tat)) && !(fcHoldsBilling && r.stage === 'Stage 5'));
 
   /** One PHASES step's tone/name/caption — only used when layoutVariant ===
    *  'phases' (see PHASES' own doc comment). Resolves both kinds of `keys`
@@ -512,6 +546,7 @@ export function ContainerDetailPage({ isActive }) {
                    4A queue (InspectionApprovalQueue.jsx), so Akash doesn't
                    have to leave the record page to review this container. */
                 <InspectionApprovalRecordPanel
+                  key={`${container}|${data._rowNum || row}`}
                   stageForm={stageForm}
                   container={container}
                   rowNum={data._rowNum || row}
@@ -524,6 +559,7 @@ export function ContainerDetailPage({ isActive }) {
                    Confirm/Send Back as the dashboard's FinalConfirmationQueue,
                    scoped to this one container, directly on the record page. */
                 <FinalConfirmationRecordPanel
+                  key={`${container}|${data._rowNum || row}`}
                   stageForm={stageForm}
                   container={container}
                   rowNum={data._rowNum || row}
@@ -1062,6 +1098,9 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
   // still needs a human Confirm/Send Back decision here) are both actionable;
   // only a real decided outcome ('Confirmed'/'Sent Back') is read-only.
   const readOnly = stageForm.status === 'Confirmed' || stageForm.status === 'Sent Back';
+  const { canAct } = usePermission();
+  const canTick = canAct('offleasefinalconfirmation');
+  const canAccounts = canTick || canAct('offlease12');
   const [table, setTable] = useState(() => (stageForm.table || []).map((row) => ({ ...row })));
   const [remarks, setRemarks] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1083,11 +1122,37 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
     }
   };
 
-  const saveTable = async () => {
+  /* Tick / invoice upload / Payment Received save at once: the tick is what
+     mails Accounts, and Accounts should not have to find Save Table. */
+  const commit = (i, patch) => {
+    const next = table.map((row, idx) => (idx === i ? { ...row, ...patch } : row));
+    setTable(next);
+    return saveTable(next);
+  };
+  const uploadInvoiceFor = async (i, file) => {
+    try {
+      const url = await uploadStageFile(file);
+      await commit(i, { invoiceFileUrl: url });
+    } catch (e) {
+      setError(apiErrorMessage(e));
+    }
+  };
+  const blockers = invoiceBlockers(table);
+
+  const saveTable = async (tableToSave = table) => {
     setTableBusy(true);
     setError('');
     try {
-      await saveFinalConfirmationTableData(container, table, rowNum);
+      const saved = await saveFinalConfirmationTableData(container, tableToSave, rowNum);
+      // The server stamps who/when a box was ticked and, a moment later, whether the mail went out.
+      if (saved?.table) setTable((prev) => mergeInvoiceStamps(prev, saved.table));
+      if ((saved?.table || []).some((x) => x.invoiceMailStatus === 'Sending…')) {
+        for (const ms of [4000, 12000]) {
+          setTimeout(() => {
+            fetchFinalConfirmationTable(container, rowNum).then((t) => setTable((prev) => mergeInvoiceStamps(prev, t))).catch(() => {});
+          }, ms);
+        }
+      }
       setTableSaved(true);
     } catch (e) {
       setError(apiErrorMessage(e));
@@ -1143,7 +1208,7 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
                         ? (row.amount || '—')
                         : <input type="number" step="0.01" value={row.amount} onChange={(e) => setTableField(i, 'amount', e.target.value)} onWheel={(e) => e.target.blur()} />}
                     </td>
-                    <td>
+                    <td>{row.key !== 'repairEstimate' ? '—' : (<>
                       {readOnly
                         ? (row.clientEmailSent || '—')
                         : (
@@ -1153,19 +1218,19 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
                             <option value="No">No</option>
                           </select>
                         )}
-                    </td>
-                    <td>
+                    </>)}</td>
+                    <td>{row.key !== 'repairEstimate' ? '—' : (<>
                       {readOnly
                         ? (row.clientApproval || '—')
                         : (
-                          <select value={row.clientApproval} onChange={(e) => setTableField(i, 'clientApproval', e.target.value)}>
+                          <select value={row.clientApproval} onChange={(e) => { setTableField(i, 'clientApproval', e.target.value); setTableField(i, 'invoiceRaised', false); }}>
                             <option value="">—</option>
                             <option value="Yes">Yes</option>
                             <option value="No">No</option>
                           </select>
                         )}
-                    </td>
-                    <td>
+                    </>)}</td>
+                    <td>{row.key !== 'repairEstimate' ? '—' : (<>
                       {row.fileUrl && <div>{renderCellValue(row.fileUrl)}</div>}
                       {!readOnly && (
                         <FileUpload
@@ -1173,13 +1238,17 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
                           onSelected={(file) => uploadFileFor(i, 'fileUrl', file)}
                         />
                       )}
+                    </>)}</td>
+                    <td>
+                      <InvoiceCell row={row} i={i} readOnly={readOnly} canTick={canTick} commit={commit} />
                     </td>
-                    <td className={styles.label} style={{ textTransform: 'none', letterSpacing: 0 }}>{row.invoiceNote || '—'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+
+          <AccountsInvoicePanel table={table} readOnly={readOnly} canAccounts={canAccounts} commit={commit} onUpload={uploadInvoiceFor} />
 
           {!readOnly && (
             <div className={styles.actions} style={{ justifyContent: 'flex-start' }}>
@@ -1198,9 +1267,10 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
 
               {error && <p className={styles.error}>{error}</p>}
 
+              {blockers.length > 0 && <p className={styles.hintText}>Waiting for Accounts — {blockers.join("; ")}</p>}
               <div className={styles.actions}>
                 <Button variant="secondary" disabled={busy} onClick={() => decide('Rejected')}>Send Back</Button>
-                <Button variant="primary" loading={busy} onClick={() => decide('Approved')}>Confirm</Button>
+                <Button variant="primary" loading={busy} disabled={blockers.length > 0} onClick={() => decide('Approved')}>Confirm</Button>
               </div>
             </>
           )}

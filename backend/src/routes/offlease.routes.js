@@ -132,6 +132,7 @@ router.get('/:containerNo/inspection-approval-link', asyncHandler(offLeaseContro
 router.get('/final-confirmation', asyncHandler(offLeaseController.getFinalConfirmationData));
 router.post('/:containerNo/final-confirmation', asyncHandler(offLeaseController.saveFinalConfirmationAction));
 router.post('/:containerNo/final-confirmation-table', asyncHandler(offLeaseController.saveFinalConfirmationTable));
+router.get('/:containerNo/final-confirmation-table', asyncHandler(offLeaseController.getFinalConfirmationTable));
 
 /* Damage Estimate Report — explicit request 2026-12-02. See
    getOffLeaseDamageEstimateReport's own doc comment. */

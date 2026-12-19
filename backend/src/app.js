@@ -22,6 +22,7 @@ import ssoRoutes from './routes/sso.routes.js';
 import refundsRoutes from './routes/refunds.routes.js';
 import refundReviewRoutes from './routes/refundReview.routes.js';
 import inspectionApprovalReviewRoutes from './routes/inspectionApprovalReview.routes.js';
+import finalConfirmationInvoiceLinkRoutes from './routes/finalConfirmationInvoiceLink.routes.js';
 import renewalReminderLinkRoutes from './routes/renewalReminderLink.routes.js';
 import whatsappReportRoutes from './routes/whatsappReport.routes.js';
 import { getGlobalQuotaLock } from './utils/quotaLock.js';
@@ -129,6 +130,8 @@ export function createApp() {
   // No-login, signed-link Stage 4A (Inspection Approval) review — same
   // posture as /api/refund-review above. See inspectionApprovalReview.routes.js.
   app.use('/api/inspection-approval-review', inspectionApprovalReviewRoutes);
+  // No-login, signed-link Stage 4.5 Accounts invoice page (PI / Tax upload) — same posture.
+  app.use('/api/final-confirmation-invoice', finalConfirmationInvoiceLinkRoutes);
   // No-login, signed-link renewal reminder action (Renew/Off-Lease) — same
   // posture as /api/refund-review above. See renewalReminderLink.routes.js.
   app.use('/api/renewal-reminder-link', renewalReminderLinkRoutes);
