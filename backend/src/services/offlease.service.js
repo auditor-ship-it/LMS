@@ -79,7 +79,7 @@ import { safeStr, safeAmt, toNum, formatDateVal, parseDate } from '../utils/form
 import { normKey, splitContainers } from '../utils/normalize.js';
 import { withSheetLock } from '../utils/sheetMutex.js';
 import { AppError, accessDenied, notFound } from '../utils/AppError.js';
-import { signJwt, verifyJwt } from '../utils/jwtLite.js';
+import { signLink, verifyLink } from '../utils/linkSigning.js';
 import { checkActionPermission, userHasAction } from './permissions.service.js';
 import { isOutboxReplay } from '../utils/replayContext.js';
 import { sendMail } from './email.service.js';
@@ -882,14 +882,14 @@ function _fcInvoiceSecret() { return env.inspectionApprovalLinkSecret ? `${env.i
 function _mintFcInvoiceLink(rowNum, containerNo) {
   const secret = _fcInvoiceSecret();
   if (!secret) return null;
-  const token = signJwt({ rowNum, containerNo, purpose: FC_INVOICE_PURPOSE }, secret, INSPECTION_APPROVAL_REVIEW_TOKEN_TTL_SECS);
+  const token = signLink({ rowNum, containerNo, purpose: FC_INVOICE_PURPOSE }, FC_INVOICE_PURPOSE, secret, INSPECTION_APPROVAL_REVIEW_TOKEN_TTL_SECS);
   return `${FC_INVOICE_LINK_BASE_URL}?rowNum=${rowNum}&containerNo=${encodeURIComponent(containerNo)}&token=${encodeURIComponent(token)}`;
 }
 function _verifyFcInvoiceToken(token, rowNum, containerNo) {
   const secret = _fcInvoiceSecret();
   if (!secret) throw accessDenied('Invoice links are not enabled on this server.');
   let payload;
-  try { payload = verifyJwt(token, secret); } catch (e) {
+  try { payload = verifyLink(token, FC_INVOICE_PURPOSE, secret); } catch (e) {
     console.warn(`[OL-4.5-INVOICE-LINK] verify failed for row ${rowNum}/${containerNo}: ${e?.message || e}`);
     throw accessDenied('This invoice link is invalid or has expired.');
   }
@@ -9749,7 +9749,7 @@ const INSPECTION_APPROVAL_REVIEW_TOKEN_TTL_SECS = 60 * 60 * 24 * 60;
 
 function _mintInspectionApprovalReviewLink(rowNum, containerNo) {
   if (!env.inspectionApprovalLinkSecret) return null;
-  const token = signJwt({ rowNum, containerNo }, env.inspectionApprovalLinkSecret, INSPECTION_APPROVAL_REVIEW_TOKEN_TTL_SECS);
+  const token = signLink({ rowNum, containerNo }, 'inspection', env.inspectionApprovalLinkSecret, INSPECTION_APPROVAL_REVIEW_TOKEN_TTL_SECS);
   return `${INSPECTION_APPROVAL_REVIEW_BASE_URL}?rowNum=${rowNum}&containerNo=${encodeURIComponent(containerNo)}&token=${encodeURIComponent(token)}`;
 }
 
@@ -9757,7 +9757,7 @@ function _verifyInspectionApprovalReviewToken(token, rowNum, containerNo) {
   if (!env.inspectionApprovalLinkSecret) throw accessDenied('Review links are not enabled on this server.');
   let payload;
   try {
-    payload = verifyJwt(token, env.inspectionApprovalLinkSecret);
+    payload = verifyLink(token, 'inspection', env.inspectionApprovalLinkSecret);
   } catch (e) {
     /* Distinguished 2026-12-05 (explicit report: "the approval link that is
      * being generated is incorrect in sheet") — logged server-side only
@@ -9912,7 +9912,7 @@ export async function healStalePendingInspectionApprovalLinks() {
       const m = link.match(/[?&]token=([^&]+)/);
       if (m) {
         try {
-          const payload = verifyJwt(decodeURIComponent(m[1]), env.inspectionApprovalLinkSecret);
+          const payload = verifyLink(decodeURIComponent(m[1]), 'inspection', env.inspectionApprovalLinkSecret);
           healthy = Number(payload.rowNum) === rn && safeStr(payload.containerNo).trim() === containerNo;
         } catch (e) { healthy = false; }
       }
