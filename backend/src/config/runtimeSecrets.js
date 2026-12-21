@@ -17,6 +17,7 @@
  * app's own Mongo credentials, which requires no production server access at
  * all, only the same MONGODB_URI already in this developer's local .env.
  */
+import crypto from 'crypto';
 import { getCollection } from '../services/mongo.service.js';
 import { env } from './env.js';
 import { logger } from '../utils/logger.js';
@@ -25,8 +26,16 @@ const RUNTIME_SECRETS_ID = 'secrets';
 
 export async function loadRuntimeSecretsFromMongo() {
   try {
-    const doc = await getCollection('_runtime_config').findOne({ _id: RUNTIME_SECRETS_ID });
+    const config = getCollection('_runtime_config');
+    // Created once by whichever server starts first, then read by all of them.
+    await config.updateOne(
+      { _id: RUNTIME_SECRETS_ID },
+      [{ $set: { LINK_SIGNING_SECRET: { $ifNull: ['$LINK_SIGNING_SECRET', crypto.randomBytes(32).toString('hex')] } } }],
+      { upsert: true },
+    );
+    const doc = await config.findOne({ _id: RUNTIME_SECRETS_ID });
     if (!doc) return;
+    env.sharedLinkSecret = doc.LINK_SIGNING_SECRET || '';
     if (!env.refundReviewSecret && doc.REFUND_REVIEW_SECRET) {
       env.refundReviewSecret = doc.REFUND_REVIEW_SECRET;
       logger.info('[env] REFUND_REVIEW_SECRET loaded from Mongo runtime config (no .env value set on this server).');

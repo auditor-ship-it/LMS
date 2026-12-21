@@ -27,7 +27,7 @@ import { AppError, notFound, accessDenied } from '../utils/AppError.js';
 import { withSheetLock } from '../utils/sheetMutex.js';
 import { checkActionPermission } from './permissions.service.js';
 import { sendMail } from './email.service.js';
-import { signJwt, verifyJwt } from '../utils/jwtLite.js';
+import { signLink, verifyLink } from '../utils/linkSigning.js';
 import { env } from '../config/env.js';
 import { autoSkipZeroRefundPaymentFor, markOffLeaseSdRefundApproved, markOffLeaseSdRefundRejected, markOffLeaseSdRefundSubmitted, stampBillingMultipleFast } from './offlease.service.js';
 import { isCentral } from './centralSheets.service.js';
@@ -168,7 +168,7 @@ const REFUND_REVIEW_TOKEN_TTL_SECS = 60 * 60 * 24 * 60;
 
 function _mintRefundReviewLink(rowNum, stage) {
   if (!env.refundReviewSecret) return null;
-  const token = signJwt({ rowNum, stage }, env.refundReviewSecret, REFUND_REVIEW_TOKEN_TTL_SECS);
+  const token = signLink({ rowNum, stage }, 'refund', env.refundReviewSecret, REFUND_REVIEW_TOKEN_TTL_SECS);
   return `${REFUND_REVIEW_BASE_URL}?rowNum=${rowNum}&stage=${stage}&token=${encodeURIComponent(token)}`;
 }
 
@@ -179,7 +179,7 @@ function _verifyRefundReviewToken(token, rowNum, stage) {
   if (!env.refundReviewSecret) throw accessDenied('Review links are not enabled on this server.');
   let payload;
   try {
-    payload = verifyJwt(token, env.refundReviewSecret);
+    payload = verifyLink(token, 'refund', env.refundReviewSecret);
   } catch (e) {
     throw accessDenied('This review link is invalid or has expired.');
   }

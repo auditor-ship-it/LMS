@@ -119,6 +119,8 @@ export const env = {
      session-required /refunds-approval page instead of minting an unusable
      token. */
   refundReviewSecret: process.env.REFUND_REVIEW_SECRET || '',
+  // Filled from Mongo at startup (runtimeSecrets.js) — see utils/linkSigning.js.
+  sharedLinkSecret: '',
 
   /* Off-Lease Stage 4A (Inspection Approval) approver - confirmed
      2026-12-16. Recorded as "approved by" when a decision comes in
