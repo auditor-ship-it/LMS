@@ -156,7 +156,7 @@ export function FinalConfirmationInvoicePage() {
           <div className={inspStyles.tableWrap}>
             <table className={inspStyles.table}>
               <thead>
-                <tr><th>Section</th><th>Item</th><th>Status</th><th>Original Estimate</th><th>Photo</th><th>CEO Amount</th><th>Final Amount</th></tr>
+                <tr><th>Section</th><th>Item</th><th>Status</th><th>Original Estimate</th><th>Photo</th><th>CEO Approval</th><th>Final Amount</th></tr>
               </thead>
               <tbody>
                 {entry.inspection.lines.map((l, i) => (

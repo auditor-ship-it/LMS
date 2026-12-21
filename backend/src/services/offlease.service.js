@@ -7788,14 +7788,14 @@ export async function _buildInspectionReport(row, items, cidPrefix = 'appr-photo
 
   const itemsTable = lines.length ? `
     <table style="border-collapse:collapse;font-family:Arial,sans-serif;width:100%;">
-      <tr>${th('#')}${th('Section')}${th('Item')}${th('Condition')}${th("Sitaram's Estimate")}${th("Akash Sir's Amount")}${th('Final Amount')}${th('Photo')}${th("Sitaram's Remark")}${th("Akash Sir's Remark")}</tr>
-      ${lines.map((l) => `<tr>${td(l.n)}${td(l.section)}${td(l.item)}${td(l.status)}${td(money(l.original))}${td(l.akash === '' ? '<span style="color:#888;">Not changed</span>' : money(l.akash))}${td(l.changed ? `<strong style="color:#b45309;">${money(l.final)}</strong>` : money(l.final))}${tdPhoto(l)}${td(l.inspectorRemark)}${td(l.approverRemark)}</tr>`).join('')}
+      <tr>${th('#')}${th('Section')}${th('Item')}${th('Condition')}${th("Sitaram's Estimate")}${th('CEO Approval')}${th('Final Amount')}${th('Photo')}${th("Sitaram's Remark")}</tr>
+      ${lines.map((l) => `<tr>${td(l.n)}${td(l.section)}${td(l.item)}${td(l.status)}${td(money(l.original))}${td(l.akash === '' ? '<span style="color:#888;">Not changed</span>' : money(l.akash))}${td(l.changed ? `<strong style="color:#b45309;">${money(l.final)}</strong>` : money(l.final))}${tdPhoto(l)}${td(l.inspectorRemark)}</tr>`).join('')}
       <tr>
         <td colspan="4" style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;"><strong>Total</strong></td>
         ${td(`<strong>₹${_olMoney(originalTotal)}</strong>`)}
         ${td('')}
         ${td(`<strong>₹${_olMoney(finalTotal)}</strong>`)}
-        <td colspan="3" style="padding:6px 10px;border:1px solid #ddd;"></td>
+        <td colspan="2" style="padding:6px 10px;border:1px solid #ddd;"></td>
       </tr>
     </table>` : '<p style="font-family:Arial,sans-serif;font-size:13px;">No costed line items were recorded for this container.</p>';
 
