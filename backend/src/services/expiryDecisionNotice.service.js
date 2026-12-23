@@ -14,6 +14,7 @@
 import { sendMail } from './email.service.js';
 import { getSalePersonResolver } from './salesCrmLeads.service.js';
 import { emailForSalePerson } from './salePersonAccess.service.js';
+import { recordReminderOutcome } from './renewalReminderActivity.service.js';
 
 export const EXPIRY_NOTICE_TESTING = true;
 export const EXPIRY_NOTICE_TEST_RECIPIENT = 'auditor@crystalgroup.in';
@@ -69,6 +70,7 @@ export function buildExpiryNotice({ decision, container, clientName, salePersonN
  *   clientEmailsText: the Deployed sheet's "Emails" cell (and/or one typed address)
  */
 export async function sendExpiryDecisionNotice({ decision, container, clientName, clientEmailsText = '', salePersonName = '', fields = [], actedBy = '' }) {
+  await recordReminderOutcome({ container, decision, email: actedBy });
   try {
     let salePerson = salePersonName;
     if (!salePerson && clientName) {

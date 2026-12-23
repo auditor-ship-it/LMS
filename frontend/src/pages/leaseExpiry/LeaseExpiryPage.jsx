@@ -228,12 +228,8 @@ export function LeaseExpiryPage() {
     if (match) {
       autoSelectedRef.current = true;
       setSelectedIdx(match._idx);
-      /* The reminder mail has two buttons (Renew / Off-Lease): open the form
-         that was clicked, with the same rules the detail panel applies —
-         Renew only when due within RENEW_WINDOW_DAYS and not already in progress. */
-      const action = searchParams.get('action');
-      if (action === 'offlease') { setOffLeaseError(''); setOffLeaseItem(match); }
-      else if (action === 'renew' && !match.actionStatus && (match.daysLeft == null || match.daysLeft <= RENEW_WINDOW_DAYS)) openRenew(match);
+      /* The mail's Renew / Off-Lease button only opens this container's panel —
+         the person then clicks Renew or Off-Lease there (request 2026-12-23). */
     }
   }, [rows, searchParams]);
 

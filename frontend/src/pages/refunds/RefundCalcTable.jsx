@@ -25,9 +25,9 @@ export function RefundCalcTable({ entry }) {
   ];
   const cell = { padding: '6px 12px', borderBottom: '1px solid var(--border, #e5e7eb)', fontSize: 13 };
   return (
-    <div style={{ gridColumn: '1 / -1', margin: '12px 0' }}>
-      <div style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.4, fontWeight: 700, color: 'var(--text-3)', marginBottom: 6 }}>Refund calculation</div>
-      <table style={{ borderCollapse: 'collapse', minWidth: 360, maxWidth: 520, width: '100%', textAlign: 'left' }}>
+    <div style={{ gridColumn: '1 / -1', margin: '12px 0', border: '1px solid var(--line, #e5e7eb)', borderRadius: 10, overflow: 'hidden', background: 'var(--surface, #fff)' }}>
+      <div style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4, fontWeight: 700, color: 'var(--text-3)', padding: '9px 12px', background: 'var(--surface-2, #f3f4f6)', borderBottom: '1px solid var(--line, #e5e7eb)' }}>Refund calculation</div>
+      <table style={{ borderCollapse: 'collapse', width: '100%', textAlign: 'left' }}>
         <tbody>
           {rows.map(([op, label, value, bold, strong]) => (
             <tr key={label} style={strong ? { background: 'var(--surface-2, #f3f4f6)' } : undefined}>

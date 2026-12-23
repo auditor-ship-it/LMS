@@ -1413,7 +1413,12 @@ const SD_REFUND_DETAIL_FIELDS = [
      exact same sheet column (refunds.service.js's _mapRow: amountToPay and
      sdAmountToBeRefunded are both safeStr(r[8])) — a confusing duplicate
      display of one number under two labels. Keeping the clearer-named one. */
-  ['Invoice amount', 'invoiceAmount'], ['SD amount to be refunded', 'sdAmountToBeRefunded'],
+  ['Invoice amount (SD amount)', 'invoiceAmount'], ['SD amount to be refunded', 'sdAmountToBeRefunded'],
+  /* Field-wise refund calculation values (explicit request 2026-12-23, "alag
+     alag field wise data bhi show karo"). Blank ones are skipped, so a
+     hand-typed refund shows none of these. */
+  ['Total bills invoice', 'totalBillsInvoice'], ['TDS deducted', 'tdsDeducted'], ['Net payable', 'netPayable'],
+  ['Transport', 'transport'], ['Total invoice received', 'totalInvoiceReceived'], ['Total received', 'totalReceived'],
   ['SD calculation', 'sdCalculation'], ['Payment due date', 'paymentDueDate'], ['Payment type', 'paymentType'],
   ['Payment terms', 'paymentTerms'], ['Department', 'department'], ['Ledger head', 'ledgerHead'],
   ['Bill received by', 'billReceivedBy'],

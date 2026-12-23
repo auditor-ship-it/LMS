@@ -1,4 +1,4 @@
-import { RefundCalcTable } from '../refunds/RefundCalcTable.jsx';
+import { RefundCalcTable, hasRefundCalc } from '../refunds/RefundCalcTable.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { PageHeader, Card, Button, LoadingState, ErrorState } from '../../components/ui/index.js';
@@ -103,7 +103,6 @@ export function RefundReviewPage() {
   };
 
   const stageLabel = STAGE_LABELS[stage] || stage;
-  const docs = entry ? DOC_FIELDS.filter(([key]) => entry[key]) : [];
 
   return (
     <div className={wrapStyles.wrap}>
@@ -151,54 +150,49 @@ export function RefundReviewPage() {
                 </div>
               </div>
 
-              <RefundCalcTable entry={entry} />
+              <div className={hasRefundCalc(entry) ? styles.bodyGrid : undefined}>
+                {/* LEFT — who/what, documents */}
+                <div>
+                  <div className={styles.detailsGrid}>
+                    <div className={refundsStyles.field}><span className={refundsStyles.label}>Vendor</span><span>{entry.vendorName || '—'}</span></div>
+                    <div className={refundsStyles.field}><span className={refundsStyles.label}>Ledger Head</span><span>{entry.ledgerHead || '—'}</span></div>
+                    <div className={refundsStyles.field}><span className={refundsStyles.label}>Department</span><span>{entry.department || '—'}</span></div>
+                    <div className={refundsStyles.field}><span className={refundsStyles.label}>Submitted By</span><span>{entry.userEmail || '—'}</span></div>
+                    <div className={refundsStyles.field}><span className={refundsStyles.label}>Submitted On</span><span>{entry.timestamp || '—'}</span></div>
+                  </div>
 
-              {/* SECONDARY DETAILS — still relevant, but not decision-driving;
-                  a smaller, denser grid than the figures above. */}
-              <div className={refundsStyles.grid3}>
-                <div className={refundsStyles.field}><span className={refundsStyles.label}>Vendor</span><span>{entry.vendorName}</span></div>
-                <div className={refundsStyles.field}><span className={refundsStyles.label}>Ledger Head</span><span>{entry.ledgerHead || '—'}</span></div>
-                <div className={refundsStyles.field}><span className={refundsStyles.label}>Department</span><span>{entry.department}</span></div>
-                <div className={refundsStyles.field}><span className={refundsStyles.label}>Submitted By</span><span>{entry.userEmail}</span></div>
-                <div className={refundsStyles.field}><span className={refundsStyles.label}>Submitted On</span><span>{entry.timestamp || '—'}</span></div>
+                  {/* DOCUMENTS — every document field is listed; one that was not attached shows dashed. */}
+                  <p className={styles.sectionLabel}>Documents</p>
+                  <div className={styles.docsRow}>
+                    {DOC_FIELDS.map(([key, label]) => (entry[key]
+                      ? <a key={key} className={styles.docChip} href={entry[key]} target="_blank" rel="noreferrer">{label}</a>
+                      : <span key={key} className={`${styles.docChip} ${styles.chipMissing}`} title="Not attached">{label} — none</span>))}
+                  </div>
+                </div>
+
+                {/* RIGHT — the refund calculation table */}
+                {hasRefundCalc(entry) && <div><RefundCalcTable entry={entry} /></div>}
               </div>
 
-              {/* DOCUMENTS — one row of chips, blank ones simply absent. */}
-              <p className={styles.sectionLabel}>Documents</p>
-              {docs.length ? (
-                <div className={styles.docsRow}>
-                  {docs.map(([key, label]) => (
-                    <a key={key} className={styles.docChip} href={entry[key]} target="_blank" rel="noreferrer">{label}</a>
-                  ))}
-                </div>
-              ) : (
-                <p className={styles.noDocs}>No documents attached.</p>
-              )}
-
-              {/* PRIOR STAGE(S) — every stage before this one's own decision,
-                  for context: Accounts sees HOD's, CEO sees both HOD's and
-                  Accounts'. */}
+              {/* APPROVALS SO FAR — HOD, and Accounts too once the CEO is deciding. */}
               {stage !== 'hod' && (
                 <>
-                  <p className={styles.sectionLabel}>HOD Decision</p>
-                  <div className={styles.priorStage}>
-                    <div className={refundsStyles.grid3}>
-                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Remarks</span><span>{entry.hodRemarks || '—'}</span></div>
-                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Timestamp</span><span>{entry.hodDate || '—'}</span></div>
+                  <p className={styles.sectionLabel}>Approvals so far</p>
+                  <div className={stage === 'ceo' ? styles.decisionsRow : undefined}>
+                    <div className={styles.priorStage}>
+                      <p className={styles.decisionTitle}>HOD</p>
                       <div className={refundsStyles.field}><span className={refundsStyles.label}>Approver</span><span>{entry.hodApprover || '—'}</span></div>
+                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Timestamp</span><span>{entry.hodDate || '—'}</span></div>
+                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Remarks</span><span>{entry.hodRemarks || '—'}</span></div>
                     </div>
-                  </div>
-                </>
-              )}
-              {stage === 'ceo' && (
-                <>
-                  <p className={styles.sectionLabel}>Accounts Decision</p>
-                  <div className={styles.priorStage}>
-                    <div className={refundsStyles.grid3}>
-                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Remarks</span><span>{entry.accountsRemarks || '—'}</span></div>
-                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Timestamp</span><span>{entry.accountsDate || '—'}</span></div>
-                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Approver</span><span>{entry.accountsApprover || '—'}</span></div>
-                    </div>
+                    {stage === 'ceo' && (
+                      <div className={styles.priorStage}>
+                        <p className={styles.decisionTitle}>Accounts</p>
+                        <div className={refundsStyles.field}><span className={refundsStyles.label}>Approver</span><span>{entry.accountsApprover || '—'}</span></div>
+                        <div className={refundsStyles.field}><span className={refundsStyles.label}>Timestamp</span><span>{entry.accountsDate || '—'}</span></div>
+                        <div className={refundsStyles.field}><span className={refundsStyles.label}>Remarks</span><span>{entry.accountsRemarks || '—'}</span></div>
+                      </div>
+                    )}
                   </div>
                 </>
               )}
