@@ -1,3 +1,4 @@
+import { RefundCalcTable } from './RefundCalcTable.jsx';
 import { useState } from 'react';
 import { PageHeader, Card, Button, DataGrid } from '../../components/ui/index.js';
 import { useAsync } from '../../hooks/useAsync.js';
@@ -168,6 +169,7 @@ export function RefundsApprovalPage() {
                       <div className={styles.field}><span className={styles.label}>Vendor</span><span>{reviewRow.vendorName}</span></div>
                       <div className={styles.field}><span className={styles.label}>SD Amount</span><span>{reviewRow.invoiceAmount}</span></div>
                       <div className={styles.field}><span className={styles.label}>SD Amount to be Refunded</span><span>{reviewRow.amountToPay}</span></div>
+                      <RefundCalcTable entry={reviewRow} />
                       <div className={styles.field}><span className={styles.label}>Payment Due Date</span><span>{reviewRow.paymentDueDate || '—'}</span></div>
                       <div className={styles.field}><span className={styles.label}>Ledger Head</span><span>{reviewRow.ledgerHead || '—'}</span></div>
                       <div className={styles.field}><span className={styles.label}>Department</span><span>{reviewRow.department}</span></div>

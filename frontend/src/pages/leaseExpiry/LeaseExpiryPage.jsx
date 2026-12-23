@@ -120,7 +120,10 @@ function ColHeader({ label, tone }) {
  * date. Backed by GET /expiry?filter=pending — `band`/`daysLeft` are
  * pre-computed server-side. Row actions post to /expiry/action with the
  * container number (row[0]) as the identifier, matching the main app.
- */
+ */
+/** Renew is offered (and the reminder mail goes out) this many days before expiry. Was 15; 30 from 2026-12-22. */
+const RENEW_WINDOW_DAYS = 30;
+
 export function LeaseExpiryPage() {
   const { data, loading, error, reload, setData } = useAsync(() => fetchExpiryList(), []);
   // Renew & Document reads the same Deployed-sheet columns this page's
@@ -225,6 +228,12 @@ export function LeaseExpiryPage() {
     if (match) {
       autoSelectedRef.current = true;
       setSelectedIdx(match._idx);
+      /* The reminder mail has two buttons (Renew / Off-Lease): open the form
+         that was clicked, with the same rules the detail panel applies —
+         Renew only when due within RENEW_WINDOW_DAYS and not already in progress. */
+      const action = searchParams.get('action');
+      if (action === 'offlease') { setOffLeaseError(''); setOffLeaseItem(match); }
+      else if (action === 'renew' && !match.actionStatus && (match.daysLeft == null || match.daysLeft <= RENEW_WINDOW_DAYS)) openRenew(match);
     }
   }, [rows, searchParams]);
 
@@ -977,7 +986,7 @@ function LeaseExpiryDetail({ item, headers, visibleColIdx, total, canAct, onBack
   // fifth. `daysLeft == null` (neither date on record) still shows it —
   // nothing to compute a window from, so the old "always available" default
   // applies rather than hiding it with no way back.
-  const dueSoon = item.daysLeft == null || item.daysLeft <= 15;
+  const dueSoon = item.daysLeft == null || item.daysLeft <= RENEW_WINDOW_DAYS;
 
   return (
     <div>
@@ -1052,7 +1061,7 @@ function LeaseExpiryDetail({ item, headers, visibleColIdx, total, canAct, onBack
               <div className={styles.footerNote}>
                 {inProgress && <FooterNote icon="check-circle" text="Sent for renewal — continue from Renew & Document" />}
                 {!inProgress && !dueSoon && (
-                  <FooterNote icon="clock" text={`Not due yet — Renew reappears within 15 days of expiry (${formatDays(item.daysLeft)} left)`} />
+                  <FooterNote icon="clock" text={`Not due yet — Renew reappears within ${RENEW_WINDOW_DAYS} days of expiry (${formatDays(item.daysLeft)} left)`} />
                 )}
               </div>
               <div className={styles.actionsCell}>

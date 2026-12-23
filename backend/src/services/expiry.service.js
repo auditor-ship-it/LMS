@@ -57,6 +57,7 @@ import { normKey as _normKey, splitContainers as _splitContainers } from '../uti
 import { salePersonScopeFor, matchesSalePersonScope, canonicalSalePersonName, emailForSalePerson } from './salePersonAccess.service.js';
 import { getSalePersonResolver } from './salesCrmLeads.service.js';
 import { sendMail } from './email.service.js';
+import { sendExpiryDecisionNotice } from './expiryDecisionNotice.service.js';
 import { addPoAgreementHistoryEntry, getPoAgreementHistoryByContainer } from './poAgreementHistory.service.js';
 
 /* =============================================
@@ -658,6 +659,7 @@ export async function getExpiryDataByFilter(filterType, user) {
       actionDate: safeStr(vVal),
       actionStatus: safeStr(wVal),
       remark: expiryRemarkCol >= 0 ? safeStr(row[expiryRemarkCol]) : '',
+      salePerson,
       _rowNum: ri + 2
     };
     // Raw Agreement/PO dates, as plain "YYYY-MM-DD" (local calendar date,
@@ -1970,6 +1972,12 @@ export async function completeDocStage(containerNo, renewedDate, validTill, sign
           submittedBy
         });
       } catch (e) { console.error('[RENEWAL-APPROVAL-EMAIL]', e.message); }
+      const emailsCol = findHeaderCol(hdrs0, 'emails');
+      await _sendRenewDecisionNotice({
+        container: containerNo, clientName: _deployedClientName(hdrs0, matchedRow),
+        clientEmailsText: emailsCol >= 0 ? safeStr(matchedRow[emailsCol]) : '',
+        renewedDate, validTill, poNo, poValidity, billingCycle, submittedBy
+      });
     }
 
     return 'Submitted for approval — awaiting Pushpa Shetty';
@@ -2120,6 +2128,11 @@ export async function completeDocStageFast(containerNo, renewedDate, validTill, 
       submittedBy
     });
   } catch (e) { console.error('[RENEWAL-APPROVAL-EMAIL]', e.message); }
+  await _sendRenewDecisionNotice({
+    container: containerNo, clientName: safeStr(found.row[1]),
+    clientEmailsText: safeStr(found.row[38]), // "Emails" — same fixed-layout assumption as the rest of this Fast path
+    renewedDate, validTill, poNo, poValidity, billingCycle, submittedBy
+  });
 
   await enqueueSheetReplay('expiry.completeDocStage', [containerNo, renewedDate, validTill, signedCopyUrl, remarks, userEmail, poNo, poFileUrl, billingCycle, callerEmail, poValidity, resolvedRow, poValue, true, agreementValue, poRenewDate, otherFileUrl, true], { actor: callerEmail });
 
@@ -2571,6 +2584,21 @@ async function _autoLogRenewalHistory({ containerNo, clientName, approverEmail, 
 /** Vertical table, same convention as offlease.service.js's
  *  _sendOffLeaseNotification — one row per RENEWAL_LOG_HEADERS column,
  *  values exactly as just appended above. */
+/** Notice to client / sale person / Pushpa / CRM that a container was moved to Renew. */
+async function _sendRenewDecisionNotice(i) {
+  await sendExpiryDecisionNotice({
+    decision: 'Renew', container: i.container, clientName: i.clientName, clientEmailsText: i.clientEmailsText,
+    actedBy: i.submittedBy,
+    fields: [
+      ['Renewed Date', fmtCellDate(i.renewedDate)],
+      ['Agreement Valid Till', fmtCellDate(i.validTill)],
+      ['PO No', i.poNo || ''],
+      ['PO Valid Date', i.poValidity ? fmtCellDate(i.poValidity) : ''],
+      ['Billing Cycle', i.billingCycle || '']
+    ]
+  });
+}
+
 async function _sendRenewalNotification(stamp, info) {
   const fields = [
     ['Timestamp', stamp],

@@ -83,8 +83,33 @@ export const REFUNDS_HEADERS = [
    * so the bill is traceable without re-looking the container up. Blank for
    * refunds raised from the standalone SD Refunds page, which has no
    * container context to pull these from. */
-  'Client Name', 'Off-Lease ID'
+  'Client Name', 'Off-Lease ID',
+  // 40/41 are written by Off-Lease Stage 8 (offlease.service.js) and were
+  // already on the live sheet; listed so the calculation columns land after them.
+  'VR NO', 'UTR',
+  /* Added 2026-12-23, explicit request: the Stage 6 refund calculation.
+   * Net Payable = Total Bills Invoice - TDS Deducted;
+   * Total Received = SD Amount + Transport + Total Invoice Received;
+   * Refund (the existing 'SD Amount to be Refunded') = Total Received - Net Payable. */
+  'Total Bills Invoice', 'TDS Deducted', 'Net Payable', 'Transport', 'Total Invoice Received', 'Total Received'
 ];
+const CALC_COL = 42; // first of the six calculation columns above
+
+/** Server-side twin of frontend utils/refundCalc.js. Returns null when none of
+ *  the four inputs was sent (a plain, hand-typed refund — the old behaviour). */
+export function computeRefundBreakdown(payload) {
+  const raw = (k) => safeStr(payload?.[k]).replace(/,/g, '').trim();
+  const keys = ['totalBillsInvoice', 'tdsDeducted', 'transport', 'totalInvoiceReceived'];
+  if (!keys.some((k) => raw(k) !== '')) return null;
+  const n = (v) => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const bills = n(raw('totalBillsInvoice')); const tds = n(raw('tdsDeducted'));
+  const transport = n(raw('transport')); const received = n(raw('totalInvoiceReceived'));
+  const sd = n(raw('invoiceAmount'));
+  const netPayable = r2(bills - tds);
+  const totalReceived = r2(sd + transport + received);
+  return { bills, tds, transport, received, netPayable, totalReceived, refund: r2(totalReceived - netPayable) };
+}
 const CONTAINER_NO_COL = 37;
 const CLIENT_NAME_COL = 38;
 const OFFLEASE_ID_COL = 39;
@@ -283,6 +308,8 @@ function _mapRow(r, rowNum) {
     containerNo: safeStr(r[CONTAINER_NO_COL]),
     clientName: safeStr(r[CLIENT_NAME_COL]),
     offLeaseId: safeStr(r[OFFLEASE_ID_COL]),
+    totalBillsInvoice: safeStr(r[CALC_COL]), tdsDeducted: safeStr(r[CALC_COL + 1]), netPayable: safeStr(r[CALC_COL + 2]),
+    transport: safeStr(r[CALC_COL + 3]), totalInvoiceReceived: safeStr(r[CALC_COL + 4]), totalReceived: safeStr(r[CALC_COL + 5]),
     currentStage,
     hodStatus, hodRemarks: safeStr(r[STAGES.hod.remarksCol]), hodDate: safeStr(r[STAGES.hod.dateCol]), hodApprover: safeStr(r[STAGES.hod.approverCol]), hodReviewLink: safeStr(r[STAGES.hod.reviewLinkCol]),
     ceoStatus, ceoRemarks: safeStr(r[STAGES.ceo.remarksCol]), ceoDate: safeStr(r[STAGES.ceo.dateCol]), ceoApprover: safeStr(r[STAGES.ceo.approverCol]), ceoReviewLink: safeStr(r[STAGES.ceo.reviewLinkCol]),
@@ -487,6 +514,17 @@ export async function addRefundEntryFast(payload, userEmail) {
   if (!department) throw new AppError('Department is required');
   if (!containerNo) throw new AppError('Container No is required');
 
+  /* Refund calculation (2026-12-23): when the four calculation inputs were sent,
+   * the server recomputes and refuses an Amount to Pay that does not match, so a
+   * stale or hand-edited client can never save a refund the formula disagrees with. */
+  const breakdown = computeRefundBreakdown(payload);
+  if (breakdown) {
+    if (breakdown.refund < 0) throw new AppError('The refund works out negative — check the amounts.');
+    if (Math.abs(breakdown.refund - Number(amountToPay.replace(/,/g, ''))) > 0.009) {
+      throw new AppError(`SD Amount to be Refunded must equal Total Received - Net Payable (${breakdown.refund}).`);
+    }
+  }
+
   /* Explicit request 2026-12-02 ("stage 6 fill and SD Amount to be Refunded
    * its 0 then all stge skipped and direct stage 8 and done mai rahega
    * samjhe"): a ₹0 refund has nothing for HOD, Accounts or CEO to actually
@@ -550,7 +588,11 @@ export async function addRefundEntryFast(payload, userEmail) {
     '', '', '',
     containerNo,
     safeStr(payload.clientName).trim(),
-    safeStr(payload.offLeaseId).trim()
+    safeStr(payload.offLeaseId).trim(),
+    '', '', // VR NO, UTR — filled in by Off-Lease Stage 8
+    ...(breakdown
+      ? [breakdown.bills, breakdown.tds, breakdown.netPayable, breakdown.transport, breakdown.received, breakdown.totalReceived].map(String)
+      : ['', '', '', '', '', ''])
   ];
 
   await appendMongoMirrorRow(REFUNDS_SHEET, row);
@@ -1124,6 +1166,7 @@ async function _sendRefundStageEmail(kind, stage, row, rowNum, extra = {}) {
     ['Department', entry.department],
     ['Ledger Head', entry.ledgerHead || '-'],
     ['SD Amount to be Refunded', entry.sdAmountToBeRefunded || '-'],
+    ...(entry.totalBillsInvoice ? [['Total Bills Invoice', entry.totalBillsInvoice], ['TDS Deducted', entry.tdsDeducted || '0'], ['Net Payable', entry.netPayable], ['Transport', entry.transport || '0'], ['Total Invoice Received', entry.totalInvoiceReceived || '0'], ['Total Received', entry.totalReceived]] : []),
     ['SD Calculation', entry.sdCalculation || '-'],
     ['Cancelled Cheque', entry.cancelledChequeUrl || '-'],
     ['Client Email Confirmation', entry.clientEmailConfirmationUrl || '-'],

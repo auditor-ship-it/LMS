@@ -83,6 +83,7 @@ import { signLink, verifyLink } from '../utils/linkSigning.js';
 import { checkActionPermission, userHasAction } from './permissions.service.js';
 import { isOutboxReplay } from '../utils/replayContext.js';
 import { sendMail } from './email.service.js';
+import { sendExpiryDecisionNotice } from './expiryDecisionNotice.service.js';
 import { extractFileId, downloadFromDrive, uploadToDrive } from './googleDrive.service.js';
 import { runAutoApproval } from './approve.service.js';
 import { getCollection } from './mongo.service.js';
@@ -760,14 +761,15 @@ function _fcRowIsPi(r) { return r?.key === 'repairEstimate' && safeStr(r?.client
 function _fcRowIsTax(r) { return r?.key === 'repairEstimate' && safeStr(r?.clientApproval).trim() === 'Yes'; }
 
 /** What still stops this container moving on to Stage 5: every ticked PI row
- *  needs Payment Received = Yes; every ticked Tax row needs its invoice
- *  uploaded. Rows nobody ticked never block. */
+ *  and every ticked Tax row needs its invoice
+ *  uploaded (Payment Received was dropped 2026-12-23). Rows nobody ticked never block. */
 export function finalConfirmationInvoiceBlockers(table) {
   const out = [];
   for (const r of Array.isArray(table) ? table : []) {
     if (!r || !r.invoiceRaised) continue;
-    if (_fcRowIsPi(r) && safeStr(r.paymentReceived).trim() !== 'Yes') out.push(`${r.label}: PI payment not received yet`);
-    else if (_fcRowIsTax(r) && !safeStr(r.invoiceFileUrl).trim()) out.push(`${r.label}: Tax Invoice not uploaded yet`);
+    /* Payment Received removed 2026-12-23 (explicit request) — a PI and a Tax
+       Invoice are both released by the uploaded file. */
+    if ((_fcRowIsPi(r) || _fcRowIsTax(r)) && !safeStr(r.invoiceFileUrl).trim()) out.push(`${r.label}: ${_fcRowIsPi(r) ? 'PI' : 'Tax Invoice'} not uploaded yet`);
   }
   return out;
 }
@@ -796,7 +798,10 @@ async function _checkFinalConfirmationTablePermission(userEmail) {
    OL_FC_INVOICE_EMAIL_TESTING to false. */
 const OL_FC_INVOICE_EMAIL_TESTING = true;
 const OL_FC_INVOICE_TEST_RECIPIENT = 'auditor@crystalgroup.in';
-const OL_FC_INVOICE_LIVE_TO = [];
+/* Explicit request 2026-12-23: the PI / Tax Invoice request goes to Accounts with
+   Shivani in CC. Address typed by the user as "acctp@" — confirm before go-live. */
+const OL_FC_INVOICE_LIVE_TO = ['acctp@crystalgroup.in'];
+const OL_FC_INVOICE_LIVE_CC = ['shivani.dhall@crystalgroup.in'];
 const OL_FC_RECORD_URL = 'https://lease.crystalgrp.xyz/off-lease/record';
 
 function _escHtml(v) { return safeStr(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
@@ -1015,7 +1020,7 @@ async function _notifyAccountsInvoiceTicked(row, containerNo, knownRow, oldTable
     const html = `<div style="font-family:Arial,sans-serif;font-size:13px;">
       <p>Please <strong>create the ${[...kinds].join(' / ')}</strong> for <strong>${_escHtml(containerNo)}</strong> (${_escHtml(clientName)} · ${_escHtml(leaseId)}):</p>
       <ul>${requestLines.map((l) => `<li>${_escHtml(l)}</li>`).join('')}</ul>
-      <p>Upload it on the Stage 4.5 page${fresh.some(_fcRowIsPi) ? ' and record <em>Payment Received</em> once the money arrives' : ''}:
+      <p>Upload it on the Stage 4.5 page:
          <a href="${link}">Open ${_escHtml(containerNo)}</a></p>
       ${amountsTable}
       <h4 style="margin:16px 0 6px;">Inspection report</h4>
@@ -1027,7 +1032,7 @@ async function _notifyAccountsInvoiceTicked(row, containerNo, knownRow, oldTable
       'Please create:', ...requestLines, '',
       `Estimate total ₹${_olMoney(originalTotal)} · final approved total ₹${_olMoney(finalTotal)}`,
       'The full inspection report (per-line amounts and photos) is in the HTML version of this email.', '',
-      `Upload on the Stage 4.5 page${fresh.some(_fcRowIsPi) ? ' and record Payment Received' : ''}:`, link
+      'Upload on the Stage 4.5 page:', link
     ].join('\n');
 
     const liveTo = OL_FC_INVOICE_LIVE_TO.join(',');
@@ -1036,8 +1041,9 @@ async function _notifyAccountsInvoiceTicked(row, containerNo, knownRow, oldTable
        be read from the result, or a failed or stubbed send is recorded as "Sent". */
     const sent = await sendMail({
       to,
+      cc: OL_FC_INVOICE_EMAIL_TESTING ? undefined : OL_FC_INVOICE_LIVE_CC.join(','),
       subject: OL_FC_INVOICE_EMAIL_TESTING ? `[TEST] ${subject}` : subject,
-      body: OL_FC_INVOICE_EMAIL_TESTING ? `*** TEST MODE — would go to ${liveTo || '(Accounts address not set)'} ***\n\n${body}` : body,
+      body: OL_FC_INVOICE_EMAIL_TESTING ? `*** TEST MODE — would go to ${liveTo || '(Accounts address not set)'}, CC ${OL_FC_INVOICE_LIVE_CC.join(', ')} ***\n\n${body}` : body,
       html,
       attachments
     });
@@ -2249,6 +2255,7 @@ async function _lookupDeployedForOffLease(containerNo, preFetched, targetRow, cl
     else if (hdr.indexOf('deployed') !== -1 && hdr.indexOf('date') !== -1 && colMap.deployedDate === undefined) colMap.deployedDate = h;
     else if ((hdr.indexOf('valid') !== -1 || hdr.indexOf('agreement') !== -1) && (hdr.indexOf('upto') !== -1 || hdr.indexOf('till') !== -1 || hdr.indexOf('date') !== -1) && colMap.validUpto === undefined) colMap.validUpto = h;
     else if (hdr.indexOf('rate') !== -1 && colMap.rate === undefined) colMap.rate = h;
+    else if (hdr === 'emails' && colMap.emails === undefined) colMap.emails = h; // client addresses, for the Off-Lease decision notice
   }
   if (colMap.container === undefined) colMap.container = 0;
   if (colMap.clientName === undefined) colMap.clientName = 0;
@@ -2574,6 +2581,20 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
   } catch (e) {
     console.error('[OL-ADD-CREATED-EMAIL]', e?.message || e);
   }
+  await sendExpiryDecisionNotice({
+    decision: 'Off-Lease', container: containerNo, clientName: safeStr(mirrorRow[5]),
+    // Emails typed in the Off-Lease form, plus the Deployed sheet's own "Emails" cell.
+    clientEmailsText: [clientEmail, safeStr(found[colMap.emails])].filter(Boolean).join('; '),
+    actedBy: userEmail,
+    fields: [
+      ['Location', safeStr(mirrorRow[6])],
+      ['Valid Upto', safeStr(mirrorRow[8])],
+      ['OL Intimation Date', safeStr(mirrorRow[10])],
+      ['Person Name', person],
+      ['Remarks', rmk],
+      ['Email Confirmation', emailConfirmation]
+    ]
+  });
 
   /* Explicit request 2026-11-16 ("location change click check box agar yah
      click karuga tabhi new lease navigatio add karo"): the OLD Deployed row

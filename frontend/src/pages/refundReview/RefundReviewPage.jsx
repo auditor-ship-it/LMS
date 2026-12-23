@@ -1,3 +1,4 @@
+import { RefundCalcTable } from '../refunds/RefundCalcTable.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { PageHeader, Card, Button, LoadingState, ErrorState } from '../../components/ui/index.js';
@@ -149,6 +150,8 @@ export function RefundReviewPage() {
                   <span className={styles.figureValue}>{entry.paymentDueDate || '—'}</span>
                 </div>
               </div>
+
+              <RefundCalcTable entry={entry} />
 
               {/* SECONDARY DETAILS — still relevant, but not decision-driving;
                   a smaller, denser grid than the figures above. */}

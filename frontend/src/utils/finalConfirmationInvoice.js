@@ -9,8 +9,7 @@ export function invoiceBlockers(table) {
   const out = [];
   for (const r of Array.isArray(table) ? table : []) {
     if (!r || !r.invoiceRaised) continue;
-    if (isPiRow(r) && String(r.paymentReceived || '').trim() !== 'Yes') out.push(`${r.label}: PI payment not received yet`);
-    else if (isTaxRow(r) && !String(r.invoiceFileUrl || '').trim()) out.push(`${r.label}: Tax Invoice not uploaded yet`);
+    if ((isPiRow(r) || isTaxRow(r)) && !String(r.invoiceFileUrl || '').trim()) out.push(`${r.label}: ${isPiRow(r) ? 'PI' : 'Tax Invoice'} not uploaded yet`);
   }
   return out;
 }

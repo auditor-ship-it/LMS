@@ -180,9 +180,13 @@ export function registerCronJobs() {
   // comment (not deleted) so this can be re-enabled later at a sane
   // cadence once the feature itself is revisited — see
   // renewalReminderDigest.service.js for what it would send.
-  // cron.schedule('*/5 * * * *', safeRun('renewalReminderDigest', () => sendRenewalReminderDigest()));
+  /* RE-ENABLED 2026-12-22 (request: expired Agreement/PO go out by mail with
+     Renew and Off-Lease buttons) at ONE mail a day, 9:15 AM, not the old
+     every-5-minutes testing cadence that was stopped above. Goes to the
+     auditor only (TO_RECIPIENTS in renewalReminderDigest.service.js). */
+  cron.schedule('15 9 * * *', safeRun('renewalReminderDigest', () => sendRenewalReminderDigest()));
 
-  logger.info('[CRON] registered: runAutoApproval + copyApprovedData (hourly), leaseExpiryDigest (daily 9:00 AM), offLeaseStageDigest (daily 10:00 AM & 5:00 PM), deployedSheetSnapshot (daily 9:05 AM), expireOldHolds (daily 9:10 AM), monthlyRenewOffLeaseReport (1st of month, 6:00 AM), poAgreementDigest (25th of month, 9:00 AM), deployedSummaryDigest (25th-2nd daily, 10:00 AM), renewalReminderDigest (STOPPED 2026-10-30, was every 5 min testing cadence)');
+  logger.info('[CRON] registered: runAutoApproval + copyApprovedData (hourly), leaseExpiryDigest (daily 9:00 AM), offLeaseStageDigest (daily 10:00 AM & 5:00 PM), deployedSheetSnapshot (daily 9:05 AM), expireOldHolds (daily 9:10 AM), monthlyRenewOffLeaseReport (1st of month, 6:00 AM), poAgreementDigest (25th of month, 9:00 AM), deployedSummaryDigest (25th-2nd daily, 10:00 AM), renewalReminderDigest (daily 9:15 AM, auditor only)');
 }
 
 /**
