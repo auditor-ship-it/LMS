@@ -3,6 +3,8 @@ import { Button, FileUpload } from '../../components/ui/index.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
 import { uploadStageFile } from '../../services/upload.service.js';
 import { submitRefund } from '../../services/refunds.service.js';
+import { RefundCalcFields } from './RefundCalcFields.jsx';
+import { calcRefund, calcError, emptyCalcInputs } from '../../utils/refundCalc.js';
 import styles from './RefundsPage.module.css';
 
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.gif,.xls,.xlsx';
@@ -60,7 +62,7 @@ export function makeEmptyForm(containerNo = '', vendorName = '', invoiceAmount =
   return {
     containerNo,
     vendorName,
-    invoiceAmount, amountToPay: '', paymentDueDate: addDays(todayStr(), 7),
+    invoiceAmount, amountToPay: '', ...emptyCalcInputs(), paymentDueDate: addDays(todayStr(), 7),
     cancelledChequeFile: null, clientEmailConfirmationFile: null, clientLedgerFile: null,
     invoiceFile: null, piFile: null
   };
@@ -95,6 +97,8 @@ export function RefundSubmitForm({ onSubmitted, lockedContainerNo, lockedClientN
         vendorName: defaultData.vendorName || '',
         invoiceAmount: defaultData.invoiceAmount || '',
         amountToPay: defaultData.amountToPay || '',
+        totalBillsInvoice: defaultData.totalBillsInvoice || '', tdsDeducted: defaultData.tdsDeducted || '',
+        transport: defaultData.transport || '', totalInvoiceReceived: defaultData.totalInvoiceReceived || '',
         paymentDueDate: defaultData.paymentDueDate || addDays(todayStr(), 7),
         cancelledChequeFile: null, clientEmailConfirmationFile: null, clientLedgerFile: null,
         invoiceFile: null, piFile: null
@@ -106,6 +110,12 @@ export function RefundSubmitForm({ onSubmitted, lockedContainerNo, lockedClientN
   const [submitOk, setSubmitOk] = useState(false);
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
+  /* Once any of the four calculation inputs is filled the refund is calculated
+     (Net Payable / Total Received / Refund — utils/refundCalc.js) and the
+     typed field locks; until then it is typed by hand, as before. */
+  const calcValues = { ...form, sdAmount: form.invoiceAmount };
+  const calc = calcRefund(calcValues);
+  const refundValue = calc.active ? String(calc.refund) : form.amountToPay;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -123,11 +133,13 @@ export function RefundSubmitForm({ onSubmitted, lockedContainerNo, lockedClientN
     if (!form.containerNo.trim()) missing.push('Container No');
     if (!form.vendorName.trim()) missing.push('Vendor Name');
     if (!form.invoiceAmount.trim()) missing.push('SD Amount');
-    if (!form.amountToPay.trim()) missing.push('SD Amount to be Refunded');
+    if (!refundValue.trim()) missing.push('SD Amount to be Refunded');
     if (missing.length) {
       setSubmitError(`Please fill in: ${missing.join(', ')}.`);
       return;
     }
+    const ce = calcError(calcValues);
+    if (ce) { setSubmitError(ce); return; }
 
     setSubmitting(true);
     setSubmitError('');
@@ -145,7 +157,8 @@ export function RefundSubmitForm({ onSubmitted, lockedContainerNo, lockedClientN
         offLeaseId: lockedOffLeaseId || '',
         vendorName: form.vendorName,
         invoiceAmount: form.invoiceAmount,
-        amountToPay: form.amountToPay,
+        amountToPay: refundValue,
+        ...(calc.active ? { totalBillsInvoice: form.totalBillsInvoice, tdsDeducted: form.tdsDeducted, transport: form.transport, totalInvoiceReceived: form.totalInvoiceReceived } : {}),
         paymentDueDate: form.paymentDueDate,
         ledgerHead: FIXED_LEDGER_HEAD,
         department: FIXED_DEPARTMENT,
@@ -186,9 +199,12 @@ export function RefundSubmitForm({ onSubmitted, lockedContainerNo, lockedClientN
         </label>
         <label className={styles.field}>
           <span className={styles.label}>SD Amount to be Refunded *</span>
-          <input type="number" step="0.01" value={form.amountToPay} onChange={set('amountToPay')} onWheel={(e) => e.target.blur()} required />
+          <input type="number" step="0.01" value={refundValue} onChange={set('amountToPay')} onWheel={(e) => e.target.blur()} readOnly={calc.active} required />
+          {calc.active && <span className={styles.hint}>Calculated: Total Received − Net Payable</span>}
         </label>
       </div>
+
+      <RefundCalcFields values={calcValues} onChange={(k, v) => setForm((f) => ({ ...f, [k]: v }))} />
 
       <div className={styles.grid3}>
         <label className={styles.field}>

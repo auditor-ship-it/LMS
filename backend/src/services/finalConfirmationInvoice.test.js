@@ -7,17 +7,17 @@ const row = (o) => ({ key: 'repairEstimate', label: 'Repair Estimate (Inspection
 test('FCI-1 nothing ticked never blocks', () => {
   assert.deepEqual(finalConfirmationInvoiceBlockers([row({ clientApproval: 'No' }), row({ clientApproval: 'Yes' })]), []);
 });
-test('FCI-2 ticked PI blocks until Payment Received = Yes', () => {
+test('FCI-2 ticked PI blocks until the PI is uploaded', () => {
   assert.equal(finalConfirmationInvoiceBlockers([row({ clientApproval: 'No', invoiceRaised: true })]).length, 1);
-  assert.equal(finalConfirmationInvoiceBlockers([row({ clientApproval: 'No', invoiceRaised: true, paymentReceived: 'No' })]).length, 1);
-  assert.equal(finalConfirmationInvoiceBlockers([row({ clientApproval: 'No', invoiceRaised: true, paymentReceived: 'Yes' })]).length, 0);
+  assert.equal(finalConfirmationInvoiceBlockers([row({ clientApproval: 'No', invoiceRaised: true, paymentReceived: 'Yes' })]).length, 1);
+  assert.equal(finalConfirmationInvoiceBlockers([row({ clientApproval: 'No', invoiceRaised: true, invoiceFileUrl: 'https://x/y' })]).length, 0);
 });
 test('FCI-3 ticked Tax blocks until the invoice is uploaded; payment is not asked', () => {
   assert.equal(finalConfirmationInvoiceBlockers([row({ clientApproval: 'Yes', invoiceRaised: true })]).length, 1);
   assert.equal(finalConfirmationInvoiceBlockers([row({ clientApproval: 'Yes', invoiceRaised: true, invoiceFileUrl: 'https://x/y' })]).length, 0);
 });
-test('FCI-4 a PI row is not released by an uploaded file alone', () => {
-  assert.equal(finalConfirmationInvoiceBlockers([row({ clientApproval: 'No', invoiceRaised: true, invoiceFileUrl: 'https://x/y' })]).length, 1);
+test('FCI-4 a PI row is not released by a Payment Received flag alone', () => {
+  assert.equal(finalConfirmationInvoiceBlockers([row({ clientApproval: 'No', invoiceRaised: true, paymentReceived: 'Yes' })]).length, 1);
 });
 test('FCI-5 bad input is safe', () => {
   assert.deepEqual(finalConfirmationInvoiceBlockers(null), []);

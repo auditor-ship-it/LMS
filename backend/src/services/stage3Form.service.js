@@ -221,12 +221,23 @@ export function pickGateFormForClient(rows, clientName, sinceMs) {
     })
     : rows;
   if (!eligible.length) return null;
+  /* Gate-IN rows win over everything else in the pool (fixed 2026-12-23).
+     TRIU6617353 (Zenfold, deployed 10-08-2026) stayed stuck at Gate In although
+     its Gate-In form was filed on 23-10-2026: the client-name match below picked
+     the 10-08-2026 Gate-OUT row ("ZENFOLD HYD" — the deployment event itself,
+     which sits on the Deployed Date boundary), and the later Gate-In rows carried
+     a different/blank customer. Every caller reads the result with isGatedIn(), so
+     an Outward row can only ever make it wrong when an Inward one exists. With no
+     Inward row at all the pool is unchanged (the Gate-Out lookup passes only
+     outward rows and is unaffected). */
+  const inward = eligible.filter((r) => safeStr(r.status).trim().toLowerCase() === INWARD_STATUS);
+  const pool = inward.length ? inward : eligible;
   if (clientName) {
-    for (let i = eligible.length - 1; i >= 0; i--) {
-      if (clientMatches(eligible[i].customer, clientName)) return eligible[i];
+    for (let i = pool.length - 1; i >= 0; i--) {
+      if (clientMatches(pool[i].customer, clientName)) return pool[i];
     }
   }
-  return eligible[eligible.length - 1];
+  return pool[pool.length - 1];
 }
 
 /** Re-reads the Stage 3 form log and refreshes its cache, regardless of TTL.

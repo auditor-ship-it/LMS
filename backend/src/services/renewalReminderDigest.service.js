@@ -2,7 +2,7 @@
  * AGREEMENT/PO RENEWAL REMINDER DIGEST
  *
  * Explicit request 2026-10-29: an automated reminder for every deployed
- * container whose Agreement or PO is within 15 days of expiry or already
+ * container whose Agreement or PO is within 30 days of expiry or already
  * overdue. Table listing each qualifying container's No, Client Name,
  * Location, Order No, the relevant date and its overdue/due-soon status,
  * plus a single per-row "Open" link — see renewalReminderLink.service.js
@@ -54,7 +54,7 @@ import { logger } from '../utils/logger.js';
 
 const TO_RECIPIENTS = ['auditor@crystalgroup.in'];
 
-const DUE_SOON_DAYS = 15;
+const DUE_SOON_DAYS = 30; // was 15 until 2026-12-22 (request: mails from 30 days before expiry)
 const APP_ORIGIN = 'https://lease.crystalgrp.xyz';
 const LEASE_EXPIRY_URL = `${APP_ORIGIN}/lease-expiry`;
 
@@ -71,6 +71,25 @@ function formatDisplayDate(dateStr) {
   if (!dateStr) return '';
   const [y, m, d] = dateStr.split('-');
   return `${d}-${m}-${y}`;
+}
+
+/** A container is listed only when EVERY date it has is overdue or due within
+ *  `windowDays`. If the Agreement is expiring but the PO is still safe (or the
+ *  other way round) it stays off the list — request 2026-12-22. A blank date
+ *  (no PO, or no Agreement) is not "safe", so it does not keep a container off. */
+/** One status line per date the container has, each judged on its own —
+ *  a recently expired Agreement is not hidden behind a long-expired PO. */
+function statusLines(r) {
+  return [
+    r.agrDays !== null ? { label: 'Agreement', days: r.agrDays } : null,
+    r.poDays !== null ? { label: 'PO', days: r.poDays } : null
+  ].filter(Boolean).map((l) => ({ ...l, text: `${l.label}: ${statusLabel(l.days)}` }));
+}
+const statusHtml = (r) => statusLines(r).map((l) => `<span style="${l.days < 0 ? 'color:#c0392b;font-weight:bold;' : ''}">${l.text}</span>`).join('<br>');
+
+export function qualifiesForReminder(agrDays, poDays, windowDays) {
+  const known = [agrDays, poDays].filter((d) => d !== null);
+  return known.length > 0 && Math.max(...known) <= windowDays;
 }
 
 function statusLabel(days) {
@@ -102,23 +121,26 @@ export async function sendRenewalReminderDigest() {
 
     const agrDays = daysUntil(item.agreementDate, today);
     const poDays = daysUntil(item.poDate, today);
+    if (!qualifiesForReminder(agrDays, poDays, DUE_SOON_DAYS)) continue;
     const candidateDays = [agrDays, poDays].filter((d) => d !== null);
-    if (!candidateDays.length) continue;
 
     // Whichever of the two dates is more urgent (smaller days-until) is the
     // one shown — a container with both due just shows its nearer one.
     const minDays = Math.min(...candidateDays);
-    if (minDays > DUE_SOON_DAYS) continue;
     const dateStr = agrDays === minDays ? item.agreementDate : item.poDate;
     const dateLabel = agrDays === minDays ? 'Agreement' : 'PO';
 
     const link = mintRenewalReminderLink({ container, row: item._rowNum }) || LEASE_EXPIRY_URL;
+    const renewLink = mintRenewalReminderLink({ container, row: item._rowNum, action: 'renew' }) || LEASE_EXPIRY_URL;
+    const offLeaseLink = mintRenewalReminderLink({ container, row: item._rowNum, action: 'offlease' }) || LEASE_EXPIRY_URL;
 
     rows.push({
       container, clientName: String(item.row[2] || '').trim(),
       location: String(item.row[5] || '').trim(), orderNo: String(item.row[1] || '').trim(),
+      salePerson: String(item.salePerson || '').trim(),
+      agreementDate: item.agreementDate, poDate: item.poDate, agrDays, poDays,
       dateStr, dateLabel, daysLeft: minDays, statusText: statusLabel(minDays),
-      link
+      link, renewLink, offLeaseLink
     });
   }
 
@@ -137,18 +159,19 @@ export async function sendRenewalReminderDigest() {
   const summaryLine = `${overdueCount} overdue, ${dueSoonCount} due within ${DUE_SOON_DAYS} days.`;
 
   const th = (s) => `<th style="padding:8px 12px;border:1px solid #ddd;background:#f4f4f4;font-size:12.5px;text-align:left;white-space:nowrap;">${s}</th>`;
+  const tdHtml = (html) => `<td style="padding:8px 12px;border:1px solid #ddd;font-size:12.5px;white-space:nowrap;">${html}</td>`;
   const td = (s, overdue) => `<td style="padding:8px 12px;border:1px solid #ddd;font-size:12.5px;${overdue ? 'color:#c0392b;font-weight:bold;' : ''}">${s === '' || s == null ? '-' : s}</td>`;
   const linkBtn = (href, label) => `<a href="${href}" style="display:inline-block;padding:5px 11px;background:#1e3a8a;color:#fff;border-radius:4px;text-decoration:none;font-family:Arial,sans-serif;font-weight:bold;font-size:11.5px;margin-right:6px;">${label}</a>`;
 
   const table = `
     <table style="border-collapse:collapse;font-family:Arial,sans-serif;margin-top:16px;">
-      <tr>${th('Container')}${th('Client')}${th('Location')}${th('Order No')}${th('Due On')}${th('Status')}${th('')}</tr>
-      ${rows.map((r) => `<tr>${td(r.container)}${td(r.clientName)}${td(r.location)}${td(r.orderNo)}${td(`${r.dateLabel}: ${formatDisplayDate(r.dateStr)}`, r.daysLeft < 0)}${td(r.statusText, r.daysLeft < 0)}<td style="padding:8px 12px;border:1px solid #ddd;white-space:nowrap;">${linkBtn(r.link, 'Open')}</td></tr>`).join('')}
+      <tr>${th('Container')}${th('Client')}${th('Sale Person')}${th('Location')}${th('Order No')}${th('Agreement Valid Till')}${th('PO Valid Till')}${th('Status')}${th('Action')}</tr>
+      ${rows.map((r) => `<tr>${td(r.container)}${td(r.clientName)}${td(r.salePerson)}${td(r.location)}${td(r.orderNo)}${td(formatDisplayDate(r.agreementDate), r.agrDays !== null && r.agrDays < 0)}${td(formatDisplayDate(r.poDate), r.poDays !== null && r.poDays < 0)}${tdHtml(statusHtml(r))}<td style="padding:8px 12px;border:1px solid #ddd;white-space:nowrap;">${linkBtn(r.renewLink, 'Renew')}${linkBtn(r.offLeaseLink, 'Off-Lease')}</td></tr>`).join('')}
     </table>
   `;
 
   const body = `${summaryLine}\n\n`
-    + rows.map((r) => `${r.container} | ${r.clientName} | ${r.location} | ${r.orderNo} | ${r.dateLabel} ${formatDisplayDate(r.dateStr)} | ${r.statusText}\n  Open: ${r.link}`).join('\n') + '\n';
+    + rows.map((r) => `${r.container} | ${r.clientName} | ${r.location} | ${r.orderNo} | Agreement ${formatDisplayDate(r.agreementDate) || '-'} | PO ${formatDisplayDate(r.poDate) || '-'} | ${statusLines(r).map((l) => l.text).join(', ')}\n  Renew: ${r.renewLink}\n  Off-Lease: ${r.offLeaseLink}`).join('\n') + '\n';
 
   const html = `
     <p>${summaryLine}</p>

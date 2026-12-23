@@ -6,6 +6,8 @@ import { uploadStageFile } from '../../services/upload.service.js';
 import { submitRefund } from '../../services/refunds.service.js';
 import { fetchStageDetail } from '../../services/stage.service.js';
 import { FIXED_LEDGER_HEAD, FIXED_DEPARTMENT } from '../refunds/RefundSubmitForm.jsx';
+import { RefundCalcFields } from '../refunds/RefundCalcFields.jsx';
+import { calcRefund, calcError, emptyCalcInputs } from '../../utils/refundCalc.js';
 
 /** Same stage number PipelineDashboard.jsx's own SD_REFUNDS_STAGE_KEY /
  *  StageDetailModal.jsx's own SD_REFUNDS_STAGE use — the single-container
@@ -46,6 +48,7 @@ export function BulkRefundModal({ entries, onClose, onSubmitted }) {
   const [vendorName, setVendorName] = useState(entries[0]?.clientName || '');
   const [invoiceAmount, setInvoiceAmount] = useState('');
   const [amountToPay, setAmountToPay] = useState('');
+  const [calcInputs, setCalcInputs] = useState(emptyCalcInputs);
   const [paymentDueDate, setPaymentDueDate] = useState(addDays(todayStr(), 7));
   const [cancelledChequeFile, setCancelledChequeFile] = useState(null);
   const [clientEmailConfirmationFile, setClientEmailConfirmationFile] = useState(null);
@@ -149,16 +152,25 @@ export function BulkRefundModal({ entries, onClose, onSubmitted }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /* Same rule as the single form: once any calculation input is filled the
+     refund is calculated and read-only; otherwise the Stage 5 auto-fill / typed
+     value above is kept. */
+  const calcValues = { ...calcInputs, sdAmount: invoiceAmount };
+  const calc = calcRefund(calcValues);
+  const refundValue = calc.active ? String(calc.refund) : amountToPay;
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     const missing = [];
     if (!vendorName.trim()) missing.push('Vendor Name');
     if (!invoiceAmount.trim()) missing.push('SD Amount');
-    if (!amountToPay.trim()) missing.push('SD Amount to be Refunded');
+    if (!refundValue.trim()) missing.push('SD Amount to be Refunded');
     if (missing.length) {
       setSubmitError(`Please fill in: ${missing.join(', ')}.`);
       return;
     }
+    const ce = calcError(calcValues);
+    if (ce) { setSubmitError(ce); return; }
 
     setSubmitting(true);
     setSubmitError('');
@@ -179,7 +191,8 @@ export function BulkRefundModal({ entries, onClose, onSubmitted }) {
           offLeaseId: entry.leaseId || '',
           vendorName,
           invoiceAmount,
-          amountToPay,
+          amountToPay: refundValue,
+          ...(calc.active ? calcInputs : {}),
           paymentDueDate,
           ledgerHead: FIXED_LEDGER_HEAD,
           department: FIXED_DEPARTMENT,
@@ -237,8 +250,9 @@ export function BulkRefundModal({ entries, onClose, onSubmitted }) {
           </label>
           <label className={formStyles.field}>
             <span className={formStyles.label}>SD Amount to be Refunded *</span>
-            <input type="number" step="0.01" value={amountToPay} onChange={(e) => { setAmountToPay(e.target.value); setAmountToPayAutoFilled(false); }} onWheel={(e) => e.target.blur()} required />
-            {amountToPayAutoFilled && (
+            <input type="number" step="0.01" value={refundValue} onChange={(e) => { setAmountToPay(e.target.value); setAmountToPayAutoFilled(false); }} onWheel={(e) => e.target.blur()} readOnly={calc.active} required />
+            {calc.active && <span className={formStyles.hint}>Calculated: Total Received − Net Payable</span>}
+            {!calc.active && amountToPayAutoFilled && (
               <span className={formStyles.hint}>
                 {batchCollapsed > 0
                   ? `Auto-filled: Final Payable Amount (Stage 5), counted once per billing batch — ${batchCollapsed} container${batchCollapsed === 1 ? '' : 's'} share a batch and ${batchCollapsed === 1 ? 'was' : 'were'} not added again. Adjust if needed.`
@@ -247,6 +261,8 @@ export function BulkRefundModal({ entries, onClose, onSubmitted }) {
             )}
           </label>
         </div>
+
+        <RefundCalcFields values={calcValues} onChange={(k, v) => setCalcInputs((c) => ({ ...c, [k]: v }))} />
 
         <div className={formStyles.grid3}>
           <label className={formStyles.field}>

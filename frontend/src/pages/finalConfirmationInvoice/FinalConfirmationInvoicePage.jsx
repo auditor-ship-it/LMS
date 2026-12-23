@@ -121,16 +121,6 @@ export function FinalConfirmationInvoicePage() {
                     {busy ? 'Uploading…' : r.invoiceFileUrl ? `Replace ${pi ? 'PI' : 'Tax Invoice'}` : `Upload ${pi ? 'PI' : 'Tax Invoice'}`}
                     <input type="file" hidden disabled={!!busyKey} accept=".pdf,.jpg,.jpeg,.png,.xls,.xlsx" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; onFile(r.key, f); }} />
                   </label>
-                  {pi && (
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      Payment Received
-                      <select value={r.paymentReceived || ''} disabled={!!busyKey} onChange={(e) => act(r.key, { paymentReceived: e.target.value })}>
-                        <option value="">—</option>
-                        <option value="Yes">Yes</option>
-                        <option value="No">No</option>
-                      </select>
-                    </label>
-                  )}
                 </div>
               </div>
             );

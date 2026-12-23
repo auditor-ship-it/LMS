@@ -42,7 +42,7 @@
  * signal (Off-Lease Tracking existing / the date actually moving once
  * approved), checked independently in the digest.
  */
-import { signJwt, verifyJwt } from '../utils/jwtLite.js';
+import { signLink, verifyLink } from '../utils/linkSigning.js';
 import { env } from '../config/env.js';
 import { accessDenied, notFound } from '../utils/AppError.js';
 import { getExpiryDataByFilter } from './expiry.service.js';
@@ -64,20 +64,22 @@ const REVIEW_BASE_URL = 'https://lease.crystalgrp.xyz/renewal-reminder-review';
  *  signed token — display-only, for the frontend to auto-select the right
  *  row once SSO'd in; never trusted for authorization, which is the
  *  token's job alone (ssoIntoLeaseExpiry re-derives both from it). */
-export function mintRenewalReminderLink({ container, row }) {
+export function mintRenewalReminderLink({ container, row, action }) {
   if (!env.renewalReminderLinkSecret) return null;
-  const token = signJwt({ container, row }, env.renewalReminderLinkSecret, TOKEN_TTL_SECS);
+  const token = signLink({ container, row }, 'renewal-reminder', env.renewalReminderLinkSecret, TOKEN_TTL_SECS);
   const url = new URL(REVIEW_BASE_URL);
   url.searchParams.set('token', token);
   url.searchParams.set('container', container);
   url.searchParams.set('row', String(row));
+  // Display-only hint: which form the page opens ('renew' | 'offlease').
+  if (action === 'renew' || action === 'offlease') url.searchParams.set('action', action);
   return url.toString();
 }
 
 function verifyToken(token) {
   if (!env.renewalReminderLinkSecret) throw accessDenied('Review links are not enabled on this server.');
   try {
-    return verifyJwt(token, env.renewalReminderLinkSecret);
+    return verifyLink(token, 'renewal-reminder', env.renewalReminderLinkSecret);
   } catch (e) {
     throw accessDenied('This review link is invalid or has expired.');
   }

@@ -60,20 +60,6 @@ export function AccountsInvoicePanel({ table, readOnly, canAccounts, commit, onU
                 Mail to Accounts: {row.invoiceMailStatus || 'not recorded'}{row.invoiceMailAt && /^(Sent|Failed)/.test(row.invoiceMailStatus || '') ? ` · ${row.invoiceMailAt}` : ''}
               </span>
             </span>
-            {pi && (
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                Payment Received
-                {readOnly || !canAccounts
-                  ? <strong>{row.paymentReceived || 'Pending'}</strong>
-                  : (
-                    <select value={row.paymentReceived || ''} onChange={(e) => commit(i, { paymentReceived: e.target.value })}>
-                      <option value="">—</option>
-                      <option value="Yes">Yes</option>
-                      <option value="No">No</option>
-                    </select>
-                  )}
-              </label>
-            )}
           </div>
         );
       })}

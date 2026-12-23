@@ -1,3 +1,4 @@
+import { RefundCalcTable } from '../refunds/RefundCalcTable.jsx';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import { Button } from '../../components/ui/Button.jsx';
@@ -1460,6 +1461,7 @@ export function SdRefundDetails({ entry, always = [], hide = [] }) {
           </div>
         );
       })}
+      <RefundCalcTable entry={entry} />
     </div>
   );
 }
