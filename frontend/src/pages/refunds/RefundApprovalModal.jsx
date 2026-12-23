@@ -21,10 +21,13 @@ export function RefundApprovalModal({ open, target, submitting, error, onClose, 
   if (!target) return null;
 
   const isApprove = target.decision === 'approved';
+  const isSendBack = target.decision === 'sentback';
+  const actionLabel = isApprove ? 'Approve' : isSendBack ? 'Send Back' : 'Reject';
   const stageLabel = STAGE_LABELS[target.stage] || target.stage;
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (!remarks.trim()) return; // remarks are required for every decision
     onSubmit(remarks);
   };
 
@@ -32,7 +35,7 @@ export function RefundApprovalModal({ open, target, submitting, error, onClose, 
     <Modal
       open={open}
       onClose={onClose}
-      title={`${isApprove ? 'Approve' : 'Reject'} (${stageLabel}) — ${target.invoiceNumber}`}
+      title={`${actionLabel} (${stageLabel}) — ${target.invoiceNumber}`}
       width="480px"
     >
       <form onSubmit={handleSubmit} className={styles.form}>
@@ -41,20 +44,22 @@ export function RefundApprovalModal({ open, target, submitting, error, onClose, 
             ? target.isFinalStage
               ? 'This is the final stage — approving completes the refund workflow.'
               : `Approving moves this on to the next stage (${STAGE_LABELS[target.nextStage] || target.nextStage}).`
-            : 'This will stop the refund workflow here. The submitter is notified with your remarks.'}
+            : isSendBack
+              ? 'This sends the bill back to Stage 6 (SD Refunds) so a corrected bill can be submitted. Your remarks are saved and shown there.'
+              : 'This will stop the refund workflow here. The submitter is notified with your remarks.'}
         </p>
 
         <label className={styles.field}>
-          <span className={styles.label}>Remarks{isApprove ? ' (optional)' : ' — why is this being rejected?'}</span>
-          <textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={4} />
+          <span className={styles.label}>Remarks (required){isApprove ? '' : isSendBack ? ' — what must be corrected?' : ' — why is this being rejected?'}</span>
+          <textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={4} required />
         </label>
 
         {error && <p className={styles.error}>{error}</p>}
 
         <div className={styles.footer}>
           <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>Cancel</Button>
-          <Button type="submit" variant={isApprove ? 'primary' : 'danger'} loading={submitting}>
-            {isApprove ? 'Approve' : 'Reject'}
+          <Button type="submit" variant={isApprove ? 'primary' : isSendBack ? 'secondary' : 'danger'} loading={submitting}>
+            {actionLabel}
           </Button>
         </div>
       </form>

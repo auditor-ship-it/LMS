@@ -123,7 +123,7 @@ export function OffLeaseTatPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {r.stages.map((s) => (
+                        {r.stages.flatMap((s) => [(
                           <tr key={s.key} className={s.status === 'Delayed' ? styles.rowDelayed : undefined}>
                             <td className={styles.stageCell}><strong>{s.key}</strong> {s.label}</td>
                             <td className={styles.muted}>{s.budgetLabel || 'no budget'}</td>
@@ -134,7 +134,19 @@ export function OffLeaseTatPage() {
                             <td className={s.status === 'Delayed' ? styles.delayText : undefined}>{s.delayLabel || '—'}</td>
                             <td>{s.by || '—'}</td>
                           </tr>
-                        ))}
+                        ), ...(s.rounds || []).map((rd) => (
+                          /* One line per round — the fresh pass and every pass after a send back keep their own time. */
+                          <tr key={`${s.key}-r${rd.round}`} className={styles.muted}>
+                            <td className={styles.stageCell}>&nbsp;&nbsp;↳ {rd.label}</td>
+                            <td>{rd.tookLabel ? `Took ${rd.tookLabel}` : '—'}</td>
+                            <td>{rd.outcome}</td>
+                            <td>{rd.entryAt ? formatActionTimestamp(rd.entryAt) : '—'}</td>
+                            <td>—</td>
+                            <td>{rd.actualAt ? formatActionTimestamp(rd.actualAt) : '—'}</td>
+                            <td>{rd.delayLabel || '—'}</td>
+                            <td title={rd.sentBackRemarks || ''}>{rd.sentBackBy ? `Sent back by ${rd.sentBackBy}${rd.sentBackAt ? ` · ${formatActionTimestamp(rd.sentBackAt)}` : ''}` : '—'}</td>
+                          </tr>
+                        ))])}
                       </tbody>
                     </table>
                   </div>

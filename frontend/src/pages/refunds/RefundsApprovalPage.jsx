@@ -4,7 +4,7 @@ import { PageHeader, Card, Button, DataGrid } from '../../components/ui/index.js
 import { useAsync } from '../../hooks/useAsync.js';
 import { usePermission } from '../../hooks/usePermission.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
-import { fetchRefunds, submitRefundApprovalDecision } from '../../services/refunds.service.js';
+import { fetchRefunds, submitRefundApprovalDecision, submitRefundSendBack } from '../../services/refunds.service.js';
 import { RefundApprovalModal } from './RefundApprovalModal.jsx';
 import styles from './RefundsPage.module.css';
 
@@ -124,9 +124,10 @@ export function RefundsApprovalPage() {
     setDecisionBusy(true);
     setDecisionError('');
     try {
-      const result = await submitRefundApprovalDecision({
-        rowNum: decisionTarget.rowNum, stage: decisionTarget.stage, decision: decisionTarget.decision, remarks
-      });
+      const payload = { rowNum: decisionTarget.rowNum, stage: decisionTarget.stage, remarks };
+      const result = decisionTarget.decision === 'sentback'
+        ? await submitRefundSendBack(payload)
+        : await submitRefundApprovalDecision({ ...payload, decision: decisionTarget.decision });
       if (result === 'INVALID_STATE') setDecisionError('Already decided, or not this stage\'s turn — refresh and try again.');
       else {
         setDecisionTarget(null);
@@ -202,6 +203,7 @@ export function RefundsApprovalPage() {
                     )}
 
                     <div className={styles.footer} style={{ marginTop: 14 }}>
+                      <Button variant="secondary" onClick={() => openDecision(reviewRow, reviewStage, 'sentback')}>Send Back</Button>
                       <Button variant="danger" onClick={() => openDecision(reviewRow, reviewStage, 'rejected')}>Reject</Button>
                       <Button variant="primary" onClick={() => openDecision(reviewRow, reviewStage, 'approved')}>Approve</Button>
                     </div>
@@ -270,6 +272,7 @@ export function RefundsApprovalPage() {
                 renderActions={(r) => (
                   <div className={styles.approvalActions}>
                     <Button size="sm" variant="primary" onClick={() => openDecision(r, r.currentStage, 'approved')}>Approve</Button>
+                    <Button size="sm" variant="secondary" onClick={() => openDecision(r, r.currentStage, 'sentback')}>Send Back</Button>
                     <Button size="sm" variant="danger" onClick={() => openDecision(r, r.currentStage, 'rejected')}>Reject</Button>
                   </div>
                 )}
