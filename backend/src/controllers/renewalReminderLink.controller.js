@@ -6,6 +6,6 @@ import * as renewalReminderLinkService from '../services/renewalReminderLink.ser
  *  ssoIntoLeaseExpiry's own doc comment. Not behind requireAuth
  *  (routes/renewalReminderLink.routes.js). */
 export async function startSso(req, res) {
-  const { token } = req.body;
-  res.json(await renewalReminderLinkService.ssoIntoLeaseExpiry(token));
+  const { token, action } = req.body;
+  res.json(await renewalReminderLinkService.ssoIntoLeaseExpiry(token, action));
 }

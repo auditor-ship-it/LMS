@@ -51,8 +51,8 @@ import { canonicalSalePersonName, emailForSalePerson } from './salePersonAccess.
 import { empSsoLoginByEmail } from './auth.service.js';
 import { getCollection } from './mongo.service.js';
 import { logger } from '../utils/logger.js';
+import { recordReminderClick, ACTIONS_COLLECTION } from './renewalReminderActivity.service.js';
 
-const ACTIONS_COLLECTION = '_renewal_reminder_actions';
 const TOKEN_TTL_SECS = 60 * 60 * 24 * 14; // 2 weeks — plenty for an email link to still be actionable
 
 const REVIEW_BASE_URL = 'https://lease.crystalgrp.xyz/renewal-reminder-review';
@@ -85,14 +85,6 @@ function verifyToken(token) {
   }
 }
 
-async function recordOpened(container, row, extra = {}) {
-  await getCollection(ACTIONS_COLLECTION).updateOne(
-    { container: String(container), row },
-    { $set: { container: String(container), row, openedAt: new Date(), ...extra } },
-    { upsert: true }
-  );
-}
-
 /** Set of "container|row" strings already opened via a reminder link —
  *  used by renewalReminderDigest.service.js's stop condition. */
 export async function getAlreadyActionedKeys() {
@@ -107,7 +99,7 @@ export async function getAlreadyActionedKeys() {
  *  back to a different identity) when no KAM email is resolvable, or when
  *  that email isn't a mapped LMS login — a no-login link must not grant
  *  access to a made-up or wrong identity. */
-export async function ssoIntoLeaseExpiry(token) {
+export async function ssoIntoLeaseExpiry(token, action = '') {
   const { container, row } = verifyToken(token);
 
   const { data } = await getExpiryDataByFilter('pending', null);
@@ -127,7 +119,7 @@ export async function ssoIntoLeaseExpiry(token) {
     throw accessDenied(`${kamEmail} isn't a mapped LMS login — can't sign in. Open ${container} from inside the app instead.`);
   }
 
-  await recordOpened(container, row, { ssoAs: login.email });
+  await recordReminderClick({ container, row, email: login.email, action });
   logger.info(`[RENEWAL-REMINDER-LINK] SSO'd ${login.email} in for ${container}`);
   return { token: login.token, user: { empId: login.empId, name: login.name, email: login.email }, container, row };
 }
