@@ -122,7 +122,7 @@ async function _buildRefundIndex(callerEmail) {
   try {
     entries = await getRefundEntries(callerEmail);
   } catch (e) {
-    return { byComposite: new Map(), byContainerSingle: new Map(), countByContainer: new Map() };
+    return { byComposite: new Map(), byContainerSingle: new Map(), countByContainer: new Map(), allByComposite: new Map() };
   }
   /* BUG FOUND AND FIXED 2026-12-14 (explicit report on SJKU4000104/OF0044:
      "stage 6 mai Delay / Early iska stuts kyu nhi dikha raha hai and 6 a
@@ -174,13 +174,19 @@ async function _buildRefundIndex(callerEmail) {
   }
   const byComposite = new Map();
   const byContainerSingle = new Map();
+  const allByComposite = new Map(); // every bill of a container+lease, for the Stage 6 rounds
   for (const e of perContainer) {
     const ck = normKey(e.containerNo);
     if (!ck) continue;
-    if (e.offLeaseId) byComposite.set(`${ck}|${normKey(e.offLeaseId)}`, e);
+    if (e.offLeaseId) {
+      byComposite.set(`${ck}|${normKey(e.offLeaseId)}`, e);
+      const ak = `${ck}|${normKey(e.offLeaseId)}`;
+      if (!allByComposite.has(ak)) allByComposite.set(ak, []);
+      allByComposite.get(ak).push(e);
+    }
     if (!byContainerSingle.has(ck)) byContainerSingle.set(ck, e);
   }
-  return { byComposite, byContainerSingle, countByContainer };
+  return { byComposite, byContainerSingle, countByContainer, allByComposite };
 }
 
 /* BUG FOUND AND FIXED 2026-11-04 (confirmed live on TRIU6617353, caught by
@@ -404,10 +410,14 @@ async function _buildRecordStages({ row, apStatusCol, apTsCol, entryStampIndex, 
      send-back IS the resubmission. An earlier one belongs to the original
      submission and means the correction is still outstanding. */
   let sentBackAt = null;
+  let sdSentBackAt = null; // latest SD Refund Send Back (Stage 6) — request 2026-12-23
   try {
-    const sb = (await getMoveHistory(container, leaseId)).find((h) => safeStr(h.event).trim() === 'SENT_BACK' && /billing/i.test(safeStr(h.reason)));
+    const hist = await getMoveHistory(container, leaseId);
+    const sb = hist.find((h) => safeStr(h.event).trim() === 'SENT_BACK' && /billing/i.test(safeStr(h.reason)));
     sentBackAt = sb ? parseStamp(sb.timestamp) : null;
-  } catch (e) { sentBackAt = null; } // history unreadable -> 1.1 reads Skipped, never blocks the report
+    const sd = hist.find((h) => safeStr(h.event).trim() === 'SENT_BACK' && /SD Refund Send Back/i.test(safeStr(h.reason)));
+    sdSentBackAt = sd ? parseStamp(sd.timestamp) : null;
+  } catch (e) { sentBackAt = null; sdSentBackAt = null; } // history unreadable -> 1.1 reads Skipped, never blocks the report
   skipped['1.1'] = !sentBackAt;
   actual['1.1'] = (sentBackAt && actual['1'] && actual['1'].getTime() >= sentBackAt.getTime()) ? actual['1'] : null;
   by['1.1'] = actual['1.1'] ? safeStr(row[OL_STAGE_INFO[1].statusCol - 1]) : '';
@@ -484,6 +494,63 @@ async function _buildRecordStages({ row, apStatusCol, apTsCol, entryStampIndex, 
     by['6C'] = refund?.ceoApprover || '';
   }
 
+  /* SD Refund SEND BACK (request 2026-12-23: "send back stage 6 mai ... uska
+     bhi TAT aayega"). A bill sent back by HOD/Accounts/CEO returns the
+     container to Stage 6, so Stage 6's clock restarts at the send-back
+     moment and the approvals of the dead bill no longer count. A bill filed
+     AFTER the send-back is the resubmission: Stage 6 completes then, still
+     measured from the send-back. */
+  const refundSentBack = !!refund && [refund.hodStatus, refund.accountsStatus, refund.ceoStatus].some((x) => safeStr(x).trim() === 'Sent Back');
+  const refundIsOldBill = !!(sdSentBackAt && actual['6'] && actual['6'].getTime() < sdSentBackAt.getTime());
+  if (refundSentBack || refundIsOldBill) {
+    actual['6'] = null; by['6'] = '';
+    actual['6A'] = null; by['6A'] = '';
+    actual['6B'] = null; by['6B'] = '';
+    actual['6C'] = null; by['6C'] = '';
+  }
+
+  /* Stage 6 ROUNDS (request 2026-12-23: "fresh stage mai itna tha, fir send
+     back hone mai itna time laga" — both numbers are kept, nothing is
+     overwritten). Every refund bill of this container+lease is one round, read
+     from the Refunds sheet where the bills persist: round 1 runs from Stage 5's
+     completion to the first bill; each later round runs from the previous
+     bill's send-back to the corrected bill. A bill that was sent back records
+     when and by whom; the newest round may still be waiting (no bill yet). */
+  const sdRounds = [];
+  {
+    const ck = normKey(container); const lk = normKey(leaseId);
+    const bills = ((lk && refundIndex.allByComposite?.get(`${ck}|${lk}`)) || (refund ? [refund] : []))
+      .map((b) => ({ b, at: parseStamp(b.timestamp) })).filter((x) => x.at).sort((x, y) => x.at - y.at);
+    const budget = TAT_BUDGETS_MS['6'];
+    const sbOf = (b) => {
+      const lvl = [['HOD', b.hodStatus, b.hodDate, b.hodApprover, b.hodRemarks], ['Accounts', b.accountsStatus, b.accountsDate, b.accountsApprover, b.accountsRemarks], ['CEO', b.ceoStatus, b.ceoDate, b.ceoApprover, b.ceoRemarks]]
+        .find((l) => safeStr(l[1]).trim() === 'Sent Back');
+      return lvl ? { level: lvl[0], at: parseStamp(lvl[2]), by: safeStr(lvl[3]), remarks: safeStr(lvl[4]) } : null;
+    };
+    const mk = (round, entryAt, doneAt, sentBack) => {
+      const took = entryAt && doneAt ? Math.max(0, doneAt.getTime() - entryAt.getTime()) : null;
+      const endMs = doneAt ? doneAt.getTime() : Date.now();
+      const spentMs = entryAt ? Math.max(0, endMs - entryAt.getTime()) : null;
+      const over = budget && spentMs != null ? spentMs - budget : null;
+      return {
+        round, label: round === 1 ? 'Fresh' : `After Send Back ${round - 1}`,
+        entryAt: entryAt ? entryAt.toISOString() : null,
+        actualAt: doneAt ? doneAt.toISOString() : null,
+        tookMs: took, tookLabel: took != null ? humanize(took) : (spentMs != null ? `${humanize(spentMs)} so far` : ''),
+        delayLabel: over == null ? '' : (over > 0 ? `${humanize(over)} Delay${doneAt ? '' : ' (ongoing)'}` : (doneAt ? `${humanize(-over)} Early` : 'On Time')),
+        outcome: sentBack ? `Sent Back (${sentBack.level})` : (doneAt ? 'Submitted' : 'Waiting for bill'),
+        sentBackAt: sentBack?.at ? sentBack.at.toISOString() : null, sentBackBy: sentBack?.by || '', sentBackRemarks: sentBack?.remarks || ''
+      };
+    };
+    let entryAt = actual['5'];
+    bills.forEach(({ b, at }, i) => {
+      const sb = sbOf(b);
+      sdRounds.push(mk(i + 1, entryAt, at, sb));
+      entryAt = sb?.at || null;
+    });
+    if (bills.length && entryAt) sdRounds.push(mk(bills.length + 1, entryAt, null, null)); // newest bill was sent back, corrected one awaited
+  }
+
   // Stage 7 — Payment Status (UTR submitted).
   const s7Ts = _genericStageTimestamp(row, 8);
   actual['7'] = parseStamp(s7Ts) || null;
@@ -540,7 +607,7 @@ async function _buildRecordStages({ row, apStatusCol, apTsCol, entryStampIndex, 
   entry['5'] = (fcChainAt && (!billingDoneAt || fcChainAt.getTime() <= billingDoneAt.getTime()))
     ? fcChainAt
     : (actual['4'] || null);
-  entry['6'] = actual['5'];
+  entry['6'] = sdSentBackAt || actual['5'];
   entry['6A'] = actual['6'];
   entry['6B'] = actual['6A'];
   // Stage 6C's entry is Stage 6B's actual regardless of whether 6C itself
@@ -599,6 +666,7 @@ async function _buildRecordStages({ row, apStatusCol, apTsCol, entryStampIndex, 
     }
     return {
       key, label: TAT_STAGE_LABELS[key], status,
+      ...(key === '6' && sdRounds.length > 1 ? { rounds: sdRounds } : {}),
       entryAt: entryAt.toISOString(),
       plannedAt: plannedAt ? plannedAt.toISOString() : null,
       actualAt: actualAt ? actualAt.toISOString() : null,

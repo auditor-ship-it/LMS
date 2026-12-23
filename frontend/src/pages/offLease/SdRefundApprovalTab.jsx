@@ -4,7 +4,7 @@ import { useAsync } from '../../hooks/useAsync.js';
 import { usePolling } from '../../hooks/usePolling.js';
 import { usePermission } from '../../hooks/usePermission.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
-import { fetchRefunds, submitRefundApprovalDecision } from '../../services/refunds.service.js';
+import { fetchRefunds, submitRefundApprovalDecision, submitRefundSendBack } from '../../services/refunds.service.js';
 import { RefundApprovalModal } from '../refunds/RefundApprovalModal.jsx';
 import styles from '../refunds/RefundsPage.module.css';
 
@@ -112,9 +112,10 @@ export function SdRefundApprovalTab({ tab, onCountChange }) {
     setDecisionBusy(true);
     setDecisionError('');
     try {
-      const result = await submitRefundApprovalDecision({
-        rowNum: decisionTarget.rowNum, stage: decisionTarget.stage, decision: decisionTarget.decision, remarks
-      });
+      const payload = { rowNum: decisionTarget.rowNum, stage: decisionTarget.stage, remarks };
+      const result = decisionTarget.decision === 'sentback'
+        ? await submitRefundSendBack(payload)
+        : await submitRefundApprovalDecision({ ...payload, decision: decisionTarget.decision });
       if (result === 'INVALID_STATE') setDecisionError('Already decided, or not this stage\'s turn — refresh and try again.');
       else {
         setDecisionTarget(null);
@@ -178,6 +179,7 @@ export function SdRefundApprovalTab({ tab, onCountChange }) {
           renderActions={(r) => (
             <div className={styles.approvalActions}>
               <Button size="sm" variant="primary" onClick={() => openDecision(r, 'approved')}>Approve</Button>
+              <Button size="sm" variant="secondary" onClick={() => openDecision(r, 'sentback')}>Send Back</Button>
               <Button size="sm" variant="danger" onClick={() => openDecision(r, 'rejected')}>Reject</Button>
             </div>
           )}

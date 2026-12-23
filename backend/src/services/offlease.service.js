@@ -96,7 +96,7 @@ import { getSalePersonResolver } from './salesCrmLeads.service.js';
 import { _deployedRawValues, _resolveRenewalColumns, DEPLOYED_EMAIL_ID_COL, _ensureDeployedEmailIdHeader } from './expiry.service.js';
 import { getGateFormIndexSync, pickGateFormForClient, isGatedIn, isRepairNotRequired, getGateFormForContainer, getGateOutFormForContainer } from './stage3Form.service.js';
 import { getDeliveredKeysWithClient, isDeliveredSinceForClient, getAllOffleaseMovementRows, clientMatches, getMatchedFmsForContainer, getStage8MovementByDo, getClientToClientLeaseMovement, getFmsForContainer, readStage9RawRows } from './stage8.service.js';
-import { addMoveHistoryEntry, _resolveStampAt } from './offleaseMoveHistory.service.js';
+import { addMoveHistoryEntry, _resolveStampAt, getMoveHistory } from './offleaseMoveHistory.service.js';
 import { sanitizeRemarkHtml } from './offleaseRemarks.service.js';
 import { cacheGetOrLoad } from '../utils/memoryCache.js';
 import { addToNewLeaseQueue } from './newLeaseQueue.service.js';
@@ -4254,6 +4254,24 @@ export async function getOffLeaseStageDetail(containerNo, stage, user, knownRow)
         ledgerFileUrl: safeStr(row[OL_BILLING_LEDGER_COL]),
         finalPayableAmount: fmtNumCell(row[OL_FINAL_PAYABLE_AMOUNT_COL])
       };
+    }
+
+    /* Stage 6 (SD Refunds, internal 11) SEND BACK history — request 2026-12-23.
+       decideRefundSendBack logs one SENT_BACK move-history event per
+       container (reason "SD Refund Send Back (hod|accounts|ceo)", remarks =
+       the approver's note). All of them are listed (newest first); the banner
+       is "active" only while Stage 6 is still waiting for the corrected bill
+       (its status column blank again). */
+    if (Number(stage) === 11) {
+      try {
+        const hist = (await getMoveHistory(containerNo, safeStr(row[1]))).filter((h) => safeStr(h.event).trim() === 'SENT_BACK' && /SD Refund Send Back/i.test(safeStr(h.reason)));
+        const list = hist.map((h) => ({
+          timestamp: h.timestamp, by: h.by, remarks: h.remarks,
+          level: (/\((\w+)\)/.exec(safeStr(h.reason)) || [])[1] || ''
+        }));
+        result._sdSendBacks = list;
+        if (list.length && safeStr(row[OL_STAGE_INFO[11].statusCol]).trim() === '') result._sentBackFromSd = { active: true, ...list[0] };
+      } catch (e) { /* history unreadable — the form still opens */ }
     }
 
     /* REMOVED 2026-09-07 (leftover from before the 2026-09-04 change): this

@@ -1100,6 +1100,8 @@ export async function decideRefundApprovalViaLink(rowNum, stage, decision, remar
   const cfg = STAGES[stage];
   if (!cfg) throw new AppError(`stage must be one of: ${Object.keys(STAGES).join(', ')}`);
   _verifyRefundReviewToken(token, rowNum, stage);
+  // 'sentback' (request 2026-12-23): the bill goes back to Stage 6 for correction — see decideRefundSendBack.
+  if (decision === 'sentback') return decideRefundSendBackFast(rowNum, stage, remarks, `${cfg.label} (via review link)`, { skipPermissionCheck: true });
   return decideRefundApprovalFast(rowNum, stage, decision, remarks, `${cfg.label} (via review link)`, { skipPermissionCheck: true });
 }
 

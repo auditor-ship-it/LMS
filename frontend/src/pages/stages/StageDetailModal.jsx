@@ -751,6 +751,30 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
                 </div>
               )}
 
+              {/* Stage 6 (SD Refunds) send-back — request 2026-12-23: the approver's
+                  remarks, who and when, while the corrected bill is still awaited,
+                  plus the full send-back history of this container. */}
+              {!!data?._sentBackFromSd?.active && (
+                <div className={styles.savedPanel}>
+                  <p className={styles.savedTitle}>Sent back from SD Refund approval{data._sentBackFromSd.level ? ` (${data._sentBackFromSd.level.toUpperCase()})` : ''}</p>
+                  <p className={styles.savedHint}>
+                    {data._sentBackFromSd.remarks || 'No remark given.'}
+                    {data._sentBackFromSd.by ? ` — by ${data._sentBackFromSd.by}` : ''}
+                    {data._sentBackFromSd.timestamp ? ` on ${data._sentBackFromSd.timestamp}` : ''}
+                  </p>
+                </div>
+              )}
+              {stageNumber === SD_REFUNDS_STAGE && (data?._sdSendBacks?.length > 0) && (
+                <div className={styles.savedPanel}>
+                  <p className={styles.savedTitle}>Send Back history ({data._sdSendBacks.length})</p>
+                  {data._sdSendBacks.map((h, i) => (
+                    <p key={i} className={styles.savedHint}>
+                      <strong>{h.timestamp}</strong>{h.level ? ` · ${h.level.toUpperCase()}` : ''}{h.by ? ` · ${h.by}` : ''} — {h.remarks || 'No remark given.'}
+                    </p>
+                  ))}
+                </div>
+              )}
+
               {/* This record was placed here directly by a Stage 2 "Move To
                   Stage" jump (either reason), not by working through the
                   normal sequence — offer a way to undo that. Independent of

@@ -86,6 +86,7 @@ export function RefundReviewPage() {
   const [done, setDone] = useState(null); // 'approved' | 'rejected'
 
   const submitDecision = async (decision) => {
+    if (!remarks.trim()) { setDecisionError('Remarks are required.'); return; }
     setBusyDecision(decision);
     setDecisionError('');
     try {
@@ -119,7 +120,7 @@ export function RefundReviewPage() {
             </p>
           ) : done ? (
             <p className={refundsStyles.hint}>
-              You {done === 'approved' ? 'approved' : 'rejected'} this entry. You can close this page.
+              {done === 'sentback' ? 'You sent this entry back to Stage 6 for correction.' : `You ${done === 'approved' ? 'approved' : 'rejected'} this entry.`} You can close this page.
             </p>
           ) : (
             <>
@@ -200,13 +201,14 @@ export function RefundReviewPage() {
               {/* REMARKS — inline, always visible; no modal click needed to
                   reach it. */}
               <label className={styles.remarksField}>
-                <span className={refundsStyles.label}>Remarks (optional for Approve, recommended for Reject)</span>
+                <span className={refundsStyles.label}>Remarks (required for Approve, Reject and Send Back)</span>
                 <textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={3} />
               </label>
 
               {decisionError && <p className={refundsStyles.error} style={{ marginTop: 10 }}>{decisionError}</p>}
 
               <div className={refundsStyles.footer} style={{ marginTop: 14 }}>
+                <Button variant="secondary" loading={busyDecision === 'sentback'} disabled={!!busyDecision} onClick={() => submitDecision('sentback')}>Send Back</Button>
                 <Button variant="danger" loading={busyDecision === 'rejected'} disabled={!!busyDecision} onClick={() => submitDecision('rejected')}>Reject</Button>
                 <Button variant="primary" loading={busyDecision === 'approved'} disabled={!!busyDecision} onClick={() => submitDecision('approved')}>Approve</Button>
               </div>
