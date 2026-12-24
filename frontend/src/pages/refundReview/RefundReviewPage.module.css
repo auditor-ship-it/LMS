@@ -104,3 +104,16 @@
 .decisionsRow { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 760px) { .decisionsRow, .detailsGrid { grid-template-columns: 1fr; } }
 .decisionTitle { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: var(--text-3); margin: 0 0 8px; }
+
+/* 2026-12-24: one-page review — attached documents green, tighter spacing. */
+.docChipOk { color: #15803d; border-color: #86efac; background: #f0fdf4; }
+.docChipOk:hover { border-color: #16a34a; background: #dcfce7; }
+.detailsGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; }
+@media (max-width: 760px) { .detailsGrid { grid-template-columns: 1fr; } }
+.bodyGrid { gap: 16px; }
+.figuresRow { margin-bottom: 12px; }
+.figure { padding: 8px 12px; }
+.hero { padding-bottom: 8px; margin-bottom: 10px; }
+.sectionLabel { margin: 12px 0 6px; }
+.priorStage { padding: 8px 12px; }
+.remarksField { margin-top: 10px; }

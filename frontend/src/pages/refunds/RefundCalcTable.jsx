@@ -18,6 +18,8 @@ export function RefundCalcTable({ entry }) {
     ['−', 'TDS Deducted', val('tdsDeducted')],
     ['=', 'Net Payable', entry.netPayable || '—', true],
     ['', 'SD Amount', entry.invoiceAmount || '—'],
+    // Reference line (request 2026-12-24): the inspection repair estimate, 0 when none. Not part of the formula.
+    ['', 'Inspection Repair Cost', has(entry.inspectionRepairCost) ? entry.inspectionRepairCost : '0'],
     ['+', 'Transport', val('transport')],
     ['+', 'Total Invoice Received', val('totalInvoiceReceived')],
     ['=', 'Total Received', entry.totalReceived || '—', true],
