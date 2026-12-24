@@ -166,43 +166,43 @@ export function RefundReviewPage() {
                   <p className={styles.sectionLabel}>Documents</p>
                   <div className={styles.docsRow}>
                     {DOC_FIELDS.map(([key, label]) => (entry[key]
-                      ? <a key={key} className={styles.docChip} href={entry[key]} target="_blank" rel="noreferrer">{label}</a>
+                      ? <a key={key} className={`${styles.docChip} ${styles.docChipOk}`} href={entry[key]} target="_blank" rel="noreferrer">{label}</a>
                       : <span key={key} className={`${styles.docChip} ${styles.chipMissing}`} title="Not attached">{label} — none</span>))}
                   </div>
+                  {/* APPROVALS SO FAR — HOD, and Accounts too once the CEO is deciding. */}
+                  {stage !== 'hod' && (
+                    <>
+                      <p className={styles.sectionLabel}>Approvals so far</p>
+                      <div className={stage === 'ceo' ? styles.decisionsRow : undefined}>
+                        <div className={styles.priorStage}>
+                          <p className={styles.decisionTitle}>HOD</p>
+                          <div className={refundsStyles.field}><span className={refundsStyles.label}>Approver</span><span>{entry.hodApprover || '—'}</span></div>
+                          <div className={refundsStyles.field}><span className={refundsStyles.label}>Timestamp</span><span>{entry.hodDate || '—'}</span></div>
+                          <div className={refundsStyles.field}><span className={refundsStyles.label}>Remarks</span><span>{entry.hodRemarks || '—'}</span></div>
+                        </div>
+                        {stage === 'ceo' && (
+                          <div className={styles.priorStage}>
+                            <p className={styles.decisionTitle}>Accounts</p>
+                            <div className={refundsStyles.field}><span className={refundsStyles.label}>Approver</span><span>{entry.accountsApprover || '—'}</span></div>
+                            <div className={refundsStyles.field}><span className={refundsStyles.label}>Timestamp</span><span>{entry.accountsDate || '—'}</span></div>
+                            <div className={refundsStyles.field}><span className={refundsStyles.label}>Remarks</span><span>{entry.accountsRemarks || '—'}</span></div>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+
                 </div>
 
                 {/* RIGHT — the refund calculation table */}
                 {hasRefundCalc(entry) && <div><RefundCalcTable entry={entry} /></div>}
               </div>
 
-              {/* APPROVALS SO FAR — HOD, and Accounts too once the CEO is deciding. */}
-              {stage !== 'hod' && (
-                <>
-                  <p className={styles.sectionLabel}>Approvals so far</p>
-                  <div className={stage === 'ceo' ? styles.decisionsRow : undefined}>
-                    <div className={styles.priorStage}>
-                      <p className={styles.decisionTitle}>HOD</p>
-                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Approver</span><span>{entry.hodApprover || '—'}</span></div>
-                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Timestamp</span><span>{entry.hodDate || '—'}</span></div>
-                      <div className={refundsStyles.field}><span className={refundsStyles.label}>Remarks</span><span>{entry.hodRemarks || '—'}</span></div>
-                    </div>
-                    {stage === 'ceo' && (
-                      <div className={styles.priorStage}>
-                        <p className={styles.decisionTitle}>Accounts</p>
-                        <div className={refundsStyles.field}><span className={refundsStyles.label}>Approver</span><span>{entry.accountsApprover || '—'}</span></div>
-                        <div className={refundsStyles.field}><span className={refundsStyles.label}>Timestamp</span><span>{entry.accountsDate || '—'}</span></div>
-                        <div className={refundsStyles.field}><span className={refundsStyles.label}>Remarks</span><span>{entry.accountsRemarks || '—'}</span></div>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-
               {/* REMARKS — inline, always visible; no modal click needed to
                   reach it. */}
               <label className={styles.remarksField}>
                 <span className={refundsStyles.label}>Remarks (required for Approve, Reject and Send Back)</span>
-                <textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={3} />
+                <textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={2} />
               </label>
 
               {decisionError && <p className={refundsStyles.error} style={{ marginTop: 10 }}>{decisionError}</p>}

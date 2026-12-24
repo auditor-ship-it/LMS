@@ -751,6 +751,29 @@ function _readFinalConfirmationTableForRow(row) {
   return table;
 }
 
+/** Inspection repair cost per container+lease for the SD Refund calculation
+ *  table (request 2026-12-24) — the Repair Estimate amount of the Stage 4.5
+ *  Final Confirmation table, i.e. the figure Stage 5 billing starts from.
+ *  Returns a lookup (container, leaseId) -> number; 0 when nothing was
+ *  estimated. One Mongo-mirror read, no live Sheets call. */
+export async function getInspectionRepairCostLookup() {
+  const { rows } = await getSheetDataFromMongo(OL_SHEET);
+  const byKey = new Map();
+  for (const r of rows) {
+    const ck = normKey(r[0]);
+    if (!ck) continue;
+    let amt = 0;
+    try {
+      const t = _readFinalConfirmationTableForRow(r).find((x) => x.key === 'repairEstimate');
+      const n = Number(safeStr(t?.amount).replace(/,/g, ''));
+      if (Number.isFinite(n)) amt = n;
+    } catch (e) { /* unreadable table -> 0 */ }
+    byKey.set(`${ck}|${normKey(r[1])}`, amt);
+    if (!byKey.has(ck)) byKey.set(ck, amt);
+  }
+  return (container, leaseId) => byKey.get(`${normKey(container)}|${normKey(leaseId)}`) ?? byKey.get(normKey(container)) ?? 0;
+}
+
 /* Stage 4.5 invoice step — explicit request 2026-12-19. Christopher ticks
    "PI raised" (Client Approval = No) or "Tax Invoice raised" (= Yes) on a
    row; Accounts is mailed, makes the PI / Tax invoice and uploads it on the

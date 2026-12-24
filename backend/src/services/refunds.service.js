@@ -29,7 +29,7 @@ import { checkActionPermission } from './permissions.service.js';
 import { sendMail } from './email.service.js';
 import { signLink, verifyLink } from '../utils/linkSigning.js';
 import { env } from '../config/env.js';
-import { autoSkipZeroRefundPaymentFor, markOffLeaseSdRefundApproved, markOffLeaseSdRefundRejected, markOffLeaseSdRefundSubmitted, stampBillingMultipleFast } from './offlease.service.js';
+import { getInspectionRepairCostLookup, autoSkipZeroRefundPaymentFor, markOffLeaseSdRefundApproved, markOffLeaseSdRefundRejected, markOffLeaseSdRefundSubmitted, stampBillingMultipleFast } from './offlease.service.js';
 import { isCentral } from './centralSheets.service.js';
 /* Dated send-back trail — explicit request 2026-12-14 ("jo bhi stage se
    send back hota hai uska bhi date store hona chhaiye hai mango db and
@@ -346,6 +346,22 @@ async function _assertCanViewRefunds(email) {
  *  re-validates against a fresh live read before writing — same "Mongo for
  *  display, live re-read before a write" split this codebase uses
  *  everywhere else a row-accurate action follows a list read. */
+/** Adds `inspectionRepairCost` (sum over the bill's containers, 0 when none)
+ *  to every entry that carries the refund calculation. Best effort. */
+async function _attachRepairCost(entries) {
+  const withCalc = entries.filter((e) => e.totalBillsInvoice !== '' || e.tdsDeducted !== '' || e.transport !== '' || e.totalInvoiceReceived !== '');
+  if (!withCalc.length) return entries;
+  try {
+    const cost = await getInspectionRepairCostLookup();
+    for (const e of withCalc) {
+      const cs = splitContainers(e.containerNo).map((c) => c.trim()).filter(Boolean);
+      const ls = splitContainers(e.offLeaseId).map((l) => l.trim());
+      e.inspectionRepairCost = String(cs.reduce((sum, c, i) => sum + (Number(cost(c, ls[i] || '')) || 0), 0));
+    }
+  } catch (err) { console.error('[REFUND-REPAIR-COST]', err?.message || err); }
+  return entries;
+}
+
 export async function getRefundEntries(userEmail) {
   await _assertCanViewRefunds(userEmail);
   const { rows } = await getSheetDataFromMongo(REFUNDS_SHEET);
@@ -374,6 +390,7 @@ export async function getRefundEntries(userEmail) {
     });
   }
 
+  await _attachRepairCost(entries);
   return entries.reverse();
 }
 
@@ -468,6 +485,7 @@ export async function getRefundEntriesForContainer(containerNo) {
       .catch((e) => console.error('[REFUND-SELF-HEAL]', entry.containerNo, e?.message || e));
   }
 
+  await _attachRepairCost(out);
   return out.reverse();
 }
 
@@ -1088,7 +1106,9 @@ export async function getRefundEntryForReview(rowNum, stage, token) {
   const wantKey = `row_${rowNum - 2}`;
   const found = (await getMongoRowsWithKeys(REFUNDS_SHEET)).find((r) => r.key === wantKey);
   if (!found) throw notFound(`Refund entry row ${rowNum} not found`);
-  return _mapRow(found.row, rowNum);
+  const entry = _mapRow(found.row, rowNum);
+  await _attachRepairCost([entry]);
+  return entry;
 }
 
 /**
