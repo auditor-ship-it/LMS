@@ -164,7 +164,7 @@ router.get('/reports/off-lease', requirePublicApiKey('reports'), asyncHandler(re
    Read: both queues. Write (approvalpending:write, acts as the key's LMS user):
    bulk-approve many items in one call — see approvalPending.controller.js. */
 router.get('/approval-pending', requirePublicApiKey('approvalpending'), asyncHandler(reuse(approvalPendingController.list)));
-// Body: { remarks, items: [{ type: 'ceo', rowNum }, { type: 'inspection', container, rowNum }] }
+// Body: { decision?: "approve"|"reject" (default approve), remarks (required for reject), items: [{ type: "ceo", rowNum }, { type: "inspection", container, rowNum }] }
 router.post('/approval-pending/approve', requirePublicApiKey('approvalpending', { write: true }), asyncHandler(reuse(approvalPendingController.bulkApprove, { write: true })));
 
 export default router;

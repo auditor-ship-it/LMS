@@ -46,9 +46,8 @@
  * CC'd) is a deliberate follow-up, not built speculatively here.
  */
 import { getExpiryDataByFilter } from './expiry.service.js';
-import { getSheetDataFromMongo } from './mongoSheetData.service.js';
+import { loadOffLeaseKeySet, isGoingOffLease } from './offLeaseExclusion.service.js';
 import { sendMail } from './email.service.js';
-import { SHEETS } from '../config/sheets.config.js';
 import { mintRenewalReminderLink, getAlreadyActionedKeys } from './renewalReminderLink.service.js';
 import { logger } from '../utils/logger.js';
 
@@ -99,11 +98,10 @@ function statusLabel(days) {
 export async function sendRenewalReminderDigest() {
   const { data: items } = await getExpiryDataByFilter('pending', null);
 
-  const [{ rows: olRows }, alreadyActioned] = await Promise.all([
-    getSheetDataFromMongo(SHEETS.OFF_LEASE_TRACKING),
+  const [offLeaseKeys, alreadyActioned] = await Promise.all([
+    loadOffLeaseKeySet(),
     getAlreadyActionedKeys()
   ]);
-  const trackedContainers = new Set(olRows.map((r) => String(r[0] || '').trim().toUpperCase()).filter(Boolean));
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -116,7 +114,7 @@ export async function sendRenewalReminderDigest() {
 
     const isDocsPending = String(item.actionStatus || '').trim().toLowerCase() === 'documents pending';
     if (isDocsPending) continue;
-    if (trackedContainers.has(container.toUpperCase())) continue;
+    if (isGoingOffLease(offLeaseKeys, container, item.row[2])) continue;
     if (alreadyActioned.has(`${container}|${item._rowNum}`)) continue;
 
     const agrDays = daysUntil(item.agreementDate, today);

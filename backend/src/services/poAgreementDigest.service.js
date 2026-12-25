@@ -26,6 +26,7 @@
  */
 import { getPoAgreementTrackerData } from './dashboard.service.js';
 import { sendMail } from './email.service.js';
+import { loadOffLeaseKeySet, isGoingOffLease } from './offLeaseExclusion.service.js';
 import { getCollection } from './mongo.service.js';
 import { logger } from '../utils/logger.js';
 
@@ -192,7 +193,10 @@ export async function sendPoAgreementDigest({ testRecipient, now } = {}) {
   }
 
   try {
-    const { containers } = await getPoAgreementTrackerData();
+    const { containers: allContainers } = await getPoAgreementTrackerData();
+    // Going Off-Lease -> no Agreement/PO expiry mail (request 2026-12-25).
+    const offLeaseKeys = await loadOffLeaseKeySet();
+    const containers = allContainers.filter((c) => !isGoingOffLease(offLeaseKeys, c.container, c.clientName));
     const { agreementRows, poRows } = splitNeedsUpdate(containers, today);
 
     const { subject, body, html } = buildDigestEmail({ label, agreementRows, poRows });
