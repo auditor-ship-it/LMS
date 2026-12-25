@@ -24,6 +24,8 @@ const DOMAIN_LABELS = {
   // detail (see dashboard.service.js's canSeeRate/viaApiKey doc comment).
   deployedsummary: 'Deployed Summary (includes Rate)',
   reports: 'Reports',
+  // Added 2026-12-25, explicit request — Off-Lease "Approval Pending" tab (CEO refunds 6C + Inspection 4A); Write = bulk approve.
+  approvalpending: 'Approval Pending (CEO refunds + Inspection)',
   all: 'All domains'
 };
 
@@ -64,7 +66,10 @@ const ENDPOINTS = [
   { domain: 'reports', method: 'GET', path: '/reports/new-lease' },
   // Added 2026-10-30, explicit request — flat total Off-Lease record list
   // (different shape from /offlease/dashboard's nested kpis+items).
-  { domain: 'reports', method: 'GET', path: '/reports/off-lease' }
+  { domain: 'reports', method: 'GET', path: '/reports/off-lease' },
+  // Added 2026-12-25, explicit request — the Approval Pending tab.
+  { domain: 'approvalpending', method: 'GET', path: '/approval-pending' },
+  { domain: 'approvalpending', method: 'POST', path: '/approval-pending/approve', write: true }
 ];
 
 /** e.g. "leases:write" -> "Leases (Verify / Approve / Expiry) — Write" */

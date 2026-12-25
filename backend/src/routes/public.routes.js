@@ -8,6 +8,7 @@ import * as offLeaseController from '../controllers/offlease.controller.js';
 import * as salesOsRenewalController from '../controllers/salesOsRenewal.controller.js';
 import * as refundsController from '../controllers/refunds.controller.js';
 import * as dashboardController from '../controllers/dashboard.controller.js';
+import * as approvalPendingController from '../controllers/approvalPending.controller.js';
 
 /**
  * Public, key-gated API (see publicApiAuth.middleware.js — the X-Api-Key
@@ -158,5 +159,12 @@ router.get('/deployed-summary/detail', requirePublicApiKey('deployedsummary'), a
 router.get('/reports/renewal-log', requirePublicApiKey('reports'), asyncHandler(reuse(expiryController.renewalLog)));
 router.get('/reports/new-lease', requirePublicApiKey('reports'), asyncHandler(reuse(expiryController.newLeaseReport)));
 router.get('/reports/off-lease', requirePublicApiKey('reports'), asyncHandler(reuse(offLeaseController.getTotalReport)));
+
+/* ---------------- approval pending (CEO refunds + Inspection approvals) ----------------
+   Read: both queues. Write (approvalpending:write, acts as the key's LMS user):
+   bulk-approve many items in one call — see approvalPending.controller.js. */
+router.get('/approval-pending', requirePublicApiKey('approvalpending'), asyncHandler(reuse(approvalPendingController.list)));
+// Body: { remarks, items: [{ type: 'ceo', rowNum }, { type: 'inspection', container, rowNum }] }
+router.post('/approval-pending/approve', requirePublicApiKey('approvalpending', { write: true }), asyncHandler(reuse(approvalPendingController.bulkApprove, { write: true })));
 
 export default router;
