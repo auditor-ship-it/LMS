@@ -13,6 +13,7 @@
 import { getExpiryDataByFilter } from './expiry.service.js';
 import { notificationEmailForSalePerson, canonicalSalePersonName } from './salePersonAccess.service.js';
 import { sendMail } from './email.service.js';
+import { loadOffLeaseKeySet, isGoingOffLease } from './offLeaseExclusion.service.js';
 import { logger } from '../utils/logger.js';
 
 /* Any salesperson name notificationEmailForSalePerson can't resolve (not one
@@ -80,9 +81,12 @@ export async function buildLeaseExpiryDigestGroups() {
   const clientIdx = findCol(headers, 'customer name');
   const validUptoIdx = findCol(headers, 'valid upto'); // matches "Agreement Valid Upto"
 
+  const offLeaseKeys = await loadOffLeaseKeySet();
   const groups = new Map();
   for (const item of data) {
     if (!DIGEST_BANDS.has(item.band)) continue;
+    // Going Off-Lease -> no expiry mail (request 2026-12-25).
+    if (isGoingOffLease(offLeaseKeys, item.row[containerIdx], item.row[clientIdx])) continue;
     const rawName = salePersonIdx >= 0 ? String(item.row[salePersonIdx] || '').trim() : '';
     // Canonicalize known alternate spellings (e.g. "Lavina" -> "Laveena") so
     // the same person's leases land in one group under one address, not two.
