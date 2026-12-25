@@ -47,7 +47,9 @@ export const API_DOMAINS = [
   // public.routes.js for any of these, by deliberate choice (Refunds'
   // approval workflow, Renew & Document's approval workflow, and the
   // reporting aggregates below all stay app-only for writes).
-  'refunds', 'renewdocument', 'deployedsummary', 'reports'
+  'refunds', 'renewdocument', 'deployedsummary', 'reports',
+  // Added 2026-12-25, explicit request — the Off-Lease "Approval Pending" tab (CEO refunds + Inspection approvals): read, and :write for bulk approve.
+  'approvalpending'
 ];
 
 /** Domains with an actual write endpoint wired in public.routes.js. `accounts`
@@ -57,7 +59,7 @@ export const API_DOMAINS = [
  *  different domain), the latter is a pure reporting aggregate
  *  (offleaseEfficiency.service.js writes nothing at all). Same reasoning for
  *  refunds/renewdocument/deployedsummary/reports above — read-only by design. */
-export const WRITE_CAPABLE_DOMAINS = ['leases', 'offlease'];
+export const WRITE_CAPABLE_DOMAINS = ['leases', 'offlease', 'approvalpending'];
 
 let indexEnsured = false;
 async function ensureIndex() {

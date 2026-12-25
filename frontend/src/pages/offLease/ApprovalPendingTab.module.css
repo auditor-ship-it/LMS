@@ -1,0 +1,63 @@
+/* "Pending Approvals" panel — styled after the reference screenshot given
+   2026-12-25: amber card, count badge, filter tiles, amber-headed table with
+   a Level pill and a blue Review button. */
+.panel {
+  background: #fffbea;
+  border: 1px solid #fde68a;
+  border-left: 6px solid #f59e0b;
+  border-radius: 14px;
+  padding: 16px 16px 8px;
+}
+.title { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; font-size: 18px; font-weight: 800; color: #92400e; }
+.badge { background: #f59e0b; color: #fff; border-radius: 999px; padding: 1px 10px; font-size: 13px; font-weight: 800; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.tile {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  padding: 12px 8px; background: #fff; border: 1.5px solid #5eead4; border-radius: 12px; cursor: pointer;
+  font-family: inherit;
+}
+.tile .num { font-size: 26px; font-weight: 800; line-height: 1.1; }
+.tile .lbl { font-size: 11px; font-weight: 800; letter-spacing: 0.5px; text-transform: uppercase; color: var(--text-2, #555); }
+.tileAll { border-color: #1e3a8a; }
+.tileAll .num { color: #1e3a8a; }
+.tileCeo { border-color: #c4b5fd; }
+.tileCeo .num { color: #7c3aed; }
+.tileInsp { border-color: #fdba74; }
+.tileInsp .num { color: #ea580c; }
+.tileActive { background: #1e3a8a; border-color: #1e3a8a; }
+.tileActive .num, .tileActive .lbl { color: #fff; }
+
+.bulkBar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  padding: 10px 12px; margin-bottom: 10px; background: #fff; border: 1px solid #fde68a; border-radius: 10px;
+}
+.bulkCount { font-size: 13px; font-weight: 700; margin-right: auto; }
+.remarks { min-width: 240px; padding: 7px 10px; border: 1.5px solid var(--line, #ddd); border-radius: 8px; font-size: 13px; font-family: inherit; }
+.report { margin: 0 0 10px; font-size: 13px; }
+.reportBad { color: #b91c1c; }
+
+.tableWrap { overflow-x: auto; margin-bottom: 8px; }
+.table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #fde68a; }
+.table th {
+  background: #fef3c7; color: #92400e; text-align: left; font-size: 11.5px; font-weight: 800;
+  letter-spacing: 0.5px; text-transform: uppercase; padding: 12px 14px; border: 1px solid #fde68a; white-space: nowrap;
+}
+.table td { padding: 12px 14px; border: 1px solid #fef3c7; font-size: 13px; vertical-align: middle; }
+.table tbody tr:nth-child(even) { background: #f8fafc; }
+.table td.center, .table th.center { text-align: center; }
+.chk { width: 44px; text-align: center; }
+.vendor { font-weight: 700; color: var(--text, #111); }
+.vendorSub { display: block; font-weight: 400; font-size: 11.5px; color: var(--text-3, #777); margin-top: 2px; }
+.billId { color: #1d4ed8; font-weight: 700; white-space: nowrap; }
+.when { color: var(--text-2, #555); white-space: nowrap; }
+.amount { color: #ea580c; font-weight: 800; white-space: nowrap; }
+.pill { display: inline-block; padding: 3px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fef3c7; color: #92400e; }
+.pillCeo { background: #ede9fe; color: #6d28d9; }
+.pillInsp { background: #ffedd5; color: #c2410c; }
+.review {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 0; border-radius: 6px;
+  background: #1e3a8a; color: #fff; font-weight: 700; font-size: 12.5px; cursor: pointer; font-family: inherit;
+}
+.review:hover { background: #1e40af; }
+.empty { padding: 28px; text-align: center; color: var(--text-3, #777); font-size: 13px; background: #fff; border: 1px solid #fde68a; }

@@ -24,6 +24,7 @@ import { SalePersonTab } from './SalePersonTab.jsx';
 import { StagePageBase } from '../stages/StagePageBase.jsx';
 import { SdRefundApprovalTab } from './SdRefundApprovalTab.jsx';
 import { InspectionApprovalQueue } from './InspectionApprovalQueue.jsx';
+import { ApprovalPendingTab } from './ApprovalPendingTab.jsx';
 import { FinalConfirmationQueue } from './FinalConfirmationQueue.jsx';
 import { STAGES } from '../../constants/stages.js';
 import styles from './OffLeasePage.module.css';
@@ -69,6 +70,8 @@ const TABS = [
   // Explicit request 2026-11-05 ("add the tab sale and one pop sale person
   // i am click the show unke offlease data") — see SalePersonTab.jsx.
   { key: 'salePerson', label: 'Sale Person' },
+  // Request 2026-12-25: CEO refund + Inspection approvals together, multi-select bulk approve — see ApprovalPendingTab.jsx.
+  { key: 'approvalPending', label: 'Approval Pending', countKey: 'approvalPending' },
   // key uses the internal number (it routes to the stage's columns); the label
   // shows the display number so the tabs read Stage 1..7 with no gap.
   /* countKey is the INTERNAL stage number — the same key the API returns
@@ -119,6 +122,7 @@ export function OffLeasePage() {
     if (t.key === 'lookup') return canAct('offleaselookup');
     // Same gate as Dashboard — it's built from the same underlying data.
     if (t.key === 'salePerson') return canAct('offleasedashboard');
+    // approvalPending is always shown (2026-12-25: it was invisible without the CEO/4A permissions, so nobody could tell it existed) — the panel itself says what to ask for.
     // Stage 6A/6B/6C only shown to callers who could actually act on that
     // approval stage — same gate SdRefundApprovalTab itself falls back to a
     // "no permission" message for, but hiding the tab entirely here is
@@ -144,7 +148,7 @@ export function OffLeasePage() {
   // is a different backend system entirely (see SD_REFUNDS_HOD_TAB's own doc
   // comment); SdRefundApprovalTab reports its count up via onCountChange the
   // moment it loads/changes.
-  const [sdRefundCounts, setSdRefundCounts] = useState({ sdRefundsHod: 0, sdRefundsAccounts: 0, sdRefundsCeo: 0 });
+  const [sdRefundCounts, setSdRefundCounts] = useState({ sdRefundsHod: 0, sdRefundsAccounts: 0, sdRefundsCeo: 0, approvalPending: 0 });
   const counts = { ...(countsData || {}), ...sdRefundCounts };
   // Badges reflect a container becoming eligible in the background (an
   // external Gate-In form submission, an FMS update) without a manual
@@ -192,6 +196,10 @@ export function OffLeasePage() {
           (e.g. a stale value from before a permission was revoked). */}
       {tab === 'dashboard' && canAct('offleasedashboard') && <PipelineDashboard onOpenTab={setTab} />}
       {tab === 'salePerson' && canAct('offleasedashboard') && <SalePersonTab onOpenTab={setTab} />}
+      {/* Mounted whenever visible (hidden when not active) so its badge stays live. */}
+      <div style={{ display: tab === 'approvalPending' ? 'block' : 'none' }}>
+        <ApprovalPendingTab onOpenTab={setTab} onCountChange={(n) => setSdRefundCounts((c) => (c.approvalPending === n ? c : { ...c, approvalPending: n }))} />
+      </div>
       {tab === 'approval' && <ApprovalQueue />}
       {tab === 'inspectionApproval' && <InspectionApprovalQueue />}
       {tab === 'finalConfirmation' && <FinalConfirmationQueue />}
