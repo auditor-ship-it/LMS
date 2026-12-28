@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Modal, Button, FileUpload } from '../../components/ui/index.js';
+import { fetchNextLeaseId } from '../../services/stage.service.js';
 import styles from './OffLeaseModal.module.css';
 
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.gif,.eml,.msg';
@@ -101,6 +102,12 @@ export function OffLeaseModal({ open, item, items, submitting, error, onClose, o
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const bulk = Array.isArray(items);
+  /* Off-Lease ID preview — explicit request 2026-12-28 (the ID must be
+     generated when the form is opened). Preview only: the real number is taken
+     at submit, so opening and cancelling never burns one. Two people opening at
+     the same moment can see the same preview; whoever submits second gets the
+     next number, and the record shows the real one. */
+  const [leaseIdPreview, setLeaseIdPreview] = useState('');
   /* BUG FOUND AND FIXED 2026-11-24 (live report — "Could not upload the
      email confirmation" shown even though the upload succeeded): the Submit
      button is only disabled once `uploading` state is set, and React state
@@ -113,6 +120,14 @@ export function OffLeaseModal({ open, item, items, submitting, error, onClose, o
      state) blocks re-entry the instant the first click starts, with no
      render delay to race. */
   const submittingRef = useRef(false);
+
+  useEffect(() => {
+    if (!open || bulk) { setLeaseIdPreview(''); return undefined; }
+    let live = true;
+    setLeaseIdPreview('');
+    fetchNextLeaseId().then((id) => { if (live) setLeaseIdPreview(id || ''); }).catch(() => {});
+    return () => { live = false; };
+  }, [open, item, bulk]);
 
   useEffect(() => {
     if (open) { setPersonName(''); setRemarks(''); setIntimationDate(todayStr()); setFinalBillingDate(addDaysIso(todayStr(), NOTICE_DAYS)); setBillingTouched(false); setClientEmailId(''); setEmailConfirmationFile(null); setLocationChange(false); setUploadError(''); submittingRef.current = false; }
@@ -199,6 +214,14 @@ export function OffLeaseModal({ open, item, items, submitting, error, onClose, o
           <label className={styles.field}>
             <span className={styles.label}>Container</span>
             <input type="text" value={item.row?.[0] || ''} disabled />
+          </label>
+        )}
+        {bulk ? (
+          <p className={styles.hint}>An Off-Lease ID is assigned to each container automatically.</p>
+        ) : (
+          <label className={styles.field}>
+            <span className={styles.label}>Off-Lease ID</span>
+            <input type="text" value={leaseIdPreview || 'Generating…'} disabled />
           </label>
         )}
         <label className={styles.field}>

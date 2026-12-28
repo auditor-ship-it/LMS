@@ -33,6 +33,7 @@ import { getSheetDataFromMongo } from './mongoSheetData.service.js';
 import { SHEETS } from '../config/sheets.config.js';
 import { safeStr } from '../utils/format.js';
 import { normKey, splitContainers } from '../utils/normalize.js';
+import { buildEntryStampMap, pickEntryStamp } from './olEntryStamp.service.js';
 import { OL_STAGE_INFO, _findOlColumnMulti, _offLeaseAccessGate, OL_MOVE_REASON_COL, OL_MOVE_TIMESTAMP_COL, OL_MOVE_DATE_COL, OL_MOVE_BY_COL, OL_MOVE_JUMP_TARGET_COL, OL_INSPECTION_APPROVAL_STATUS_COL, OL_INSPECTION_APPROVAL_TIMESTAMP_COL, OL_FINAL_CONFIRMATION_STATUS_COL, OL_FINAL_CONFIRMATION_TIMESTAMP_COL, OL_FINAL_CONFIRMATION_MOVE_REASONS } from './offlease.service.js';
 
 // Jump target (OL_MOVE_JUMP_TARGET_COL) internal stage -> display stage —
@@ -231,14 +232,9 @@ async function _buildEntryStampIndex() {
   const { headers, rows } = await getSheetDataFromMongo(SHEETS.DEPLOYED);
   const updCol = _findOlColumnMulti(headers, ['update']);
   const stsCol = _findOlColumnMulti(headers, ['status']);
-  const map = new Map();
-  if (updCol < 0) return map;
-  for (const r of rows) {
-    if (stsCol >= 0 && !/off[\s-]?lease/i.test(safeStr(r[stsCol]))) continue;
-    const k = normKey(r[0]);
-    if (k && !map.has(k)) map.set(k, safeStr(r[updCol]).trim());
-  }
-  return map;
+  const cliCol = _findOlColumnMulti(headers, ['customer name', 'client name']);
+  // Per container AND client — see olEntryStamp.service.js for the 2026-12-28 bug this fixes.
+  return buildEntryStampMap(rows, { updCol, stsCol, clientCol: cliCol >= 0 ? cliCol : 1 });
 }
 
 /** One OL_SHEET row's generic "Timestamp" cell for a given internal stage —
@@ -562,7 +558,7 @@ async function _buildRecordStages({ row, apStatusCol, apTsCol, entryStampIndex, 
   // Deployed-sheet off-lease stamp; Stage 3's entry is the STAGE-10
   // exception noted in this file's header comment.
   const entry = {};
-  entry['1'] = parseStamp(entryStampIndex.get(normKey(container)) || '');
+  entry['1'] = parseStamp(pickEntryStamp(entryStampIndex, container, client) || '');
   entry['1A'] = actual['1'];
   entry['2'] = actual['1A'];
   // deliberate exception — see header comment — but falls back to Stage 3's

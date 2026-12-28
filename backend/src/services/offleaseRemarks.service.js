@@ -192,6 +192,16 @@ export async function getRemarkIndex() {
   return index;
 }
 
+/** { "CONTAINER::LEASE": [remark rows] } — for the daily-remark rule
+ *  (utils/remarkDays.js). Same cached mirror read as getRemarkIndex. */
+export async function getRemarkRowsByRecord() {
+  const out = {};
+  for (const r of await readAllCached()) {
+    (out[key(r.containerNo, r.leaseId)] ||= []).push(r);
+  }
+  return out;
+}
+
 /** The full thread for one record, newest first.
  *
  * `stage`, when given (an internal stage number, as a string or number), scopes

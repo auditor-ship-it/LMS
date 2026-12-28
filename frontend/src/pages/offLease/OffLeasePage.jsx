@@ -20,7 +20,6 @@ import { LookupResult } from './LookupResult.jsx';
 import { exportLookupToExcel, exportLookupToPdf } from './lookupExport.js';
 import { useStageSelection, StageSelector } from './StageSelector.jsx';
 import { PipelineDashboard } from './PipelineDashboard.jsx';
-import { SalePersonTab } from './SalePersonTab.jsx';
 import { StagePageBase } from '../stages/StagePageBase.jsx';
 import { SdRefundApprovalTab } from './SdRefundApprovalTab.jsx';
 import { InspectionApprovalQueue } from './InspectionApprovalQueue.jsx';
@@ -67,9 +66,6 @@ const FINAL_CONFIRMATION_TAB = { key: 'finalConfirmation', label: 'Stage 4.5 (Ch
 const TABS = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'lookup', label: 'Container Lookup' },
-  // Explicit request 2026-11-05 ("add the tab sale and one pop sale person
-  // i am click the show unke offlease data") — see SalePersonTab.jsx.
-  { key: 'salePerson', label: 'Sale Person' },
   // Request 2026-12-25: CEO refund + Inspection approvals together, multi-select bulk approve — see ApprovalPendingTab.jsx.
   { key: 'approvalPending', label: 'Approval Pending', countKey: 'approvalPending' },
   // key uses the internal number (it routes to the stage's columns); the label
@@ -120,8 +116,6 @@ export function OffLeasePage() {
     if (t.key === 'approval' || t.key === 'sdRefundsHod' || t.key === 'sdRefundsAccounts' || t.key === 'sdRefundsCeo' || t.key === 'inspectionApproval' || t.key === 'finalConfirmation') return false;
     if (t.key === 'dashboard') return canAct('offleasedashboard');
     if (t.key === 'lookup') return canAct('offleaselookup');
-    // Same gate as Dashboard — it's built from the same underlying data.
-    if (t.key === 'salePerson') return canAct('offleasedashboard');
     // approvalPending is always shown (2026-12-25: it was invisible without the CEO/4A permissions, so nobody could tell it existed) — the panel itself says what to ask for.
     // Stage 6A/6B/6C only shown to callers who could actually act on that
     // approval stage — same gate SdRefundApprovalTab itself falls back to a
@@ -195,7 +189,6 @@ export function OffLeasePage() {
           braces against `tab` state ever landing on a gated key another way
           (e.g. a stale value from before a permission was revoked). */}
       {tab === 'dashboard' && canAct('offleasedashboard') && <PipelineDashboard onOpenTab={setTab} />}
-      {tab === 'salePerson' && canAct('offleasedashboard') && <SalePersonTab onOpenTab={setTab} />}
       {/* Mounted whenever visible (hidden when not active) so its badge stays live. */}
       <div style={{ display: tab === 'approvalPending' ? 'block' : 'none' }}>
         <ApprovalPendingTab onOpenTab={setTab} onCountChange={(n) => setSdRefundCounts((c) => (c.approvalPending === n ? c : { ...c, approvalPending: n }))} />

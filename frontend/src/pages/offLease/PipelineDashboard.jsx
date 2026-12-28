@@ -7,7 +7,6 @@ import { usePolling } from '../../hooks/usePolling.js';
 import { useAutoRefresh } from '../../hooks/useAutoRefresh.js';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue.js';
 import { fetchOffLeaseDashboard } from '../../services/offLease.service.js';
-import { fetchMyTasks } from '../../services/myTask.service.js';
 import { fetchRefunds } from '../../services/refunds.service.js';
 import { getOffLeaseTatReport, stampBillingMultiple } from '../../api/offlease.api.js';
 import { usePermission } from '../../hooks/usePermission.js';
@@ -181,11 +180,6 @@ export function PipelineDashboard({ onOpenTab }) {
   // Same background-eligibility catch as StagePageBase — see usePolling's doc comment.
   usePolling(() => reload({ silent: true }));
   useAutoRefresh('off-lease', () => reload({ silent: true }));
-  /* Lease Expiry's own overdue count — same source the sidebar badge reads
-     (getMyTasks -> .expired), fetched here too so the scorecard never shows
-     a different number than the nav item right next to it. */
-  const { data: taskCounts, loading: taskCountsLoading, reload: reloadTaskCounts } = useAsync(fetchMyTasks, []);
-  usePolling(() => reloadTaskCounts({ silent: true }));
   /* Stage 6A (HOD) / 6B (Accounts) / 6C (CEO) scorecards — explicit request
      2026-10-05, reworked 2026-10-07 to insert Accounts and make CEO
      conditional on amount. SD Refunds is a separate backend system entirely
@@ -650,24 +644,9 @@ export function PipelineDashboard({ onOpenTab }) {
             workflow entirely now, its KPI card gone with it, and every
             stage from Gate In onward shifted its display number back down
             by one. */}
-        {/* Reverted to individual cards, 2026-09-04 — the combined split
-            card read worse than two plain ones. Lease Expiry leads the row,
-            navigating to that page (same destination the sidebar's own nav
-            item goes to); Active Off-Lease keeps its own separate card. A
-            plain client-side sum of the two — no backend change needed,
-            both numbers are already loaded on this page. */}
-        <StatCard size="lg"
-          icon="grid" label="Total · Lease Expiry + Off-Lease"
-          value={(taskCounts?.expired != null && kpis.active != null) ? taskCounts.expired + kpis.active : '—'}
-          loading={loading || taskCountsLoading}
-          tint="neutral"
-        />
-        <StatCard size="lg"
-          icon="clock" label="Lease Expiry" value={taskCounts?.expired ?? '—'} loading={taskCountsLoading} tint="warn"
-          footnote={taskCounts?.expired > 0 ? 'Overdue' : undefined}
-          onClick={() => navigate(ROUTES.LEASE_EXPIRY)}
-        />
-        <StatCard size="lg" icon="package" label="Active off-lease requests" value={kpis.active ?? '—'} loading={loading} tint="navy" />
+        {/* The three big cards that led this row (Total · Lease Expiry + Off-Lease,
+            Lease Expiry, Active off-lease requests) were removed 2026-12-28 —
+            explicit request ("remove this"). The stage cards below start the row. */}
       </div>
 
       {/* Three rolled-up phase cards — see STAGE_GROUPS' own doc comment. */}

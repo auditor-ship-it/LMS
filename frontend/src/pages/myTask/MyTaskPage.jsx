@@ -59,6 +59,9 @@ const CARD_DEFS = [
   { key: 'olStage6', label: 'Off-Lease Stage 2: Transportation', owner: 'Kshirod Khatua', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'info', icon: 'package' },
   { key: 'olStage7', label: 'Off-Lease Stage 3: Gate In', owner: 'Nikhil', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'info', icon: 'package' },
   { key: 'olStage3', label: 'Off-Lease Stage 4: Inspection Checklist', owner: 'Sitaram', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'info', icon: 'package' },
+  { key: 'olInspectionApproval', label: 'Off-Lease Stage 4A: Inspection Approval', owner: 'Akash Sir', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'warn', icon: 'clock' },
+  { key: 'olFinalConfirmation', label: 'Off-Lease Stage 4.5: Final Confirmation', owner: 'Christopher', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'warn', icon: 'check-circle' },
+  { key: 'billingSendBackPending', label: 'Off-Lease Stage 1.1: Billing Send Back', owner: 'Christopher', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'warn', icon: 'refresh' },
   { key: 'olStage5', label: 'Off-Lease Stage 5: Final Billing', owner: 'Shivani', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'info', icon: 'package' },
   // ADDED 2026-10-05 (explicit request) — matches the Off-Lease dashboard
   // scorecards (PipelineDashboard.jsx): Stage 6 (SD Refunds, internal 11)
@@ -76,7 +79,8 @@ const CARD_DEFS = [
   // entirely rather than rendering the redundant-looking "FMS Closed (FMS Closed)".
   // RELABELED 2026-10-05 "FMS Closed" -> "Payment Status", matching the
   // Off-Lease dashboard's own Stage 7 card.
-  { key: 'olStage8', label: 'Off-Lease Stage 7: Payment Status', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'info', icon: 'package' }
+  { key: 'olStage8', label: 'Off-Lease Stage 7: Payment Status', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'info', icon: 'package' },
+  { key: 'olStage12', label: 'Off-Lease Stage 8: Payment Done', path: ROUTES.OFF_LEASE, group: GROUPS.OFFLEASE, tint: 'info', icon: 'package' }
 ];
 
 const CATEGORY_OPTIONS = Object.values(GROUPS).map((g) => ({ value: g, label: g }));

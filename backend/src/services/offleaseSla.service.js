@@ -201,7 +201,7 @@ export async function computeContainerSla(containerNo, opts = {}) {
 
   try {
     const { getOffLeaseEntryStamp } = await import('./offlease.service.js');
-    const entryStamp = await getOffLeaseEntryStamp(containerNo);
+    const entryStamp = await getOffLeaseEntryStamp(containerNo, detail.clientName || '');
     const sla = applySla(detail.stages || [], {
       entryStamp: entryStamp || detail.deployedDate,
       approvalStatus: detail.approvalStatus,
