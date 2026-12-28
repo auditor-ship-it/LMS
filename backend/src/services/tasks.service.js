@@ -126,6 +126,11 @@ export async function getMyTasks(user, force) {
       // getOffLeaseDashboardData's own kpis.billingSendBackPending below
       // instead, so this can never disagree with the live dashboard card.
       billingSendBackPending: 0,
+      // Added 2026-12-28 (explicit request: "all offlease scorecard all stage")
+      // — the Off-Lease dashboard's remaining cards that My Task lacked.
+      // Sourced from the SAME getOffLeaseDashboardData kpis the dashboard cards
+      // read, so the two can never disagree.
+      olInspectionApproval: 0, olFinalConfirmation: 0, olStage12: 0,
       /* Which cards the caller should see, or null for "show everything" (the
        * pre-existing, still-default behaviour for anyone not in this map).
        *
@@ -202,7 +207,13 @@ export async function getMyTasks(user, force) {
        ever applied that same subtraction, so My Task's own Stage 1 card and
        this report both still showed the undercount-inclusive 37 = 17 + 20.
        Subtracting here fixes it at the source for both. */
-    try { out.billingSendBackPending = (await getOffLeaseDashboardData(user)).kpis?.billingSendBackPending ?? 0; } catch (e) { /* noop */ }
+    try {
+      const kpis = (await getOffLeaseDashboardData(user)).kpis || {};
+      out.billingSendBackPending = kpis.billingSendBackPending ?? 0;
+      out.olInspectionApproval = kpis.inspectionApproval ?? 0;                                  // Stage 4A (Akash)
+      out.olFinalConfirmation = (kpis.finalConfirmation ?? 0) + (kpis.finalConfirmationSentBack ?? 0); // Stage 4.5, same sum as the dashboard card
+      out.olStage12 = kpis.byStage?.[12] ?? 0;                                                  // Stage 8 · Payment Done
+    } catch (e) { /* noop */ }
     out.olStage1 = Math.max(0, out.olStage1 - out.billingSendBackPending);
 
     /* Stage 6A/6B/6C — SD Refunds is a separate backend system (own sheet,

@@ -11,6 +11,7 @@ import { getOffLeaseTatReport } from '../services/offLeaseTatTracking.service.js
 import { assertRolesAdmin } from '../services/roles.service.js';
 import { notFound, AppError } from '../utils/AppError.js';
 import { isRateOrAmountHeader } from '../utils/isRateOrAmountHeader.js';
+import { remarkDaysForStage, REMARK_RULE_START, todayKey } from '../utils/remarkDays.js';
 
 /* ---- Core 8-stage pipeline ---- */
 
@@ -741,8 +742,11 @@ export async function getDashboardData(req, res) {
      Best-effort: a remarks failure must not take the whole pipeline view
      down, so every item still gets the field, just empty. */
   let index = {};
+  let byRecord = {};
+  const today = todayKey();
   try {
     index = await remarksService.getRemarkIndex();
+    byRecord = await remarksService.getRemarkRowsByRecord();
   } catch (e) {
     data.remarksError = e?.message || 'Could not load remarks';
   }
@@ -753,6 +757,15 @@ export async function getDashboardData(req, res) {
     it.remarkBy = hit?.latest?.enteredBy || '';
     it.remarkOn = hit?.latest?.timestamp || '';
     it.remarkCount = hit?.count || 0;
+    // Daily-remark rule (request 2026-12-28): the days that already have a
+    // remark for this record's CURRENT stage; the page works out what's missing.
+    const rk = `${String(it.container).trim().toUpperCase()}::${String(it.leaseId).trim().toUpperCase()}`;
+    it.remarkDates = remarkDaysForStage(byRecord[rk], it.currentStageNum);
+    // Still moving through the pipeline = needs a daily remark. Finished
+    // (Stage 8 Payment Done / released) and rejected records do not.
+    it.remarkRequired = (it.stageClass === 'stage' || it.stageClass === 'approval') && it.currentStageNum !== 12;
+    it.remarkStart = REMARK_RULE_START;
+    it.remarkToday = today;
   }
 
   res.json(data);
@@ -807,8 +820,10 @@ export async function addToTracking(req, res) {
   // Mongo-first — explicit report 2026-11-05 ("Google Sheets API rate limit
   // was hit" blocking this exact submission). See
   // addToOffLeaseTrackingFast's own doc comment in offlease.service.js.
-  const message = await offLeaseService.addToOffLeaseTrackingFast(containerNo, deployedRow, remarks, personName, req.user?.email, emailConfirmationUrl, !!locationChange, intimationDate, finalBillingDate, clientEmailId);
-  res.json({ message });
+  const result = await offLeaseService.addToOffLeaseTrackingFast(containerNo, deployedRow, remarks, personName, req.user?.email, emailConfirmationUrl, !!locationChange, intimationDate, finalBillingDate, clientEmailId);
+  // 'OK:OF0124' -> message 'OK' (unchanged for the frontend) + the new Off-Lease ID.
+  const created = /^OK:(.+)$/.exec(String(result));
+  res.json(created ? { message: 'OK', leaseId: created[1] } : { message: result });
 }
 
 /* ---- Stage 9: container movement log ---- */

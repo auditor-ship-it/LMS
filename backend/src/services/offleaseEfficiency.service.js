@@ -71,6 +71,7 @@ import { getMoveHistory } from './offleaseMoveHistory.service.js';
 import { SLA_MS, parseStamp } from './offleaseSla.service.js';
 import { safeStr, parseDate } from '../utils/format.js';
 import { normKey } from '../utils/normalize.js';
+import { buildEntryStampMap, pickEntryStamp } from './olEntryStamp.service.js';
 
 const OL_SHEET = SHEETS.OFF_LEASE_TRACKING;
 /* Internal stage numbers for Inspection/Billing/FMS Closure — matching
@@ -271,7 +272,7 @@ async function _resolveContainerStageEvents(row, entryByContainer, gfIndex, apSt
   const container = row[0];
   const clientName = row[5];
 
-  const entryAt = parseStamp(entryByContainer.get(normKey(container)) || '');
+  const entryAt = parseStamp(pickEntryStamp(entryByContainer, container, row[5]) || '');
 
   const apStatus = apStatusCol >= 0 ? safeStr(row[apStatusCol]).trim().toLowerCase() : '';
   const rejected = apStatus === 'rejected';
@@ -369,18 +370,13 @@ export async function getOffLeaseEfficiencyReport(user) {
 
   /* Off-lease entry stamp — identical lookup to attachStageTat's own (see
      offlease.service.js), read once here rather than once per container. */
-  const entryByContainer = new Map();
+  let entryByContainer = new Map();
   {
     const { headers: dh, rows: dr } = await getSheetDataFromMongo(SHEETS.DEPLOYED);
     const updCol = _findOlColumnMulti(dh, ['update']);
     const stsCol = _findOlColumnMulti(dh, ['status']);
-    if (updCol >= 0) {
-      for (const r of dr) {
-        if (stsCol >= 0 && !/off[\s-]?lease/i.test(safeStr(r[stsCol]))) continue;
-        const k = normKey(r[0]);
-        if (k && !entryByContainer.has(k)) entryByContainer.set(k, safeStr(r[updCol]).trim());
-      }
-    }
+    const cliCol = _findOlColumnMulti(dh, ['customer name', 'client name']);
+    entryByContainer = buildEntryStampMap(dr, { updCol, stsCol, clientCol: cliCol >= 0 ? cliCol : 1 });
   }
 
   const gfIndex = getGateFormIndexSync();

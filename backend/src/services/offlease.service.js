@@ -77,6 +77,7 @@ import { SHEETS, EXTERNAL_SPREADSHEETS } from '../config/sheets.config.js';
 import { env } from '../config/env.js';
 import { safeStr, safeAmt, toNum, formatDateVal, parseDate } from '../utils/format.js';
 import { normKey, splitContainers } from '../utils/normalize.js';
+import { buildEntryStampMap, pickEntryStamp } from './olEntryStamp.service.js';
 import { withSheetLock } from '../utils/sheetMutex.js';
 import { AppError, accessDenied, notFound } from '../utils/AppError.js';
 import { signLink, verifyLink } from '../utils/linkSigning.js';
@@ -2549,6 +2550,12 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
      the next reconcile settle the display format. */
   const newRow = new Array(14).fill('');
   newRow[0] = found[colMap.container] || containerNo;
+  /* Off-Lease ID assigned HERE, when the container is off-leased (explicit
+     request 2026-12-28 — it used to stay blank until Stage 1). Stage 1 keeps
+     an already-valid ID, so nothing downstream re-numbers it. Allocated only
+     after the duplicate check above, so a refused request burns no number. */
+  const leaseId = _formatLeaseId(await _allocateLeaseIdNumMongo(_leaseIdFloorFromRows(existingOl)));
+  newRow[1] = leaseId;
   newRow[2] = safeStr(found[colMap.size]);
   newRow[3] = safeStr(found[colMap.type]);
   newRow[4] = safeStr(found[colMap.clientCode]);
@@ -2610,6 +2617,7 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
     clientEmailsText: [clientEmail, safeStr(found[colMap.emails])].filter(Boolean).join('; '),
     actedBy: userEmail,
     fields: [
+      ['Off-Lease ID', leaseId],
       ['Location', safeStr(mirrorRow[6])],
       ['Valid Upto', safeStr(mirrorRow[8])],
       ['OL Intimation Date', safeStr(mirrorRow[10])],
@@ -2642,7 +2650,7 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
     }
   }
 
-  return 'OK';
+  return `OK:${leaseId}`;
 }
 
 /** The outbox replay target for addToOffLeaseTrackingFast above (registered
@@ -2790,6 +2798,7 @@ function _dmyFromIso(v) {
 async function _sendOffLeaseCreatedNotification(newRow, remarks, personName, emailConfirmationUrl) {
   const fields = [
     ['Container No', safeStr(newRow[0])],
+    ['Off-Lease ID', safeStr(newRow[1])],
     ['Size', safeStr(newRow[2])],
     ['Type', safeStr(newRow[3])],
     ['Client Code', safeStr(newRow[4])],
@@ -3116,21 +3125,17 @@ async function _createOffLeaseRecordFromFmsRow(containerNo, doRaw, clientNameHin
  * container went out on lease — often years earlier — so every container
  * looked like a 600-day breach.
  */
-export async function getOffLeaseEntryStamp(containerNo) {
+export async function getOffLeaseEntryStamp(containerNo, clientName = '') {
   const want = normKey(containerNo);
   if (!want) return '';
   try {
     const { headers, rows } = await getSheetDataFromMongo(SHEETS.DEPLOYED);
     const updCol = _findOlColumnMulti(headers, ['update']);
     const stsCol = _findOlColumnMulti(headers, ['status']);
+    const cliCol = _findOlColumnMulti(headers, ['customer name', 'client name']);
     if (updCol < 0) return '';
-
-    for (const r of rows) {
-      if (normKey(r[0]) !== want) continue;
-      if (stsCol >= 0 && !/off[\s-]?lease/i.test(safeStr(r[stsCol]))) continue;
-      const stamp = safeStr(r[updCol]).trim();
-      if (stamp) return stamp;
-    }
+    // Per container AND client (2026-12-28) — see olEntryStamp.service.js.
+    return pickEntryStamp(buildEntryStampMap(rows, { updCol, stsCol, clientCol: cliCol >= 0 ? cliCol : 1 }), containerNo, clientName);
   } catch (e) {
     console.error('[OL-ENTRY-STAMP]', e?.message || e);
   }
@@ -3494,6 +3499,15 @@ export async function getOffLeaseData(stage, opts = {}, user) {
     if (opts.filter === 'hold') { if (!OL_PARK_STAGES.has(Number(stage)) || !_isParked(row)) continue; }
     else if (Number(stage) === 1 && opts.filter === 'reject') { if (!rejected) continue; }
     else if (Number(stage) === 1 && rejected) continue;
+    /* CHANGED 2026-12-28 (explicit request: "hold pe hai tho hold wale stage
+       mai dikhe, baki koi stage mai na dikhe"): a record that is On Hold or
+       Disputed now shows ONLY in the Hold view, in none of the stage queues —
+       the 2026-12-08 "annotation, not a move" rule above is reversed on
+       purpose. Nothing is lost: the row never moves, and when the hold ends
+       (7-day auto-expiry, or Remove Hold/Dispute) the record is back in its
+       own stage's queue exactly where it was. The 2026-12-08 mass-hold
+       incident was the column-collision bug described above, not this rule. */
+    if (opts.filter !== 'hold' && !opts.includeParked && OL_PARK_STAGES.has(Number(stage)) && _isParked(row)) continue;
 
     /* Has this container's site delivery been recorded in STAGE-10?
        CHANGED 2026-11-20 (explicit request, live on CICU3876539/OF0110,
@@ -3620,6 +3634,7 @@ export async function getOffLeaseData(stage, opts = {}, user) {
       item.holdBy = safeStr(row[OL_HOLD_BY_COL]);
       item.holdTimestamp = safeStr(row[OL_HOLD_TIMESTAMP_COL]);
       item.onHold = _isOnHold(row);
+      item.holdExpiresAt = item.onHold ? _holdExpiryIso(row) : '';
       item.onDispute = _isOnDispute(row);
       item.disputeRemarks = safeStr(row[OL_DISPUTE_REMARKS_COL]);
       item.disputeBy = safeStr(row[OL_DISPUTE_BY_COL]);
@@ -3913,18 +3928,14 @@ export async function attachStageTat(result, stage) {
      delivery rule, so Stage 2's status column was never written and there is
      no completion time to start the clock from. Without this the TAT column
      rendered a dash on every row. */
-  const entryByContainer = new Map();
+  let entryByContainer = new Map();
   {
     const { headers: dh, rows: dr } = await getSheetDataFromMongo(SHEETS.DEPLOYED);
     const updCol = _findOlColumnMulti(dh, ['update']);
     const stsCol = _findOlColumnMulti(dh, ['status']);
-    if (updCol >= 0) {
-      for (const r of dr) {
-        if (stsCol >= 0 && !/off[\s-]?lease/i.test(safeStr(r[stsCol]))) continue;
-        const k = normKey(r[0]);
-        if (k && !entryByContainer.has(k)) entryByContainer.set(k, safeStr(r[updCol]).trim());
-      }
-    }
+    const cliCol = _findOlColumnMulti(dh, ['customer name', 'client name']);
+    // Per container AND client (2026-12-28) — see olEntryStamp.service.js.
+    entryByContainer = buildEntryStampMap(dr, { updCol, stsCol, clientCol: cliCol >= 0 ? cliCol : 1 });
   }
 
   const { rows } = await getSheetDataFromMongo(OL_SHEET);
@@ -3947,7 +3958,7 @@ export async function attachStageTat(result, stage) {
 
   for (const item of result.data) {
     const row = rows[item._rowNum - 2] || [];
-    const entry = entryByContainer.get(normKey(item.row?.[0])) || '';
+    const entry = pickEntryStamp(entryByContainer, item.row?.[0], row[5]) || '';
     /* Previous stage's completion, falling back to Gate In's own real
        completion signal (when applicable) and then the off-lease entry stamp
        when neither is available. */
@@ -4682,19 +4693,42 @@ async function _peekNextLeaseIdNum() {
  *  racing to the same number. Seeded once (see the one-off backfill this
  *  shipped with) from the live sheet's own max at the time; every
  *  allocation after that is Mongo-only. */
-async function _allocateLeaseIdNumMongo() {
+async function _allocateLeaseIdNumMongo(floor = 0) {
+  /* `floor` (2026-12-28): the highest OF/LEASE number already present in the
+     sheet mirror. An ID typed straight into the sheet by hand (it happens —
+     see OL_LEASE_ID_PREFIX's note) can sit above the counter; without the
+     floor the next allocation would collide with it. Pipeline-style update so
+     the max-then-add stays ONE atomic step across concurrent callers. */
   const doc = await getCollection('counters').findOneAndUpdate(
     { _id: 'offLeaseLeaseId' },
-    { $inc: { seq: 1 } },
+    [{ $set: { seq: { $add: [{ $max: [{ $ifNull: ['$seq', 0] }, Number(floor) || 0] }, 1] } } }],
     { upsert: true, returnDocument: 'after' }
   );
   return doc.seq;
 }
 
+/** Highest OF/LEASE number in column B of already-read Off-Lease Tracking rows. */
+function _leaseIdFloorFromRows(rows) {
+  let maxN = 0;
+  for (const r of rows || []) {
+    const m = safeStr(r?.[1]).trim().match(/^\s*(?:lease|of)\s*[-_ ]?\s*0*(\d+)\s*$/i);
+    if (m) maxN = Math.max(maxN, parseInt(m[1], 10) || 0);
+  }
+  return maxN;
+}
+
 export async function getNextLeaseId() {
   try {
-    await _ensureOffLeaseSheet();
-    return _formatLeaseId(await _peekNextLeaseIdNum());
+    /* Mongo-only preview (2026-12-28) — shown when the Off-Lease Container
+       form OPENS, so it must never touch live Sheets (quota). Read-only: the
+       counter is NOT advanced here, only at submit, so opening and cancelling
+       the form never burns a number. */
+    const [counter, { rows }] = await Promise.all([
+      getCollection('counters').findOne({ _id: 'offLeaseLeaseId' }),
+      getSheetDataFromMongo(OL_SHEET)
+    ]);
+    const next = Math.max(Number(counter?.seq) || 0, _leaseIdFloorFromRows(rows), OL_LEASE_ID_START - 1) + 1;
+    return _formatLeaseId(next);
   } catch (e) {
     console.error('[LEASE-ID] preview fail:', e?.message || e);
     return '';
@@ -7089,6 +7123,20 @@ export async function saveOffLeaseSendBackToStage1Fast(containerNo, userEmail, k
 
 const OL_HOLD_MAX_DAYS = 7;
 
+/** ISO time the hold will actually be released, or '' if the stamp is unreadable.
+ *  expireOldHolds runs once a day at 09:10 (jobs/index.js) and releases holds
+ *  at least 7 days old, so the real release is the first 09:10 run at or after
+ *  held-at + 7 days — not the exact 7-day mark. */
+export function _holdExpiryIso(row) {
+  const heldAt = parseDate(row[OL_HOLD_TIMESTAMP_COL]);
+  if (!heldAt) return '';
+  const due = new Date(heldAt.getTime() + OL_HOLD_MAX_DAYS * 86400000);
+  const run = new Date(due);
+  run.setHours(9, 10, 0, 0);
+  if (run < due) run.setDate(run.getDate() + 1);
+  return run.toISOString();
+}
+
 /**
  * 7-DAY HOLD AUTO-EXPIRY — explicit request 2026-10-30 ("hold mai 7 din tak
  * hi hold pe rahega, 7 days ho gye na stage 1 intimation stage mai wapas
@@ -8339,14 +8387,21 @@ export async function getOffLeaseDashboardData(user) {
    * BOTH records. Same fix applied to approvalPending just below, for the
    * identical reason. */
   const pendingByRow = new Map(); // _rowNum -> Set(stage nums it's pending in)
+  const parkedRows = new Set();   // _rowNum of records On Hold / Disputed — shown only under Hold
   const byStageQueueCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0 };
   await Promise.all(OL_ACTIVE_STAGE_NUMS.map(async (s) => {
     try {
-      const d = await getOffLeaseData(s, { deliveredKeys, gateFormIndex, sheetData }, user);
-      byStageQueueCounts[s] = d.data.length;
+      /* includeParked: this map is how a record's CURRENT STAGE is derived
+         below, and a held/disputed record still has one (it never moved) —
+         leaving it out would label it "Completed — container released". The
+         parked ones are then kept OUT of the stage counts and pendingStages
+         (2026-12-28: they show only under Hold), via parkedRows below. */
+      const d = await getOffLeaseData(s, { deliveredKeys, gateFormIndex, sheetData, includeParked: true }, user);
+      byStageQueueCounts[s] = d.data.filter((item) => !item.onHold && !item.onDispute).length;
       for (const item of d.data) {
         if (!pendingByRow.has(item._rowNum)) pendingByRow.set(item._rowNum, new Set());
         pendingByRow.get(item._rowNum).add(s);
+        if (item.onHold || item.onDispute) parkedRows.add(item._rowNum);
       }
       // VR/UTR auto-fetch (see _autoFetchVrUtrForPendingStage8's own doc
       // comment) — fire-and-forget, never awaited: this dashboard load must
@@ -8636,6 +8691,15 @@ export async function getOffLeaseDashboardData(user) {
       currentStageNum,
       onHold,
       onDispute,
+      /* When the record was parked, by whom, and (Hold only) when the 7-day
+         auto-expiry will put it back in its stage — shown on the row. */
+      holdTimestamp: onHold ? safeStr(row[OL_HOLD_TIMESTAMP_COL]) : '',
+      holdBy: onHold ? safeStr(row[OL_HOLD_BY_COL]) : '',
+      holdRemarks: onHold ? safeStr(row[OL_HOLD_REMARKS_COL]) : '',
+      holdExpiresAt: onHold ? _holdExpiryIso(row) : '',
+      disputeTimestamp: onDispute ? safeStr(row[OL_DISPUTE_TIMESTAMP_COL]) : '',
+      disputeBy: onDispute ? safeStr(row[OL_DISPUTE_BY_COL]) : '',
+      disputeRemarks: onDispute ? safeStr(row[OL_DISPUTE_REMARKS_COL]) : '',
       hasOutstanding,
       hasDamage,
       pendingInspectionApproval,
@@ -8658,7 +8722,7 @@ export async function getOffLeaseDashboardData(user) {
          (Inspection)" (count 1) showed 0 records — the one record behind
          that count had a DIFFERENT currentStageNum, since it was also
          pending in an earlier-in-workflow-order stage. */
-      pendingStages: [...(pendingByRow.get(rowNum) || [])]
+      pendingStages: parkedRows.has(rowNum) ? [] : [...(pendingByRow.get(rowNum) || [])]
     });
 
     if (!completed) kpis.active++;

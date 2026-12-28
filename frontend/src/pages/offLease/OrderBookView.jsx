@@ -8,6 +8,7 @@ import { usePermission } from '../../hooks/usePermission.js';
 import { Highlight } from './Highlight.jsx';
 import { StageDetailModal } from '../stages/StageDetailModal.jsx';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
+import { missingRemarkDays, shortDay, stampDay } from '../../utils/remarkPending.js';
 import styles from './OrderBookView.module.css';
 
 /**
@@ -447,8 +448,17 @@ export function statusOf(item, refundEntry) {
  * columns: a stage remark belongs to its stage and freezes when that stage
  * completes, whereas this is the running commentary on the record.
  */
-function RemarkCell({ item, onSaved }) {
+function RemarkCell({ item, onSaved, entryAt }) {
   const [open, setOpen] = useState(false);
+  /* Daily-remark rule (request 2026-12-28): which days still have no remark.
+     `days` starts from the server's list and is kept current locally after a
+     save/delete, like `local` below, so the chip clears the moment a remark
+     lands without reloading the dashboard. */
+  const [days, setDays] = useState(null);
+  const remarkDays = days || item.remarkDates || [];
+  const pending = item.remarkRequired
+    ? missingRemarkDays({ start: item.remarkStart, today: item.remarkToday, entryAt, remarkDates: remarkDays })
+    : { missed: [], dueToday: false };
   const [html, setHtml] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -533,6 +543,7 @@ function RemarkCell({ item, onSaved }) {
       setEditingId(null);
       setHtml('');
       setThread(null); // stale now — refetched on the next open
+      if (!editingId && item.remarkToday) setDays([...new Set([...remarkDays, item.remarkToday])]);
       /* An edit replaces the newest entry only if that IS the newest; a new
          remark always becomes it and adds to the count. */
       setLocal({
@@ -558,6 +569,10 @@ function RemarkCell({ item, onSaved }) {
          already told us it succeeded, and the surviving entries are unchanged. */
       const left = (thread || []).filter((x) => x.id !== r.id);
       setThread(left);
+      setDays([...new Set(left
+        .filter((x) => !x.stage || String(x.stage).trim() === String(item.currentStageNum ?? ''))
+        .map((x) => stampDay(x.timestamp))
+        .filter((d) => d && d >= (item.remarkStart || '')))]);
       const newest = left[0];
       setLocal({
         html: newest?.html || '',
@@ -678,6 +693,17 @@ function RemarkCell({ item, onSaved }) {
           </button>
         )}
       </div>
+
+      {(pending.missed.length > 0 || pending.dueToday) && (
+        <div className={styles.remarkDaily}>
+          {pending.missed.length > 0 && (
+            <span className={styles.remarkMissed} title="No remark was added on these dates">
+              Remark not added: {pending.missed.map(shortDay).join(', ')}
+            </span>
+          )}
+          {pending.dueToday && <span className={styles.remarkDue}>Today's remark pending</span>}
+        </div>
+      )}
 
       {!open && (view.html
         ? (
@@ -990,6 +1016,18 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
               )}
             </div>
 
+            {/* On Hold / Disputed (request 2026-12-28): a parked record shows ONLY in the
+                Hold view, so say plainly here that it is parked, since when, by whom,
+                and (Hold) the day the 7-day auto-expiry puts it back in its stage. */}
+            {(it.onHold || it.onDispute) && (
+              <div className={styles.parkedLine}>
+                <strong>{it.onDispute ? 'Disputed' : 'On Hold'}</strong>
+                {' since '}{formatActionTimestamp(it.onDispute ? it.disputeTimestamp : it.holdTimestamp) || '—'}
+                {(it.onDispute ? it.disputeBy : it.holdBy) ? ` · ${it.onDispute ? it.disputeBy : it.holdBy}` : ''}
+                {!it.onDispute && it.holdExpiresAt ? ` · back in its stage on ${formatActionTimestamp(it.holdExpiresAt).slice(0, 11)}` : ''}
+              </div>
+            )}
+
             <div className={styles.strip}>
               {chips.map((c) => {
                 /* A real stage chip (c.stageNumber set) opens that STAGE'S
@@ -1037,7 +1075,7 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
             </div>
           </div>
 
-          <RemarkCell item={it} onSaved={onRemarkSaved} />
+          <RemarkCell item={it} onSaved={onRemarkSaved} entryAt={currentTat?.entryAt} />
 
           <div className={styles.sideCol}>
             {/* Bulk SD Refund selection — explicit request 2026-11-10 ("stage

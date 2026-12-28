@@ -365,7 +365,7 @@ export function StagePageBase({ stageNumber, embedded }) {
             ...visibleHeaders,
             /* The remark captured in the Hold/Reject dialog — only
                meaningful, and only ever shown, on that same Stage 1 sub-tab. */
-            ...(parkExtras && subTab === 'hold' ? ['Parked', 'Remarks'] : []),
+            ...(parkExtras && subTab === 'hold' ? ['Parked', 'Parked Since', 'Remarks'] : []),
             ...(stage1Extras && subTab === 'reject' ? ['Reject Remarks'] : []),
             ...(readOnly ? ['Status'] : []),
             /* Budget in the header, so every cell below reads as "elapsed"
@@ -392,6 +392,14 @@ export function StagePageBase({ stageNumber, embedded }) {
             ...(parkExtras && subTab === 'hold'
               ? [
                 <td key="parked">{item?.onDispute ? 'Disputed' : 'On Hold'}</td>,
+                /* When it was parked — and, for a Hold, the day the 7-day
+                   auto-expiry puts it back in this stage (request 2026-12-28). */
+                <td key="parkedSince">
+                  {formatActionTimestamp(item?.onDispute ? item?.disputeTimestamp : item?.holdTimestamp) || '—'}
+                  {!item?.onDispute && item?.holdExpiresAt && (
+                    <div style={{ fontSize: 11, opacity: 0.75 }}>Back in stage: {formatActionTimestamp(item.holdExpiresAt).slice(0, 11)}</div>
+                  )}
+                </td>,
                 <td key="holdRemarks">{(item?.onDispute ? item?.disputeRemarks : item?.holdRemarks) || '—'}</td>
               ]
               : []),
