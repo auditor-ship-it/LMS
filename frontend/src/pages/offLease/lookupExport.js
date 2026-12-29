@@ -2,7 +2,7 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import {
   buildIdentityRows, buildProgressRows, buildFilledStages, lookupFileStamp,
-  checklistHead, buildEstimateTotals, buildEstimateRows, ESTIMATE_HEAD, money, CABIN_HEAD,
+  checklistHead, buildEstimateTotals, buildEstimateRows, estimateHead, money, CABIN_HEAD,
   buildInvoices, INVOICE_HEAD, buildHistoryRows, HISTORY_HEAD, buildMovements, MOVEMENT_HEAD, tatEntryText,
   buildKeyDates, buildReportSequence
 } from './lookupModel.js';
@@ -124,13 +124,15 @@ export function exportLookupToExcel(result) {
   const totals = buildEstimateTotals(result);
   if (totals) {
     const aoa = [
-      ESTIMATE_HEAD,
+      estimateHead(totals),
       ...buildEstimateRows(totals),
       [],
-      ['', '', '', 'Total Estimate', money(totals.total)]
+      totals.approval
+        ? ['', '', '', 'Total', money(totals.total), '', money(totals.approval.finalTotal)]
+        : ['', '', '', 'Total Estimate', money(totals.total)]
     ];
     const sheet = XLSX.utils.aoa_to_sheet(aoa);
-    sheet['!cols'] = [{ wch: 16 }, { wch: 34 }, { wch: 16 }, { wch: 46 }, { wch: 14 }];
+    sheet['!cols'] = [{ wch: 16 }, { wch: 34 }, { wch: 16 }, { wch: 46 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
     XLSX.utils.book_append_sheet(wb, sheet, 'Estimate Summary');
   }
 
@@ -214,8 +216,12 @@ export function exportLookupToPdf(result, selectedInternalStages) {
     rpt.y += CARD_GAP;
     rpt.openCard();
     drawSubHeading(rpt, doc, 'Repair Estimate Summary');
-    drawDataTable(rpt, doc, ESTIMATE_HEAD, buildEstimateRows(totals), [18, 38, 22, 44, 22], { compact: true });
-    drawTotalRow(rpt, doc, 'Total Estimate', money(totals.total), { compact: true });
+    drawDataTable(rpt, doc, estimateHead(totals), buildEstimateRows(totals), totals.approval ? [14, 28, 14, 26, 18, 18, 18] : [18, 38, 22, 44, 22], { compact: true });
+    drawTotalRow(rpt, doc, totals.approval ? "Total Estimate (Sitaram)" : 'Total Estimate', money(totals.total), { compact: true });
+    if (totals.approval) {
+      const a = totals.approval;
+      drawTotalRow(rpt, doc, `Final Approved Total — ${[a.status, a.by, a.at].filter(Boolean).join(' · ')}`, money(a.finalTotal), { compact: true });
+    }
     rpt.closeCard();
   };
   const drawStageCard = (s) => {

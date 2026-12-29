@@ -90,6 +90,7 @@ import { runAutoApproval } from './approve.service.js';
 import { getCollection } from './mongo.service.js';
 import { getSheetDataFromMongo, getMongoRowsWithKeys, appendMongoMirrorRow, patchMongoMirrorRowByKey } from './mongoSheetData.service.js';
 import { cacheRemove } from '../utils/memoryCache.js';
+import { buildInspectionReportPdf } from './inspectionReportPdf.service.js';
 import { enqueueSheetReplay } from './outbox.service.js';
 import { SLA_MS, parseStamp, humanize, budgetLabel } from './offleaseSla.service.js';
 import { salePersonScopeFor, matchesSalePersonScope, emailForSalePerson } from './salePersonAccess.service.js';
@@ -830,19 +831,14 @@ async function _checkFinalConfirmationTablePermission(userEmail) {
   await checkActionPermission('offlease12', userEmail);
 }
 
-/* TESTING MODE — same convention as OL_4A_EMAIL_TESTING above (explicit
-   request 2026-12-19: "mails auditor ko"): the Accounts notification goes to
-   auditor@crystalgroup.in alone until the real Accounts address is given.
-   TO GO LIVE: put the Accounts address(es) in OL_FC_INVOICE_LIVE_TO and set
-   OL_FC_INVOICE_EMAIL_TESTING to false. */
 /* UPDATE 2026-12-29 (explicit request: "pi raised ka email ... auditor shivani
    pushpa mansi crm and acctp"): the "Please raise PI / Tax Invoice" mail is now
-   LIVE — To: acctp@, CC: Auditor, Shivani, Pushpa, Mansi, CRM. Set
+   LIVE — To: accounts.mumbai@, CC: Auditor, Shivani, Pushpa, Mansi, CRM. Set
    OL_FC_INVOICE_EMAIL_TESTING back to true to route it to the auditor alone. */
 const OL_FC_INVOICE_EMAIL_TESTING = false;
 const OL_FC_INVOICE_TEST_RECIPIENT = 'auditor@crystalgroup.in';
-/* Address typed by the user as "acctp@" — confirm it is the right mailbox. */
-const OL_FC_INVOICE_LIVE_TO = ['acctp@crystalgroup.in'];
+/* 2026-12-29: Accounts mailbox changed from acctp@ to accounts.mumbai@ (explicit request). */
+const OL_FC_INVOICE_LIVE_TO = ['accounts.mumbai@crystalgroup.in'];
 const OL_FC_INVOICE_LIVE_CC = [
   'auditor@crystalgroup.in',
   'shivani.dhall@crystalgroup.in',
@@ -1008,9 +1004,11 @@ export async function saveFinalConfirmationInvoiceViaLink(rowNum, containerNo, t
     next.paymentReceivedAt = v ? at : '';
     next.invoiceHistory = _fcCapHistory([...(Array.isArray(next.invoiceHistory) ? next.invoiceHistory : []), _fcHistoryEvent('Accounts (via invoice link)', `Payment Received: ${v || 'cleared'}`)]);
   }
+  const oldTableForMail = JSON.parse(JSON.stringify(table));
   table[idx] = next;
   await getCollection(OL_SHEET).updateOne({ key }, { $set: { [`row.${OL_FINAL_CONFIRMATION_TABLE_COL}`]: JSON.stringify(table), updatedAt: new Date() } });
   cacheRemove(`mongo_raw_v1:${OL_SHEET}`);
+  _notifyCrmPiUploaded(row, containerNo, oldTableForMail, table);
   await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationTable', [containerNo, table, 'Accounts (via invoice link)', Number(rowNum)], { actor: 'Accounts (via invoice link)' });
   return { row: next, blockers: finalConfirmationInvoiceBlockers(table) };
 }
@@ -1051,7 +1049,7 @@ async function _notifyAccountsInvoiceTicked(row, containerNo, knownRow, oldTable
     let items = [];
     try { items = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { items = []; }
     if (!items.length) { try { items = _seedInspectionApprovalItems(row); } catch (e) { items = []; } }
-    const rep = await _buildInspectionReport(row, items, 'fc-photo');
+    const rep = await _buildInspectionReport(row, items, 'fc-photo', { finalOnly: true });
     const { th, td, money, itemsTable, attachments, finalTotal, originalTotal } = rep;
 
     const kindOf = (r) => (_fcRowIsPi(r) ? 'PI (Proforma Invoice)' : 'Tax Invoice');
@@ -1063,23 +1061,50 @@ async function _notifyAccountsInvoiceTicked(row, containerNo, knownRow, oldTable
         ${amountRows.map((r) => `<tr>${td(_escHtml(r.label))}${td(money(r.amount))}</tr>`).join('')}
       </table>` : '';
     const kinds = new Set(fresh.map((r) => (_fcRowIsPi(r) ? 'PI' : 'Tax Invoice')));
-    const subject = `Please raise ${[...kinds].join(' / ')} — ${containerNo} (${clientName || leaseId})`;
+    const subject = `Please raise ${[...kinds].join(' / ')} — ${leaseId ? `${leaseId} · ` : ''}${containerNo} (${clientName || '-'})`;
+
+    /* The inspection report also travels as an A4 PDF (explicit request
+       2026-12-29: "inspection ke saath ek report ... pdf attachment"). Best
+       effort: if it cannot be drawn the mail still goes with the in-body report. */
+    let pdfAttachment = null;
+    try {
+      const photoBufs = new Map();
+      for (const a of attachments) {
+        const m = /-(\d+)\.jpg$/.exec(a.filename || '');
+        if (m) photoBufs.set(Number(m[1]), a.content);
+      }
+      const pdf = await buildInspectionReportPdf({
+        containerNo, clientName, leaseId, lines: rep.lines, originalTotal, finalTotal, photos: photoBufs,
+        approval: {
+          status: safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim(),
+          by: safeStr(row[OL_INSPECTION_APPROVAL_USER_COL]).trim(),
+          at: safeStr(row[OL_INSPECTION_APPROVAL_TIMESTAMP_COL]).trim(),
+          remark: safeStr(row[OL_INSPECTION_APPROVAL_REMARK_COL]).trim()
+        }
+      });
+      pdfAttachment = { filename: `Inspection-Report-${containerNo}.pdf`, content: pdf, contentType: 'application/pdf' };
+    } catch (e) { console.error('[OL-4.5-INVOICE-MAIL] inspection PDF failed (mail still sent):', e?.message || e); }
 
     const html = `<div style="font-family:Arial,sans-serif;font-size:13px;">
-      <p>Please <strong>create the ${[...kinds].join(' / ')}</strong> for <strong>${_escHtml(containerNo)}</strong> (${_escHtml(clientName)} · ${_escHtml(leaseId)}):</p>
+      <p>Please <strong>create the ${[...kinds].join(' / ')}</strong> for:</p>
+      <table style="border-collapse:collapse;font-family:Arial,sans-serif;margin-bottom:8px;">
+        <tr>${th('Off-Lease ID')}${td(_escHtml(leaseId))}</tr>
+        <tr>${th('Container No')}${td(_escHtml(containerNo))}</tr>
+        <tr>${th('Client Name')}${td(_escHtml(clientName))}</tr>
+      </table>
       <ul>${requestLines.map((l) => `<li>${_escHtml(l)}</li>`).join('')}</ul>
       <p>Upload it on the Stage 4.5 page:
          <a href="${link}">Open ${_escHtml(containerNo)}</a></p>
       ${amountsTable}
       <h4 style="margin:16px 0 6px;">Inspection report</h4>
-      <p style="margin:0 0 6px;">Sitaram's estimate total <strong>₹${_olMoney(originalTotal)}</strong> · final approved total <strong>₹${_olMoney(finalTotal)}</strong></p>
+      <p style="margin:0 0 6px;">Final approved total <strong>₹${_olMoney(finalTotal)}</strong></p>
       ${itemsTable}
     </div>`;
     const body = [
-      `Container: ${containerNo}`, `Client: ${clientName}`, `Lease: ${leaseId}`, '',
+      `Off-Lease ID: ${leaseId || '-'}`, `Container: ${containerNo}`, `Client: ${clientName}`, '',
       'Please create:', ...requestLines, '',
-      `Estimate total ₹${_olMoney(originalTotal)} · final approved total ₹${_olMoney(finalTotal)}`,
-      'The full inspection report (per-line amounts and photos) is in the HTML version of this email.', '',
+      `Final approved total ₹${_olMoney(finalTotal)}`,
+      'The full inspection report (per-line amounts and photos) is in the HTML version of this email and in the attached PDF.', '',
       'Upload on the Stage 4.5 page:', link
     ].join('\n');
 
@@ -1093,7 +1118,7 @@ async function _notifyAccountsInvoiceTicked(row, containerNo, knownRow, oldTable
       subject: OL_FC_INVOICE_EMAIL_TESTING ? `[TEST] ${subject}` : subject,
       body: OL_FC_INVOICE_EMAIL_TESTING ? `*** TEST MODE — would go to ${liveTo || '(Accounts address not set)'}, CC ${OL_FC_INVOICE_LIVE_CC.join(', ')} ***\n\n${body}` : body,
       html,
-      attachments
+      attachments: pdfAttachment ? [...attachments, pdfAttachment] : attachments
     });
     if (!sent?.ok) throw new Error(sent?.error || 'the mail server did not accept the message');
     if (sent.stub) throw new Error('mail is not configured on this server (nothing was sent)');
@@ -1102,6 +1127,62 @@ async function _notifyAccountsInvoiceTicked(row, containerNo, knownRow, oldTable
   } catch (e) {
     console.error('[OL-4.5-INVOICE-MAIL] failed (table save unaffected):', e?.message || e);
     if (freshKeys.length) await _recordInvoiceMailResult(containerNo, knownRow, freshKeys, `Failed — ${String(e?.message || e).slice(0, 120)}`, userEmail);
+  }
+}
+
+/* When Accounts uploads a PI, CRM is told (explicit request 2026-12-29: "jab pi
+   upload hoga tho mail jana chhaiye crm ko — offlease id, container, client
+   name, pi"). The PI file itself is attached. No amounts in this mail. */
+const OL_FC_PI_UPLOADED_TO = ['crm@crystalgroup.in'];
+
+function _sniffFileExt(buf) {
+  if (!buf || buf.length < 4) return '';
+  if (buf.slice(0, 4).toString() === '%PDF') return '.pdf';
+  if (buf[0] === 0x89 && buf[1] === 0x50) return '.png';
+  if (buf[0] === 0xff && buf[1] === 0xd8) return '.jpg';
+  return '';
+}
+
+/** Mail CRM for every PI row whose uploaded file is new (old table vs new).
+ *  Best-effort: a mail failure never fails or rolls back the save, and an
+ *  outbox replay never mails (the caller's own save already did). */
+export async function _notifyCrmPiUploaded(row, containerNo, oldTable, newTable, opts = {}) {
+  try {
+    if (isOutboxReplay()) return;
+    const was = new Map((Array.isArray(oldTable) ? oldTable : []).map((r) => [r.key, safeStr(r?.invoiceFileUrl).trim()]));
+    const fresh = (Array.isArray(newTable) ? newTable : []).filter((r) => r && _fcRowIsPi(r)
+      && safeStr(r.invoiceFileUrl).trim() && safeStr(r.invoiceFileUrl).trim() !== (was.get(r.key) || ''));
+    if (!fresh.length) return;
+    const leaseId = safeStr(row[1]);
+    const clientName = safeStr(row[5]);
+    for (const r of fresh) {
+      const url = safeStr(r.invoiceFileUrl).trim();
+      const attachments = [];
+      try {
+        const id = extractFileId(url);
+        const buf = id ? await downloadFromDrive(id) : null;
+        if (buf) attachments.push({ filename: `PI-${leaseId || 'OL'}-${containerNo}${_sniffFileExt(buf)}`, content: buf });
+      } catch (e) { /* the link below still works */ }
+      const html = `<div style="font-family:Arial,sans-serif;font-size:13px;">
+        <p>The <strong>PI (Proforma Invoice)</strong> has been uploaded for:</p>
+        <table style="border-collapse:collapse;font-family:Arial,sans-serif;">
+          <tr><th style="padding:6px 10px;border:1px solid #ddd;background:#f4f4f4;text-align:left;">Off-Lease ID</th><td style="padding:6px 10px;border:1px solid #ddd;">${_escHtml(leaseId)}</td></tr>
+          <tr><th style="padding:6px 10px;border:1px solid #ddd;background:#f4f4f4;text-align:left;">Container No</th><td style="padding:6px 10px;border:1px solid #ddd;">${_escHtml(containerNo)}</td></tr>
+          <tr><th style="padding:6px 10px;border:1px solid #ddd;background:#f4f4f4;text-align:left;">Client Name</th><td style="padding:6px 10px;border:1px solid #ddd;">${_escHtml(clientName)}</td></tr>
+        </table>
+        <p>${attachments.length ? 'The PI is attached.' : `<a href="${_escHtml(url)}">Open the PI</a>`}</p>
+      </div>`;
+      const body = [`Off-Lease ID: ${leaseId || '-'}`, `Container: ${containerNo}`, `Client: ${clientName || '-'}`, '', attachments.length ? 'The PI is attached.' : `PI: ${url}`].join('\n');
+      const sent = await sendMail({
+        to: opts.to || OL_FC_PI_UPLOADED_TO.join(','),
+        subject: `${opts.to ? '[TEST] ' : ''}PI uploaded — ${leaseId ? `${leaseId} · ` : ''}${containerNo} (${clientName || '-'})`,
+        body, html, attachments
+      });
+      if (!sent?.ok || sent.stub) console.error('[OL-4.5-PI-UPLOADED-MAIL] not sent:', sent?.error || 'mail not configured');
+      else console.log(`[OL-4.5-PI-UPLOADED-MAIL] ${containerNo}: PI -> ${opts.to || OL_FC_PI_UPLOADED_TO.join(',')}`);
+    }
+  } catch (e) {
+    console.error('[OL-4.5-PI-UPLOADED-MAIL] failed (save unaffected):', e?.message || e);
   }
 }
 
@@ -7850,7 +7931,7 @@ const OL_4A_TEST_RECIPIENT = 'auditor@crystalgroup.in';
  *  photos embedded inline) as reusable pieces — shared by the Stage 4A decision
  *  mail and the Stage 4.5 "please raise PI / Tax Invoice" mail so both show the
  *  exact same figures. */
-export async function _buildInspectionReport(row, items, cidPrefix = 'appr-photo') {
+export async function _buildInspectionReport(row, items, cidPrefix = 'appr-photo', { finalOnly = false } = {}) {
   /* Inspector-side lookup by item name — OL_INSPECTION_POINTS and
      OL_MACHINE_POINTS are the same two lists _seedInspectionApprovalItems
      built the approver's grid from, so every seeded line finds its match;
@@ -7922,12 +8003,11 @@ export async function _buildInspectionReport(row, items, cidPrefix = 'appr-photo
 
   const itemsTable = lines.length ? `
     <table style="border-collapse:collapse;font-family:Arial,sans-serif;width:100%;">
-      <tr>${th('#')}${th('Section')}${th('Item')}${th('Condition')}${th("Sitaram's Estimate")}${th('CEO Approval')}${th('Final Amount')}${th('Photo')}${th("Sitaram's Remark")}</tr>
-      ${lines.map((l) => `<tr>${td(l.n)}${td(l.section)}${td(l.item)}${td(l.status)}${td(money(l.original))}${td(l.akash === '' ? '<span style="color:#888;">Not changed</span>' : money(l.akash))}${td(l.changed ? `<strong style="color:#b45309;">${money(l.final)}</strong>` : money(l.final))}${tdPhoto(l)}${td(l.inspectorRemark)}</tr>`).join('')}
+      <tr>${th('#')}${th('Section')}${th('Item')}${th('Condition')}${finalOnly ? '' : th("Sitaram's Estimate") + th('CEO Approval')}${th('Final Amount')}${th('Photo')}${th("Sitaram's Remark")}</tr>
+      ${lines.map((l) => `<tr>${td(l.n)}${td(l.section)}${td(l.item)}${td(l.status)}${finalOnly ? '' : td(money(l.original)) + td(l.akash === '' ? '<span style="color:#888;">Not changed</span>' : money(l.akash))}${td(l.changed ? `<strong style="color:#b45309;">${money(l.final)}</strong>` : money(l.final))}${tdPhoto(l)}${td(l.inspectorRemark)}</tr>`).join('')}
       <tr>
         <td colspan="4" style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;"><strong>Total</strong></td>
-        ${td(`<strong>₹${_olMoney(originalTotal)}</strong>`)}
-        ${td('')}
+        ${finalOnly ? '' : td(`<strong>₹${_olMoney(originalTotal)}</strong>`) + td('')}
         ${td(`<strong>₹${_olMoney(finalTotal)}</strong>`)}
         <td colspan="2" style="padding:6px 10px;border:1px solid #ddd;"></td>
       </tr>
@@ -10585,7 +10665,7 @@ export async function saveOffLeaseFinalConfirmationTable(containerNo, table, use
     await batchUpdateValues([
       { range: `'${OL_SHEET}'!${colLetter(OL_FINAL_CONFIRMATION_TABLE_COL)}${rn}`, values: [[tableJson]] }
     ]);
-    if (!isOutboxReplay()) _notifyAccountsInvoiceTicked(prevRow, containerNo, rn, prevTable, stamped, userEmail);
+    if (!isOutboxReplay()) { _notifyAccountsInvoiceTicked(prevRow, containerNo, rn, prevTable, stamped, userEmail); _notifyCrmPiUploaded(prevRow, containerNo, prevTable, stamped); }
     /* An outbox replay only brings the SHEET up to date: Mongo already holds the
        newer truth (the mail result and the history are appended to it while the
        replay waits in the queue), and re-writing the older table over it is what
@@ -10620,6 +10700,7 @@ export async function saveOffLeaseFinalConfirmationTableFast(containerNo, table,
   /* Mailed here (the user's own save), never from the outbox replay above —
      the replay re-runs the central function, which would mail a second time. */
   _notifyAccountsInvoiceTicked(found.row, containerNo, resolvedRow, prevTable, stamped, userEmail);
+  _notifyCrmPiUploaded(found.row, containerNo, prevTable, stamped);
   await enqueueSheetReplay('offlease.saveOffLeaseFinalConfirmationTable', [containerNo, stamped, userEmail, resolvedRow], { actor: userEmail });
   return 'OK';
 }
