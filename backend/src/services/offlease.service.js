@@ -736,6 +736,13 @@ function _seedFinalConfirmationTable() {
  *  Confirmation queue's own row build), so it's factored out once instead
  *  of a third copy of the same JSON-parse + seed-if-approved-and-empty
  *  logic. */
+/** True when the row reached Stage 4.5 by a Purchased / Location Change move
+ *  (no Stage 4 inspection, no Stage 4A approval) rather than the normal door. */
+function _fcLandedByMove(row) {
+  return OL_FINAL_CONFIRMATION_MOVE_REASONS.has(safeStr(row[OL_MOVE_REASON_COL]).trim())
+    && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() !== 'Approved';
+}
+
 function _readFinalConfirmationTableForRow(row) {
   let table = [];
   try { table = JSON.parse(safeStr(row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
@@ -745,6 +752,10 @@ function _readFinalConfirmationTableForRow(row) {
   if (!table.length && (safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved'
     || OL_FINAL_CONFIRMATION_MOVE_REASONS.has(safeStr(row[OL_MOVE_REASON_COL]).trim()))) {
     table = _seedFinalConfirmationTable();
+    /* A Purchased / Location Change move never ran an inspection, so there is
+       no Repair Estimate (Inspection) line — and no PI / Tax Invoice to raise
+       for one. Only the other three rows apply. */
+    if (_fcLandedByMove(row)) table = table.filter((t) => t.key !== 'repairEstimate');
     let apprItems = [];
     try { apprItems = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { apprItems = []; }
     const approvedTotal = _olApprovedInspectionTotal(apprItems);
@@ -9580,6 +9591,8 @@ export async function getOffLeaseContainerDetail(containerNo, leaseId, user, kno
              The record page used to infer "4.5 is current" from 4A =
              Approved alone, so those moves showed Stage 5 instead. */
           pending: _isPendingFinalConfirmation(row),
+          /* Reached 4.5 by a move: Stage 4 / 4A / Gate In did not happen. */
+          viaMove: _fcLandedByMove(row),
           table: _readFinalConfirmationTableForRow(row)
         }
       } : {}),
