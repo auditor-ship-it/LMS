@@ -3,7 +3,7 @@ import { FileLink, isFileUrl } from '../../components/ui/FileLink.jsx';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
 import {
   buildIdentityRows, buildHistoryRows, buildMovements, buildInvoices, buildEstimateTotals,
-  HISTORY_HEAD, MOVEMENT_HEAD, INVOICE_HEAD, ESTIMATE_HEAD, tatEntryText, money
+  HISTORY_HEAD, MOVEMENT_HEAD, INVOICE_HEAD, estimateHead, tatEntryText, money
 } from './lookupModel.js';
 import styles from './LookupResult.module.css';
 
@@ -164,15 +164,18 @@ export function FilledStageCard({ stage: s }) {
  * Good/Damage pill styling as ChecklistTable below, for the same reason.
  */
 export function EstimateSummaryTable({ totals }) {
+  const ap = totals.approval;
+  const head = estimateHead(totals);
   return (
     <div className={styles.filledCard}>
       <div className={styles.filledHeader}>
         <span className={styles.filledTitle}>Repair Estimate Summary</span>
+        {ap && <span className={styles.filledMeta}>{[ap.status, ap.by, ap.at].filter(Boolean).join(' · ')}</span>}
       </div>
       <div className={styles.histWrap}>
         <table className={styles.histTable}>
           <thead>
-            <tr>{ESTIMATE_HEAD.map((h, i) => <th key={h} className={i === ESTIMATE_HEAD.length - 1 ? styles.tRight : ''}>{h}</th>)}</tr>
+            <tr>{head.map((h, i) => <th key={h} className={i >= 4 ? styles.tRight : ''}>{h}</th>)}</tr>
           </thead>
           <tbody>
             {totals.lines.map((l, i) => {
@@ -184,16 +187,38 @@ export function EstimateSummaryTable({ totals }) {
                   <td>{l.item}</td>
                   <td>{tone ? <span className={tone}>{l.status}</span> : (l.status || '—')}</td>
                   <td>{l.remark || '—'}</td>
-                  <td className={styles.tRight}>₹{money(l.amount)}</td>
+                  {ap ? (
+                    <>
+                      <td className={styles.tRight}>{l.addedByApprover ? '—' : `₹${money(l.amount)}`}</td>
+                      <td className={styles.tRight}>{l.approved == null ? <span style={{ color: '#94a3b8' }}>Not changed</span> : `₹${money(l.approved)}`}</td>
+                      <td className={styles.tRight} style={l.approved != null && l.approved !== l.amount ? { fontWeight: 700, color: '#b45309' } : undefined}>₹{money(l.final ?? l.amount)}</td>
+                    </>
+                  ) : (
+                    <td className={styles.tRight}>₹{money(l.amount)}</td>
+                  )}
                 </tr>
               );
             })}
           </tbody>
           <tfoot>
-            <tr className={styles.invTotalRow}>
-              <td colSpan={4}>Total Estimate</td>
-              <td className={styles.tRight}>₹{money(totals.total)}</td>
-            </tr>
+            {ap ? (
+              <>
+                <tr className={styles.invTotalRow}>
+                  <td colSpan={4}>Total Estimate (Sitaram)</td>
+                  <td className={styles.tRight}>₹{money(totals.total)}</td>
+                  <td colSpan={2} />
+                </tr>
+                <tr className={styles.invTotalRow}>
+                  <td colSpan={6}>Final Approved Total — {ap.status}{ap.by ? ` · ${ap.by}` : ''}{ap.at ? ` · ${ap.at}` : ''}</td>
+                  <td className={styles.tRight}>₹{money(ap.finalTotal)}</td>
+                </tr>
+              </>
+            ) : (
+              <tr className={styles.invTotalRow}>
+                <td colSpan={4}>Total Estimate</td>
+                <td className={styles.tRight}>₹{money(totals.total)}</td>
+              </tr>
+            )}
           </tfoot>
         </table>
       </div>

@@ -334,7 +334,39 @@ export function buildEstimateTotals(result) {
   }
 
   if (!lines.length) return null;
-  return { lines, total: lines.reduce((sum, l) => sum + l.amount, 0) };
+  const total = lines.reduce((sum, l) => sum + l.amount, 0);
+
+  /* Stage 4A (Inspection Approval): once the approver has decided, show his
+     FINAL figures beside Sitaram's estimate (request 2026-12-29: "idhar final
+     approval dikhna chahiye"). Same rule as the backend's _olFinalLineAmount:
+     the approver's amount where he typed one (a typed 0 counts), otherwise the
+     inspector's original. Lines the approver ADDED (e.g. Cleaning & Repainting)
+     are appended — they are not in Sitaram's list at all. */
+  const ap = stage3.inspectionApproval;
+  const apItems = Array.isArray(ap?.items) ? ap.items : [];
+  const norm = (v) => String(v ?? '').trim().toLowerCase();
+  if (!(ap && norm(ap.status) === 'approved' && apItems.length)) return { lines, total };
+
+  const typed = (it) => String(it?.akashAmount ?? '').trim();
+  const used = new Set();
+  for (const l of lines) {
+    const it = apItems.find((x) => (l.section === 'Labour' ? norm(x.section) === 'labour' : norm(x.section) === norm(l.section) && norm(x.item) === norm(l.item)));
+    if (it) used.add(it);
+    const t = it ? typed(it) : '';
+    l.approved = t === '' ? null : amountOf(t);
+    l.final = t === '' ? l.amount : amountOf(t);
+  }
+  for (const it of apItems) {
+    if (used.has(it) || typed(it) === '') continue;
+    const v = amountOf(typed(it));
+    lines.push({ section: cellText(it.section) || 'Additional', item: cellText(it.item), status: cellText(it.status), remark: cellText(it.remark), amount: 0, approved: v, final: v, addedByApprover: true });
+  }
+  const finalTotal = lines.reduce((sum, l) => sum + (l.final ?? l.amount), 0);
+  return {
+    lines,
+    total,
+    approval: { status: cellText(ap.status), by: cellText(ap.user), at: cellText(ap.timestamp), remark: cellText(ap.remark), finalTotal }
+  };
 }
 
 /**
@@ -402,7 +434,17 @@ export function buildBilling(result) {
 
 /** Header + rows for the estimate summary table, shared by the PDF and Excel. */
 export const ESTIMATE_HEAD = ['Section', 'Item', 'Condition', 'Remarks', 'Amount'];
+export const ESTIMATE_HEAD_APPROVED = ['Section', 'Item', 'Condition', 'Remarks', "Sitaram's Estimate", 'Approved Change', 'Final Amount'];
+export const estimateHead = (totals) => (totals.approval ? ESTIMATE_HEAD_APPROVED : ESTIMATE_HEAD);
 export function buildEstimateRows(totals) {
+  if (totals.approval) {
+    return totals.lines.map((l) => [
+      l.section, l.item, l.status || '—', l.remark || '—',
+      l.addedByApprover ? '—' : money(l.amount),
+      l.approved == null ? 'Not changed' : money(l.approved),
+      money(l.final ?? l.amount)
+    ]);
+  }
   return totals.lines.map((l) => [l.section, l.item, l.status || '—', l.remark || '—', money(l.amount)]);
 }
 
