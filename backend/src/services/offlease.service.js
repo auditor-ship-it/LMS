@@ -739,7 +739,11 @@ function _seedFinalConfirmationTable() {
 function _readFinalConfirmationTableForRow(row) {
   let table = [];
   try { table = JSON.parse(safeStr(row[OL_FINAL_CONFIRMATION_TABLE_COL]) || '[]'); } catch (e) { table = []; }
-  if (!table.length && safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved') {
+  /* Seeded for the Purchased / Location Change moves too: they land at 4.5
+     with no Stage 4A approval, and without the seed their table was empty —
+     nothing to fill in or confirm. (No repair estimate to prefill there.) */
+  if (!table.length && (safeStr(row[OL_INSPECTION_APPROVAL_STATUS_COL]).trim() === 'Approved'
+    || OL_FINAL_CONFIRMATION_MOVE_REASONS.has(safeStr(row[OL_MOVE_REASON_COL]).trim()))) {
     table = _seedFinalConfirmationTable();
     let apprItems = [];
     try { apprItems = JSON.parse(safeStr(row[OL_INSPECTION_APPROVAL_ITEMS_COL]) || '[]'); } catch (e) { apprItems = []; }
@@ -820,12 +824,21 @@ async function _checkFinalConfirmationTablePermission(userEmail) {
    auditor@crystalgroup.in alone until the real Accounts address is given.
    TO GO LIVE: put the Accounts address(es) in OL_FC_INVOICE_LIVE_TO and set
    OL_FC_INVOICE_EMAIL_TESTING to false. */
-const OL_FC_INVOICE_EMAIL_TESTING = true;
+/* UPDATE 2026-12-29 (explicit request: "pi raised ka email ... auditor shivani
+   pushpa mansi crm and acctp"): the "Please raise PI / Tax Invoice" mail is now
+   LIVE — To: acctp@, CC: Auditor, Shivani, Pushpa, Mansi, CRM. Set
+   OL_FC_INVOICE_EMAIL_TESTING back to true to route it to the auditor alone. */
+const OL_FC_INVOICE_EMAIL_TESTING = false;
 const OL_FC_INVOICE_TEST_RECIPIENT = 'auditor@crystalgroup.in';
-/* Explicit request 2026-12-23: the PI / Tax Invoice request goes to Accounts with
-   Shivani in CC. Address typed by the user as "acctp@" — confirm before go-live. */
+/* Address typed by the user as "acctp@" — confirm it is the right mailbox. */
 const OL_FC_INVOICE_LIVE_TO = ['acctp@crystalgroup.in'];
-const OL_FC_INVOICE_LIVE_CC = ['shivani.dhall@crystalgroup.in'];
+const OL_FC_INVOICE_LIVE_CC = [
+  'auditor@crystalgroup.in',
+  'shivani.dhall@crystalgroup.in',
+  'pushpa.shetty@crystalgroup.in',
+  'mansi.agarwal@crystalgroup.in',
+  'crm@crystalgroup.in'
+];
 const OL_FC_RECORD_URL = 'https://lease.crystalgrp.xyz/off-lease/record';
 
 function _escHtml(v) { return safeStr(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
@@ -8307,24 +8320,19 @@ const OL_DASHBOARD_TTL_SECS = 20;
  * falls through. Mongo-backed and cached upstream, so this costs no live
  * Sheets read.
  *
- * Keyed by container only, NOT container+client. The Deployed row is the
- * one this off-lease was raised FROM, and a re-leased container gets a new
- * Deployed row whose Status is no longer Off-Lease, so the filter above
- * already keeps the two apart; first match wins.
+ * Keyed by container AND client (2026-12-28; it used to be container only —
+ * "first match wins" — which handed an EARLIER client's off-lease date to a
+ * later lease of the same container name, e.g. Site Cabin 56). See
+ * olEntryStamp.service.js. Read it with pickEntryStamp(map, container, client).
  */
 async function _offLeaseRaisedAtIndex() {
-  const map = new Map();
   try {
     const { rows } = await getSheetDataFromMongo(SHEETS.DEPLOYED);
-    for (const r of rows) {
-      if (!/off[\s-]?lease/i.test(safeStr(r[22]))) continue;
-      const k = _containerKey(r[0]);
-      if (k && !map.has(k)) map.set(k, safeStr(r[21]).trim());
-    }
+    return buildEntryStampMap(rows, { updCol: 21, stsCol: 22, clientCol: 1 });
   } catch (e) {
     console.error('[OL-RAISED-AT] index build failed (column degrades to blank):', e?.message || e);
+    return new Map();
   }
-  return map;
 }
 
 export async function getOffLeaseDashboardData(user) {
@@ -8630,7 +8638,10 @@ export async function getOffLeaseDashboardData(user) {
       /* When the off-lease was RAISED in the app — distinct from
          intimationDate just above, which is when the CLIENT gave notice
          and is routinely backdated. See _offLeaseRaisedAtIndex. */
-      offLeaseRaisedAt: fmtCell(raisedAtIndex.get(containerKey) || ''),
+      offLeaseRaisedAt: fmtCell(pickEntryStamp(raisedAtIndex, row[0], row[5]) || ''),
+      // Same moment WITH the time of day (offLeaseRaisedAt above is date-only) —
+      // the "Form submitted" box on the Off-Lease list row, request 2026-12-28.
+      offLeaseRaisedStamp: pickEntryStamp(raisedAtIndex, row[0], row[5]) || '',
       /* Money behind this record — explicit request 2026-12-14 ("kitne
          inpection kitne amount ka hua hai all techiacisn cost add kar ke
          haa kitna biling hua hai"), for the Reports page's Off-Lease
@@ -9111,6 +9122,11 @@ export async function getOffLeaseContainerDetail(containerNo, leaseId, user, kno
   res.deployedDate = formatDateVal(row[7]);
   res.validUpto = formatDateVal(row[8]);
   res.rate = safeAmt(row[9]);
+  /* Key dates for the record report (request 2026-12-28): when the CLIENT gave
+     notice, and when the Off-Lease form was actually submitted in the app
+     (Deployed-sheet stamp, matched on container + client). */
+  res.intimationDate = fmtCell(row[10]);
+  try { res.offLeaseRaisedStamp = await getOffLeaseEntryStamp(res.container, res.clientName); } catch (e) { res.offLeaseRaisedStamp = ''; }
 
   /* BUG FOUND AND FIXED 2026-10-28 ("coustomwr name is diffrent order no
      wrong fethc", container TCKU2842760): this STAGE-9 lookup used to run
@@ -9559,6 +9575,11 @@ export async function getOffLeaseContainerDetail(containerNo, leaseId, user, kno
           user: safeStr(row[OL_FINAL_CONFIRMATION_USER_COL]).trim(),
           timestamp: safeStr(row[OL_FINAL_CONFIRMATION_TIMESTAMP_COL]).trim(),
           autoApproved: safeStr(row[OL_INSPECTION_APPROVAL_USER_COL]).trim() === 'Auto — No Estimate/Technician Cost',
+          /* True while this row is waiting at 4.5 — including the Purchased /
+             Location Change moves that land here with NO Stage 4A approval.
+             The record page used to infer "4.5 is current" from 4A =
+             Approved alone, so those moves showed Stage 5 instead. */
+          pending: _isPendingFinalConfirmation(row),
           table: _readFinalConfirmationTableForRow(row)
         }
       } : {}),

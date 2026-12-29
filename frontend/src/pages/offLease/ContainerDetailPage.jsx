@@ -275,7 +275,7 @@ export function ContainerDetailPage({ isActive }) {
   const fcStage = stages.find((x) => x.finalConfirmation);
   const firstOpenStage = stages.find((x) => !x.done && !x.impliedDone);
   const fcHoldsBilling = !!firstOpenStage && firstOpenStage.stage === 5
-    && fcStage?.inspectionApproval?.status === 'Approved'
+    && (fcStage?.inspectionApproval?.status === 'Approved' || !!fcStage?.finalConfirmation?.pending)
     && fcStage?.finalConfirmation?.status !== 'Confirmed';
   const openStage = (s) => {
     const isCurrent = !gateBlocking && !fcHoldsBilling && s.stage === firstOpenStage?.stage;
@@ -882,7 +882,7 @@ export function ContainerDetailPage({ isActive }) {
               const fcDisplayStatus = fc.status || (fc.autoApproved ? 'Auto Approval' : 'Pending');
               const fcTone = fc.status === 'Confirmed' ? styles.railDone
                 : fc.status === 'Sent Back' ? styles.railRejected
-                  : (inspStatus === 'Approved') ? styles.railCurrent : '';
+                  : (inspStatus === 'Approved' || fc.pending) ? styles.railCurrent : '';
               const fcDot = (
                 <button
                   key="finalConfirmation"

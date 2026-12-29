@@ -52,7 +52,7 @@ const OWNER_BY_TAB = {
   stage8: 'FMS Done',
   /* 4A/4.5 rows used to show "—" in the With column: neither tab was in this
      map. Same owners the KPI cards' footnotes name (2026-12-18). */
-  inspectionApproval: 'Akash', finalConfirmation: 'Christopher'
+  inspectionApproval: 'Akash Sir', finalConfirmation: 'Christopher'
 };
 
 /** Plain text from a remark's stored HTML (RichTextEditor output) — same
@@ -656,13 +656,25 @@ export function PipelineDashboard({ onOpenTab }) {
           // "S1 2d3h + 1A 0d5h + S2 1d2h" — short per-stage tag (numeric
           // tatKey -> "S<n>", a gate key like '1A'/'6C' shown as-is, already
           // reads as a stage).
-          const breakdown = gt.perStage
-            .map((p) => `${/^\d+$/.test(p.tatKey) ? `S${p.tatKey}` : p.tatKey} ${formatDurationMs(p.budgetMs)}`)
-            .join(' + ');
+          // Same numbers as before (no new TAT maths) — now laid out as a total plus
+          // one small chip per stage, instead of one long "a + b + c" line.
+          const tatParts = gt.perStage.map((p) => ({
+            label: /^\d+$/.test(p.tatKey) ? `S${p.tatKey}` : p.tatKey,
+            dur: formatDurationMs(p.budgetMs)
+          }));
           return (
             <StatCard size="xs" key={gk}
               icon={group.icon} label={group.label} value={groupTotals[gk] ?? '—'} loading={loading}
-              footnote={`TAT Budget ${formatDurationMs(gt.totalMs)} = ${breakdown}`}
+              footnote={(
+                <span className={styles.tatBlock}>
+                  <span className={styles.tatTotal}>TAT Budget <b>{formatDurationMs(gt.totalMs)}</b></span>
+                  <span className={styles.tatParts}>
+                    {tatParts.map((t) => (
+                      <span key={t.label} className={styles.tatPart}>{t.label} <b>{t.dur}</b></span>
+                    ))}
+                  </span>
+                </span>
+              )}
               tint={group.tint} active={groupFilter === Number(gk)} onClick={() => toggleGroupFilter(Number(gk))}
             />
           );
@@ -718,7 +730,7 @@ export function PipelineDashboard({ onOpenTab }) {
             already uses. */}
         <StatCard size="sm"
           icon="clock" label="Stage 4A · Inspection Approval" value={kpis.inspectionApproval ?? '—'} loading={loading} tint="approval"
-          footnote="Akash"
+          footnote="Akash Sir"
           active={stageFilter === 'inspectionApproval'} onClick={() => toggleFilter('inspectionApproval')}
         />
         {/* Stage 4.5 — Final Confirmation, explicit request 2026-12-03
@@ -845,11 +857,13 @@ export function PipelineDashboard({ onOpenTab }) {
         title="Active off-lease pipeline"
         actions={
           <>
-            <div className={styles.viewRow}>
+            <div className={styles.viewRow} role="tablist" aria-label="Pipeline view">
               {VIEWS.map((v) => (
                 <button
                   key={v.key}
                   type="button"
+                  role="tab"
+                  aria-selected={view === v.key}
                   className={`${styles.viewTab} ${view === v.key ? styles.viewTabActive : ''}`}
                   onClick={() => setView(v.key)}
                 >
@@ -892,6 +906,15 @@ export function PipelineDashboard({ onOpenTab }) {
               <span className={styles.filterName}>{filterLabel}</span>
               <span className={styles.filterX} aria-hidden="true">×</span>
               <span className={styles.srOnly}>Clear filter</span>
+            </button>
+          )}
+          {(stageFilter != null || groupFilter != null || monthFilter || salePersonFilter || search) && (
+            <button
+              type="button"
+              className={styles.clearAll}
+              onClick={() => { setStageFilter(null); setGroupFilter(null); setMonthFilter(''); setSalePersonFilter(''); setSearch(''); }}
+            >
+              Clear filters
             </button>
           )}
           <span className={styles.count}>{filtered.length} record{filtered.length === 1 ? '' : 's'}</span>

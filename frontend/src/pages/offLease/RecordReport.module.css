@@ -1,0 +1,56 @@
+/* A4 sheet — request 2026-12-28. 210mm wide (794px at 96dpi), paper-white on a
+   soft grey desk, compact type so a typical record reads like one printed page. */
+.paper { background: var(--surface-2); padding: 18px 12px 24px; border-radius: var(--r-md); }
+.sheet {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 210mm;
+  margin: 0 auto;
+  padding: 12mm 11mm 14mm;
+  background: #fff;
+  color: #0f172a;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding-bottom: 10px; border-bottom: 2px solid var(--accent); }
+.container { font-size: 22px; font-weight: 800; color: var(--accent); letter-spacing: 0.2px; }
+.client { margin-top: 2px; font-size: 12.5px; font-weight: 600; color: #475569; }
+.headRight { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.stagePill { padding: 4px 12px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 800; }
+.leaseTag { font-size: 12px; font-weight: 800; color: #475569; }
+
+.identity { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 14px; padding: 4px 0 2px; }
+.field dt { font-size: 8.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #94a3b8; }
+.field dd { margin: 1px 0 0; font-size: 11.5px; font-weight: 600; color: #0f172a; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+.section { border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; break-inside: avoid; }
+.secHead { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 7px 12px; background: #f1f5f9; border-bottom: 1px solid #e2e8f0; border-left: 3px solid var(--accent); }
+.secTitle { margin: 0; font-size: 12px; font-weight: 800; color: #0f172a; }
+.secMeta { margin-left: auto; font-size: 10.5px; color: #64748b; }
+.badge { padding: 2px 7px; border-radius: 5px; background: #dbe5f7; color: var(--accent); font-size: 9.5px; font-weight: 800; letter-spacing: 0.04em; }
+.status { padding: 2px 9px; border-radius: 999px; font-size: 10px; font-weight: 800; }
+.toneOk { background: #e6f6ec; color: #15803d; }
+.toneBad { background: #fdeceb; color: #b3261e; }
+.toneWait { background: #fff3d6; color: #8a5a00; }
+.fields { margin: 0; padding: 10px 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px 14px; }
+.part + .part { border-top: 1px dashed #e2e8f0; }
+.partTitle { margin: 0; padding: 8px 12px 0; font-size: 10.5px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: var(--accent); }
+.empty { margin: 0; padding: 10px 12px; font-size: 11.5px; color: #64748b; }
+
+/* The shared stage cards/tables inside the sheet follow the same compact scale. */
+.sheet :global(table) { font-size: 11px; }
+
+@media (max-width: 820px) {
+  .identity { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sheet { padding: 10px; }
+}
+@media print {
+  .paper { background: #fff; padding: 0; }
+  .sheet { box-shadow: none; border: none; max-width: none; }
+}
