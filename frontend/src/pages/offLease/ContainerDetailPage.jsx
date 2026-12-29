@@ -844,7 +844,7 @@ export function ContainerDetailPage({ isActive }) {
               const inspStatus = s.inspectionApproval?.status || '';
               const inspTone = inspStatus === 'Approved' ? styles.railDone
                 : inspStatus === 'Sent Back' ? styles.railRejected
-                  : (s.done && !inspStatus) ? styles.railCurrent : '';
+                  : (s.done && !inspStatus && !s.finalConfirmation?.viaMove) ? styles.railCurrent : '';
               const inspDot = (
                 <button
                   key="inspApproval"
@@ -1184,7 +1184,7 @@ function FinalConfirmationRecordPanel({ stageForm, container, rowNum, onDone }) 
       {stageForm.remark && <p><strong>Remark:</strong> {stageForm.remark}</p>}
 
       {table.length === 0 ? (
-        <p className={styles.hintText}>Nothing here yet — reached once Stage 4A (Akash) approves.</p>
+        <p className={styles.hintText}>Nothing here yet — reached once Stage 4A (Akash Sir) approves.</p>
       ) : (
         <>
           <div className={styles.tableWrap}>
