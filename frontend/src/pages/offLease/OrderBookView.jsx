@@ -970,16 +970,6 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
             {it.raisedBy && <div className={styles.owner}><Highlight text={it.raisedBy} query={highlight} /></div>}
           </div>
 
-          {/* Two dates in one box (request 2026-12-28): when the
-              CLIENT gave notice (Intimation Date, often backdated) and when this
-              Off-Lease form was actually SUBMITTED in the app. */}
-          <div className={styles.datesCol}>
-            <span className={styles.sideLabel}>Intimation Date</span>
-            <div className={styles.dateVal}>{it.intimationDate || '—'}</div>
-            <span className={styles.sideLabel}>Form Submitted</span>
-            <div className={styles.dateVal}>{formatActionTimestamp(it.offLeaseRaisedStamp) || it.offLeaseRaisedAt || '—'}</div>
-          </div>
-
           <div className={styles.mainCol}>
             <div className={styles.clientRow}>
               <div className={styles.client}><Highlight text={it.clientName || 'Unknown client'} query={highlight} /></div>

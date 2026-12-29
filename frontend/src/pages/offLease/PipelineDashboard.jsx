@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { StatCard, Card, Button, SearchBar, FilterBar, ErrorState, EmptyState } from '../../components/ui/index.js';
+import { StatCard, Card, Button, SearchBar, FilterBar, ErrorState, EmptyState, Modal } from '../../components/ui/index.js';
 import { SkeletonTable } from '../../components/ui/Skeleton.jsx';
 import { useAsync } from '../../hooks/useAsync.js';
 import { usePolling } from '../../hooks/usePolling.js';
@@ -21,6 +21,7 @@ import { BulkStage5Modal } from '../stages/BulkStage5Modal.jsx';
 import { Highlight } from './Highlight.jsx';
 import { OrderBookView, matchRefundAndTat, statusOf, currentTatStage } from './OrderBookView.jsx';
 import { BulkRefundModal } from './BulkRefundModal.jsx';
+import { ContainerDetailModal } from './ContainerDetailModal.jsx';
 import styles from './PipelineDashboard.module.css';
 
 /** Internal stage number driving the "SD Refunds" KPI card/filter — same key
@@ -225,6 +226,11 @@ export function PipelineDashboard({ onOpenTab }) {
      2026-11-10), REVERTED 2026-11-13 (explicit request, "filter multiple
      select nahi hona chahiye hai" — back to one filter at a time). */
   const [stageFilter, setStageFilter] = useState(null);
+  /* "Payment Done & Closure" popup (request 2026-12-29): the Stage 8 scorecard
+     left the stage row; those records now open from one button at the top. */
+  const [pdOpen, setPdOpen] = useState(false);
+  const [pdSearch, setPdSearch] = useState('');
+  const [pdRecord, setPdRecord] = useState(null); // { container, leaseId } | null
   /* null, or a STAGE_GROUPS key (1/2/3) — mutually exclusive with stageFilter
      (see toggleFilter/toggleGroupFilter, both clear the other). */
   const [groupFilter, setGroupFilter] = useState(null);
@@ -623,6 +629,14 @@ export function PipelineDashboard({ onOpenTab }) {
               : key === 'ceo' ? 'Stage 6C · CEO approval pending'
                 : (STAGES.find((s) => s.number === key)?.label || `Stage ${key}`)
   );
+  /* Records awaiting Payment Done (the old Stage 8 card's own count). */
+  const pdAll = useMemo(() => items.filter((it) => it.stageClass === 'stage' && it.currentStageNum === 12 && !it.onHold && !it.onDispute), [items]);
+  const pdRows = useMemo(() => {
+    const q = pdSearch.trim().toLowerCase();
+    if (!q) return pdAll;
+    return pdAll.filter((it) => [it.leaseId, it.container, it.clientName, it.salePerson].some((v) => String(v || '').toLowerCase().includes(q)));
+  }, [pdAll, pdSearch]);
+
   const filterLabel = groupFilter != null
     ? STAGE_GROUPS[groupFilter].label
     : stageFilter != null ? stageKeyLabel(stageFilter) : '';
@@ -630,6 +644,10 @@ export function PipelineDashboard({ onOpenTab }) {
   return (
     <>
       <div className={styles.kpiPrimary}>
+        <button type="button" className={styles.pdButton} onClick={() => { setPdSearch(''); setPdOpen(true); }}>
+          <span className={styles.pdTitle}>Payment Done</span>
+          <span className={styles.pdCounts}><span><b>{loading ? '—' : pdAll.length}</b> records</span></span>
+        </button>
         {/* Fixed order per explicit request, 2026-09-04: Lease Expiry, Hold,
             Active, then the live workflow in sequence (Intimation ->
             Approval -> Transportation -> Gate In -> Inspection -> Final
@@ -835,11 +853,40 @@ export function PipelineDashboard({ onOpenTab }) {
             populated generically by getOffLeaseDashboardData's own
             OL_ACTIVE_STAGE_NUMS.map loop — no backend change needed here,
             only this card. */}
-        <StatCard size="sm"
-          icon={STAGE_ICONS[12]} label="Stage 8 · Payment Done" value={kpis.byStage?.[12] ?? '—'} loading={loading} tint="info"
-          active={stageFilter === 12} onClick={() => toggleFilter(12)}
-        />
       </div>
+
+      <Modal open={pdOpen} onClose={() => setPdOpen(false)} title="Payment Done" width="960px">
+        <div className={styles.pdTabs}>
+          <span className={styles.pdTabCount}>{pdAll.length} record{pdAll.length === 1 ? '' : 's'}</span>
+          <input className={styles.pdSearch} placeholder="Search ID, container, client…" value={pdSearch} onChange={(e) => setPdSearch(e.target.value)} />
+        </div>
+        {pdRows.length === 0 ? (
+          <p className={styles.pdEmpty}>No records.</p>
+        ) : (
+          <div className={styles.pdWrap}>
+            <table className={styles.pdTable}>
+              <thead>
+                <tr><th>Off-Lease ID</th><th>Container</th><th>Client</th><th>Sale Person</th><th>Intimation Date</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                {pdRows.map((it) => (
+                  <tr key={`${it.leaseId}-${it.container}`}>
+                    <td>
+                      <button type="button" className={styles.pdLink} onClick={() => setPdRecord({ container: it.container, leaseId: it.leaseId })}>{it.leaseId || '—'}</button>
+                    </td>
+                    <td>{it.container}</td>
+                    <td>{it.clientName || '—'}</td>
+                    <td>{it.salePerson || '—'}</td>
+                    <td>{it.intimationDate || '—'}</td>
+                    <td>{it.currentStage}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Modal>
+      {pdRecord && <ContainerDetailModal container={pdRecord.container} leaseId={pdRecord.leaseId} onClose={() => setPdRecord(null)} />}
 
       <Card
         title="Active off-lease pipeline"

@@ -14,7 +14,7 @@
   /* Proportional, not fixed: the remark column shares slack with the client
      block instead of reserving a wide gutter that sits empty on the many
      records carrying no remark. */
-  grid-template-columns: 132px 150px minmax(0, 1.35fr) minmax(0, 1fr) 178px;
+  grid-template-columns: 132px minmax(0, 1.35fr) minmax(0, 1fr) 178px;
   padding: 0;
   border-bottom: 1px solid var(--line);
   align-items: stretch;
@@ -373,7 +373,7 @@
 }
 
 @media (max-width: 1100px) {
-  .row { grid-template-columns: 150px 150px minmax(0, 1fr); }
+  .row { grid-template-columns: 150px minmax(0, 1fr); }
   /* Stacked, so the vertical rules become horizontal ones between blocks. */
   .row > *:nth-child(n + 3) { border-left: none; border-top: 1px solid var(--line); grid-column: 1 / -1; }
 }
@@ -385,10 +385,6 @@
 
 /* Hold / Dispute line (2026-12-28) */
 .parkedLine { font-size: 11.5px; color: #8a5a00; background: #fff3d6; border-radius: var(--r-sm); padding: 3px 8px; margin: 2px 0; width: fit-content; max-width: 100%; }
-
-/* Intimation Date / Form Submitted box (2026-12-28) */
-.datesCol { display: flex; flex-direction: column; gap: 2px; }
-.dateVal { font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; margin-bottom: 6px; }
 
 /* The Off-Lease ID is a button now (opens the record report) but must still read as the ID. */
 .leaseIdBtn { all: unset; cursor: pointer; font: inherit; color: inherit; letter-spacing: inherit; text-decoration: none; }
