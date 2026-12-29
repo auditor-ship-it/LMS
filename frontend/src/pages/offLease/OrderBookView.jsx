@@ -449,13 +449,6 @@ export function statusOf(item, refundEntry) {
  * columns: a stage remark belongs to its stage and freezes when that stage
  * completes, whereas this is the running commentary on the record.
  */
-/** "shivani.dhall@crystalgroup.in" -> "Shivani Dhall"; a non-email value is returned as is. */
-function personName(by) {
-  const s = String(by || '').trim();
-  if (!s.includes('@')) return s;
-  return s.split('@')[0].split(/[._-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
-}
-
 function RemarkCell({ item, onSaved, entryAt }) {
   const [open, setOpen] = useState(false);
   /* Daily-remark rule (request 2026-12-28): which days still have no remark.
@@ -463,7 +456,6 @@ function RemarkCell({ item, onSaved, entryAt }) {
      save/delete, like `local` below, so the chip clears the moment a remark
      lands without reloading the dashboard. */
   const [days, setDays] = useState(null);
-  const [textOpen, setTextOpen] = useState(false); // long remark expanded in place (redesign 2026-12-28)
   const remarkDays = days || item.remarkDates || [];
   const pending = item.remarkRequired
     ? missingRemarkDays({ start: item.remarkStart, today: item.remarkToday, entryAt, remarkDates: remarkDays })
@@ -480,7 +472,6 @@ function RemarkCell({ item, onSaved, entryAt }) {
   const view = local || {
     html: item.remarkHtml, on: item.remarkOn, by: item.remarkBy, count: item.remarkCount
   };
-  const isLongRemark = String(view.html || '').replace(/<[^>]*>/g, '').length > 170;
 
   /* The full thread, fetched only when the rail is first opened. Loading it
      with the dashboard would mean one request per record for history most
@@ -720,20 +711,9 @@ function RemarkCell({ item, onSaved, entryAt }) {
           <>
             {/* Server-sanitised on the way in — the sheet only ever holds the
                 allow-listed subset, never script/style/attributes. */}
-            <div
-              className={`${styles.remarkText} ${isLongRemark && !textOpen ? styles.remarkClamp : ''}`}
-              dangerouslySetInnerHTML={{ __html: view.html }}
-            />
-            {isLongRemark && (
-              <button type="button" className={styles.remarkMore} onClick={() => setTextOpen((v) => !v)}>
-                {textOpen ? 'Show less' : 'Show more'}
-              </button>
-            )}
+            <div className={styles.remarkText} dangerouslySetInnerHTML={{ __html: view.html }} />
             {(view.on || view.by) && (
-              <div className={styles.remarkOn} title={view.by || ''}>
-                {view.by && <span className={styles.remarkWho}>{personName(view.by)}</span>}
-                {view.by && view.on ? ' · ' : ''}{formatActionTimestamp(view.on)}
-              </div>
+              <div className={styles.remarkOn}>{[formatActionTimestamp(view.on), view.by].filter(Boolean).join(' · ')}</div>
             )}
           </>
         )
@@ -1012,7 +992,7 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
                   {currentTat.budgetLabel && <>TAT {currentTat.budgetLabel} · </>}
                   Entered {formatActionTimestamp(currentTat.entryAt)}
                   {currentTat.delayLabel && (
-                    <> <span className={`${styles.tatBadge} ${currentTat.status === 'Delayed' ? styles.tatBadgeLate : styles.tatBadgeOk}`}>{currentTat.status === 'Delayed' ? 'Overdue · ' : ''}{currentTat.delayLabel}</span></>
+                    <> · <span className={currentTat.status === 'Delayed' ? styles.currentTatLate : styles.currentTatOk}>{currentTat.delayLabel}</span></>
                   )}
                 </span>
               )}
@@ -1114,7 +1094,7 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
                   {status.label}
                 </button>
               ) : (
-                <span className={`${styles.status} ${styles[status.tone]} ${it.stageClass === 'approval' ? styles.statusApproval : ''}`}>{status.label}</span>
+                <span className={`${styles.status} ${styles[status.tone]}`}>{status.label}</span>
               )}
             </div>
           </div>
