@@ -177,3 +177,28 @@
   border-top: 1px solid var(--line);
   background: var(--surface-2);
 }
+
+/* ---- redesign 2026-12-28: tab strip as a segmented pill bar ---- */
+.tabRow {
+  display: flex;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  margin-bottom: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.tab {
+  padding: 8px 16px;
+  margin-bottom: 0;
+  border: none;
+  border-radius: 9px;
+  border-bottom: none;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+.tab:hover { color: var(--text); background: color-mix(in srgb, var(--surface) 70%, transparent); }
+.tabActive { color: var(--accent); background: var(--surface); border-color: transparent; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }

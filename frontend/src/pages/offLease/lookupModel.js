@@ -11,6 +11,7 @@
  */
 
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
+import { isRateOrAmountHeader } from '../../utils/isRateOrAmountHeader.js';
 
 export const APPROVAL_LABEL = { approved: 'Approved', rejected: 'Rejected' };
 
@@ -410,4 +411,241 @@ export function buildEstimateRows(totals) {
 export function lookupFileStamp(result) {
   const safe = String(result.container || 'container').replace(/[^A-Za-z0-9._-]+/g, '-');
   return `Container-${safe}`;
+}
+
+/* ------------------------------------------------------------------------
+   KEY DATES REPORT — request 2026-12-28 ("click the offlease id, show all data:
+   intimation date, stage 1 entry, approval 1A, transportation stage 8/9/10
+   dates, delivery confirmation and gate in — A4 report"). Shared by the screen
+   panel (RecordReport.jsx) and the A4 PDF (lookupExport.js), so the two
+   cannot disagree.
+   ------------------------------------------------------------------------ */
+
+const present = (v) => String(v ?? '').trim() !== '';
+const stageOf = (result, n) => (result.stages || []).find((s) => s.stage === n);
+const fieldOf = (stage, re) => {
+  const f = (stage?.fields || []).find((x) => re.test(cellText(x.label)));
+  return f ? cellText(f.value) : '';
+};
+const stamp = (v) => formatActionTimestamp(v) || cellText(v);
+
+/** [label, value] pairs — the dates that matter, in workflow order. */
+export function buildKeyDates(result) {
+  const s1 = stageOf(result, 1);
+  return [
+    ['Off-Lease Intimation Date (client notice)', result.intimationDate || fieldOf(s1, /intimation date/i) || '—'],
+    ['Off-Lease Form Submitted (Stage 1 entry)', stamp(result.offLeaseRaisedStamp) || tatEntryText(s1?.tatV2) || '—'],
+    ['Final Billing Date', fieldOf(s1, /final billing/i) || '—']
+  ];
+}
+
+/* Rate/amount columns never print (system-wide rule), except the two named in
+   the Stage 2 card on the record page — mirrors offlease.controller.js's own
+   COST_ALLOWLIST so this report and that card show the same Transportation data. */
+const COST_ALLOWLIST = /freight cost|advance amount/i;
+
+/** STAGE-8 Movement / STAGE-9 Transport / STAGE-10 Site Delivery (= delivery
+ *  confirmation), each with every filled column of its matched FMS row. */
+export function buildFmsSections(result) {
+  const fms = result.fms || {};
+  const defs = [
+    { key: 'movement', title: 'Stage 8 · Movement (FMS)', empty: 'No Offlease movement found in STAGE-8 for this container and client.' },
+    { key: 'transport', title: 'Stage 9 · Transport (FMS)', empty: 'No Offlease transport found in STAGE-9 for this container and client.' },
+    { key: 'delivery', title: 'Stage 10 · Site Delivery — Delivery Confirmation (FMS)', empty: "No STAGE-10 delivery record found for this container's DO number." }
+  ];
+  return defs.map((d) => {
+    const rec = fms[d.key];
+    const fields = (rec?.fields || [])
+      .filter(([label]) => COST_ALLOWLIST.test(label) || !isRateOrAmountHeader(label))
+      .map(([label, value]) => [cellText(label), cellText(value)])
+      .filter(([, value]) => present(value));
+    return { key: d.key, title: d.title, found: !!rec, empty: d.empty, fields };
+  });
+}
+
+/** Gate In (internal stage 7): the depot's Gate-In form data. */
+export function buildGateIn(result) {
+  const s = stageOf(result, 7);
+  const fields = (s?.fields || [])
+    .map((f) => [cellText(f.label), cellText(f.value)])
+    .filter(([, v]) => present(v));
+  return {
+    done: !!s?.done,
+    meta: s?.done ? [stamp(s.timestamp), cellText(s.user)].filter(Boolean).join(' · ') : '',
+    fields
+  };
+}
+
+/* ------------------------------------------------------------------------
+   TOP-OF-REPORT CARDS — request 2026-12-28 ("tope pe rahega: inspection data,
+   final billing data, SD refunds submitted date, approved 6A 6B 6C with date,
+   emails, remarks — all show", in the stage-card UI). One ordered list read by
+   the screen (RecordReport.jsx) and the A4 PDF (lookupExport.js).
+   card: { key, badge, title, status, tone, meta, fields: [[label, value]], empty, cols }
+   ------------------------------------------------------------------------ */
+
+const toneOf = (status) => {
+  const t = String(status || '').toLowerCase();
+  if (/^(approved|completed|auto approved|done)/.test(t)) return 'ok';
+  if (/(rejected|sent back)/.test(t)) return 'bad';
+  return 'wait'; // Pending / Skipped / blank
+};
+const kv = (label, value) => [label, present(value) ? cellText(value) : '—'];
+const metaOf = (ts, by) => [stamp(ts), cellText(by)].filter(Boolean).join(' · ');
+
+/**
+ * The report body in WORKFLOW ORDER (request 2026-12-28: "Stage 8/9/10 is Stage 2
+ * data, and proper Stage 1 to Stage 7 order-wise"): Stage 1, 1A, 2 (Transportation —
+ * the FMS STAGE-8/9/10 sheets are its data), 3 Gate In, 4 Inspection (+ repair
+ * estimate), 4A, 4.5, 5 Final Billing, 6 SD Refund (+ 6A/6B/6C), 7 Payment Status,
+ * 8 Payment Done. A stage not reached yet is left out (the timeline table says
+ * Pending). Entries:
+ *   { type: 'card', card }          a summary card (fields, or `parts` for Stage 2)
+ *   { type: 'stage', internalStage } the stage's own filled-data card (FilledStageCard)
+ *   { type: 'estimate' }            the Repair Estimate Summary table
+ * Read by the on-screen sheet (RecordReport.jsx) and the A4 PDF (lookupExport.js).
+ * card: { key, badge, title, status, tone, meta, fields, parts?, empty, cols }
+ */
+export function buildReportSequence(result) {
+  const seq = [];
+  const done = (n) => !!stageOf(result, n)?.done;
+
+  // Stage 1 — Off-Lease Intimation
+  if (done(1)) seq.push({ type: 'stage', internalStage: 1 });
+
+  // Stage 1A — Intimation Approval
+  const approval = String(result.approvalStatus || '').trim();
+  if (approval) {
+    const lower = approval.toLowerCase();
+    const decided = lower !== 'pending';
+    seq.push({
+      type: 'card',
+      card: {
+        key: 'approval1a', badge: 'Stage 1A', title: 'Intimation Approval',
+        status: APPROVAL_LABEL[lower] || approval, tone: toneOf(approval),
+        meta: decided ? metaOf(result.approvalDate, result.approvalUser) : '',
+        fields: [
+          kv('Status', APPROVAL_LABEL[lower] || approval),
+          kv('Decided By / Email', decided ? result.approvalUser : ''),
+          kv('Date', decided ? stamp(result.approvalDate) : ''),
+          kv('Remarks', result.approvalRemark)
+        ]
+      }
+    });
+  }
+
+  // Stage 2 — Transportation. The FMS STAGE-8 / 9 / 10 sheets ARE this stage's data.
+  const fmsFound = buildFmsSections(result).filter((sec) => sec.found);
+  if (fmsFound.length) {
+    seq.push({
+      type: 'card',
+      card: {
+        key: 'transport', badge: 'Stage 2', title: 'Transportation', status: result.fms?.delivery ? 'Delivered' : 'In transit', tone: result.fms?.delivery ? 'ok' : 'wait',
+        meta: 'from FMS STAGE-8 · 9 · 10', fields: [],
+        parts: fmsFound.map((sec) => ({
+          title: sec.key === 'movement' ? 'Movement (FMS STAGE-8)' : sec.key === 'transport' ? 'Transport (FMS STAGE-9)' : 'Site Delivery — Delivery Confirmation (FMS STAGE-10)',
+          fields: sec.fields
+        }))
+      }
+    });
+  } else if (done(6)) {
+    seq.push({ type: 'stage', internalStage: 6 }); // moved on manually — no FMS rows to show
+  } else if (done(1) && stageOf(result, 6)) {
+    // Stage 2 is where the record is waiting: say so, instead of leaving a gap.
+    seq.push({
+      type: 'card',
+      card: {
+        key: 'transport', badge: 'Stage 2', title: 'Transportation', status: 'Pending', tone: 'wait', meta: '', fields: [],
+        empty: 'No movement, transport or delivery record found yet in FMS STAGE-8 · 9 · 10 for this container and client.'
+      }
+    });
+  }
+
+  // Stage 3 — Gate In
+  const gate = buildGateIn(result);
+  if (gate.done || gate.fields.length) {
+    seq.push({ type: 'card', card: { key: 'gate', badge: 'Stage 3', title: 'Gate In', status: 'Completed', tone: 'ok', meta: gate.meta, fields: gate.fields } });
+  }
+
+  // Stage 4 — Inspection: repair estimate first, then the checklist card
+  const s3 = stageOf(result, 3);
+  if (buildEstimateTotals(result)) seq.push({ type: 'estimate' });
+  if (s3?.done) seq.push({ type: 'stage', internalStage: 3 });
+
+  // Stage 4A / 4.5
+  const ia = s3?.inspectionApproval;
+  if (ia && (present(ia.status) || present(ia.user))) {
+    const st = present(ia.status) ? ia.status : 'Approved';
+    seq.push({
+      type: 'card',
+      card: {
+        key: 'insp4a', badge: 'Stage 4A', title: 'Inspection Approval', status: st, tone: toneOf(st), meta: metaOf(ia.timestamp, ia.user),
+        fields: [kv('Status', st), kv('Decided By / Email', ia.user), kv('Date', stamp(ia.timestamp)), kv('Remarks', ia.remark)]
+      }
+    });
+  }
+  const fc = s3?.finalConfirmation;
+  if (fc && (present(fc.status) || present(fc.user) || fc.autoApproved)) {
+    const st = fc.autoApproved ? 'Auto Approved' : (present(fc.status) ? fc.status : 'Pending');
+    seq.push({
+      type: 'card',
+      card: {
+        key: 'fc45', badge: 'Stage 4.5', title: 'Final Confirmation', status: st, tone: toneOf(st), meta: metaOf(fc.timestamp, fc.user),
+        fields: [kv('Status', st), kv('Confirmed By / Email', fc.user), kv('Date', stamp(fc.timestamp)), kv('Remarks', fc.remark)]
+      }
+    });
+  }
+
+  // Stage 5 — Final Billing
+  const s5 = stageOf(result, 5);
+  if (s5?.done && !s5.skipped) {
+    seq.push({
+      type: 'card',
+      card: {
+        key: 'billing', badge: 'Stage 5', title: 'Final Billing', status: 'Completed', tone: 'ok', meta: metaOf(s5.timestamp, s5.user),
+        fields: (s5.fields || []).map((f) => [cellText(f.label), cellText(f.value)]).filter(([, v]) => present(v)),
+        empty: 'No billing fields recorded.'
+      }
+    });
+  }
+
+  // Stage 6 — SD Refund bill(s) and their 6A / 6B / 6C approvals
+  const refunds = result.refundEntries || [];
+  refunds.forEach((r, i) => {
+    const sfx = refunds.length > 1 ? ` — Bill ${i + 1} of ${refunds.length}` : '';
+    seq.push({
+      type: 'card',
+      card: {
+        key: `sd${i}`, badge: 'Stage 6', title: `SD Refund Submitted${sfx}`, status: 'Submitted', tone: 'ok', meta: metaOf(r.timestamp, r.submittedBy),
+        fields: [
+          kv('Submitted On', stamp(r.timestamp)), kv('Submitted By / Email', r.submittedBy), kv('Invoice No', r.invoiceNumber), kv('Invoice Date', r.invoiceDate),
+          kv('Vendor', r.vendorName), kv('Department', r.department), kv('Amount to Pay (SD Refund)', money(r.amountToPay) || r.amountToPay),
+          ...(present(r.totalBillsInvoice) ? [
+            kv('Total Bills Invoice', money(r.totalBillsInvoice)), kv('TDS Deducted', money(r.tdsDeducted)), kv('Net Payable', money(r.netPayable)),
+            kv('Transport', money(r.transport)), kv('Total Invoice Received', money(r.totalInvoiceReceived)), kv('Total Received', money(r.totalReceived))
+          ] : [])
+        ]
+      }
+    });
+    [['6A', 'HOD Approval', r.hod], ['6B', 'Accounts Approval', r.accounts], ['6C', 'CEO Approval', r.ceo]].forEach(([k, title, a]) => {
+      const st = present(a?.status) ? a.status : 'Pending';
+      seq.push({
+        type: 'card',
+        card: {
+          key: `sd${i}${k}`, badge: `Stage ${k}`, title: `${title}${sfx}`, status: st, tone: toneOf(st), meta: metaOf(a?.date, a?.approver),
+          fields: [kv('Status', st), kv('Approver / Email', a?.approver), kv('Date', stamp(a?.date)), kv('Remarks', a?.remarks)]
+        }
+      });
+    });
+  });
+
+  // Stage 7 — Payment Status, Stage 8 — Payment Done
+  if (done(8)) seq.push({ type: 'stage', internalStage: 8 });
+  if (done(12)) seq.push({ type: 'stage', internalStage: 12 });
+
+  // Anything else that was filled (retired stages) — after the workflow, nothing lost.
+  const shown = new Set(seq.filter((e) => e.type === 'stage').map((e) => e.internalStage));
+  [7, 5, 11, 6, 3].forEach((n) => shown.add(n)); // printed as cards above (or deliberately skipped)
+  (result.stages || []).filter((x) => x.done && !shown.has(x.stage) && x.stage !== 1).forEach((x) => seq.push({ type: 'stage', internalStage: x.stage }));
+  return seq;
 }

@@ -7,6 +7,7 @@ import { STAGES, isReadOnlyStage } from '../../constants/stages.js';
 import { usePermission } from '../../hooks/usePermission.js';
 import { Highlight } from './Highlight.jsx';
 import { StageDetailModal } from '../stages/StageDetailModal.jsx';
+import { ContainerDetailModal } from './ContainerDetailModal.jsx';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
 import { missingRemarkDays, shortDay, stampDay } from '../../utils/remarkPending.js';
 import styles from './OrderBookView.module.css';
@@ -448,6 +449,13 @@ export function statusOf(item, refundEntry) {
  * columns: a stage remark belongs to its stage and freezes when that stage
  * completes, whereas this is the running commentary on the record.
  */
+/** "shivani.dhall@crystalgroup.in" -> "Shivani Dhall"; a non-email value is returned as is. */
+function personName(by) {
+  const s = String(by || '').trim();
+  if (!s.includes('@')) return s;
+  return s.split('@')[0].split(/[._-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+}
+
 function RemarkCell({ item, onSaved, entryAt }) {
   const [open, setOpen] = useState(false);
   /* Daily-remark rule (request 2026-12-28): which days still have no remark.
@@ -455,6 +463,7 @@ function RemarkCell({ item, onSaved, entryAt }) {
      save/delete, like `local` below, so the chip clears the moment a remark
      lands without reloading the dashboard. */
   const [days, setDays] = useState(null);
+  const [textOpen, setTextOpen] = useState(false); // long remark expanded in place (redesign 2026-12-28)
   const remarkDays = days || item.remarkDates || [];
   const pending = item.remarkRequired
     ? missingRemarkDays({ start: item.remarkStart, today: item.remarkToday, entryAt, remarkDates: remarkDays })
@@ -471,6 +480,7 @@ function RemarkCell({ item, onSaved, entryAt }) {
   const view = local || {
     html: item.remarkHtml, on: item.remarkOn, by: item.remarkBy, count: item.remarkCount
   };
+  const isLongRemark = String(view.html || '').replace(/<[^>]*>/g, '').length > 170;
 
   /* The full thread, fetched only when the rail is first opened. Loading it
      with the dashboard would mean one request per record for history most
@@ -710,9 +720,20 @@ function RemarkCell({ item, onSaved, entryAt }) {
           <>
             {/* Server-sanitised on the way in — the sheet only ever holds the
                 allow-listed subset, never script/style/attributes. */}
-            <div className={styles.remarkText} dangerouslySetInnerHTML={{ __html: view.html }} />
+            <div
+              className={`${styles.remarkText} ${isLongRemark && !textOpen ? styles.remarkClamp : ''}`}
+              dangerouslySetInnerHTML={{ __html: view.html }}
+            />
+            {isLongRemark && (
+              <button type="button" className={styles.remarkMore} onClick={() => setTextOpen((v) => !v)}>
+                {textOpen ? 'Show less' : 'Show more'}
+              </button>
+            )}
             {(view.on || view.by) && (
-              <div className={styles.remarkOn}>{[formatActionTimestamp(view.on), view.by].filter(Boolean).join(' · ')}</div>
+              <div className={styles.remarkOn} title={view.by || ''}>
+                {view.by && <span className={styles.remarkWho}>{personName(view.by)}</span>}
+                {view.by && view.on ? ' · ' : ''}{formatActionTimestamp(view.on)}
+              </div>
             )}
           </>
         )
@@ -753,6 +774,9 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
      form, the same StageDetailModal the Stage N tab's own pending list
      opens, just reached directly from this record's chip instead. */
   const [stageForm, setStageForm] = useState(null); // { container, stageNumber, readOnly, identityOnly } | null
+  /* Record report opened by clicking the Off-Lease ID (request 2026-12-28):
+     key dates + FMS Stage 8/9/10 + Gate In + every stage, with an A4 PDF. */
+  const [reportRec, setReportRec] = useState(null); // { container, leaseId } | null
 
   /* A stage TYPE can be read-only altogether (e.g. Transportation -- a
      master list with no form at all), same rule StagePageBase applies.
@@ -947,13 +971,33 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
           <div className={styles.idCol}>
             <div className={styles.date}><Highlight text={it.deployedDate || '—'} query={highlight} /></div>
             <div className={styles.leaseId}>
-              <Highlight text={it.leaseId || '—'} query={highlight} />
+              {it.leaseId ? (
+                <button
+                  type="button"
+                  className={styles.leaseIdBtn}
+                  title="Open the full record report (key dates, transportation, gate in, A4 PDF)"
+                  onClick={(e) => { e.stopPropagation(); setReportRec({ container: it.container, leaseId: it.leaseId }); }}
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
+                  <Highlight text={it.leaseId} query={highlight} />
+                </button>
+              ) : <Highlight text="—" query={highlight} />}
               {groupExtra.map((r) => (
                 <span key={r.it.leaseId || r.it.container}>, <Highlight text={r.it.leaseId || '—'} query={highlight} /></span>
               ))}
             </div>
             <div className={styles.kind}>{groupExtra.length ? `LEASE · 1 BILL, ${group.length} CONTAINERS` : 'LEASE'}</div>
             {it.raisedBy && <div className={styles.owner}><Highlight text={it.raisedBy} query={highlight} /></div>}
+          </div>
+
+          {/* Two dates in one box (request 2026-12-28): when the
+              CLIENT gave notice (Intimation Date, often backdated) and when this
+              Off-Lease form was actually SUBMITTED in the app. */}
+          <div className={styles.datesCol}>
+            <span className={styles.sideLabel}>Intimation Date</span>
+            <div className={styles.dateVal}>{it.intimationDate || '—'}</div>
+            <span className={styles.sideLabel}>Form Submitted</span>
+            <div className={styles.dateVal}>{formatActionTimestamp(it.offLeaseRaisedStamp) || it.offLeaseRaisedAt || '—'}</div>
           </div>
 
           <div className={styles.mainCol}>
@@ -968,7 +1012,7 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
                   {currentTat.budgetLabel && <>TAT {currentTat.budgetLabel} · </>}
                   Entered {formatActionTimestamp(currentTat.entryAt)}
                   {currentTat.delayLabel && (
-                    <> · <span className={currentTat.status === 'Delayed' ? styles.currentTatLate : styles.currentTatOk}>{currentTat.delayLabel}</span></>
+                    <> <span className={`${styles.tatBadge} ${currentTat.status === 'Delayed' ? styles.tatBadgeLate : styles.tatBadgeOk}`}>{currentTat.status === 'Delayed' ? 'Overdue · ' : ''}{currentTat.delayLabel}</span></>
                   )}
                 </span>
               )}
@@ -1070,7 +1114,7 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
                   {status.label}
                 </button>
               ) : (
-                <span className={`${styles.status} ${styles[status.tone]}`}>{status.label}</span>
+                <span className={`${styles.status} ${styles[status.tone]} ${it.stageClass === 'approval' ? styles.statusApproval : ''}`}>{status.label}</span>
               )}
             </div>
           </div>
@@ -1142,6 +1186,14 @@ export function OrderBookView({ highlight, items, loading, error, onRetry, onOpe
         );
       })}
     </div>
+
+      {reportRec && (
+        <ContainerDetailModal
+          container={reportRec.container}
+          leaseId={reportRec.leaseId}
+          onClose={() => setReportRec(null)}
+        />
+      )}
 
       {stageForm && (
         <StageDetailModal

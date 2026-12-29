@@ -2,7 +2,7 @@ import { Modal, LoadingState, ErrorState, Button } from '../../components/ui/ind
 import { useAsync } from '../../hooks/useAsync.js';
 import { lookupContainer } from '../../services/offLease.service.js';
 import { exportLookupToExcel, exportLookupToPdf } from './lookupExport.js';
-import { LookupResult } from './LookupResult.jsx';
+import { RecordReport } from './RecordReport.jsx';
 import { useStageSelection, StageSelector } from './StageSelector.jsx';
 
 /**
@@ -37,7 +37,7 @@ export function ContainerDetailModal({ container, leaseId, onClose, actions }) {
     <Modal
       open
       onClose={onClose}
-      width="1100px"
+      width="940px"
       title={`${container}${leaseId ? ` · ${leaseId}` : ''} — all stage data`}
     >
       {loading && <LoadingState label="Loading stage data…" showElapsed />}
@@ -51,9 +51,10 @@ export function ContainerDetailModal({ container, leaseId, onClose, actions }) {
           <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
             <StageSelector filled={filled} selected={selected} onToggle={toggle} />
             <Button variant="secondary" size="sm" onClick={() => exportLookupToExcel(data)}>Download Excel</Button>
-            <Button variant="secondary" size="sm" onClick={() => exportLookupToPdf(data, selected)}>Download PDF</Button>
+            <Button variant="primary" size="sm" onClick={() => exportLookupToPdf(data, selected)}>Download A4 Report (PDF)</Button>
           </div>
-          <LookupResult result={data} />
+          {/* One A4 sheet, every fact once (request 2026-12-28). */}
+          <RecordReport result={data} />
 
           {actions && (
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--line)' }}>

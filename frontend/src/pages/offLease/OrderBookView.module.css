@@ -14,7 +14,7 @@
   /* Proportional, not fixed: the remark column shares slack with the client
      block instead of reserving a wide gutter that sits empty on the many
      records carrying no remark. */
-  grid-template-columns: 132px minmax(0, 1.35fr) minmax(0, 1fr) 178px;
+  grid-template-columns: 132px 150px minmax(0, 1.35fr) minmax(0, 1fr) 178px;
   padding: 0;
   border-bottom: 1px solid var(--line);
   align-items: stretch;
@@ -373,7 +373,7 @@
 }
 
 @media (max-width: 1100px) {
-  .row { grid-template-columns: 150px minmax(0, 1fr); }
+  .row { grid-template-columns: 150px 150px minmax(0, 1fr); }
   /* Stacked, so the vertical rules become horizontal ones between blocks. */
   .row > *:nth-child(n + 3) { border-left: none; border-top: 1px solid var(--line); grid-column: 1 / -1; }
 }
@@ -385,3 +385,103 @@
 
 /* Hold / Dispute line (2026-12-28) */
 .parkedLine { font-size: 11.5px; color: #8a5a00; background: #fff3d6; border-radius: var(--r-sm); padding: 3px 8px; margin: 2px 0; width: fit-content; max-width: 100%; }
+
+/* Intimation Date / Form Submitted box (2026-12-28) */
+.datesCol { display: flex; flex-direction: column; gap: 2px; }
+.dateVal { font-size: 12px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; margin-bottom: 6px; }
+
+/* The Off-Lease ID is a button now (opens the record report) but must still read as the ID. */
+.leaseIdBtn { all: unset; cursor: pointer; font: inherit; color: inherit; letter-spacing: inherit; text-decoration: none; }
+.leaseIdBtn:hover { text-decoration: underline; }
+.leaseIdBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+/* ==========================================================================
+   REDESIGN 2026-12-28 — Off-Lease pipeline as separated record cards, a
+   connected stage-progress tracker, TAT badges and expandable remarks.
+   Presentation only: no data, TAT maths, handlers or workflow changed.
+   ========================================================================== */
+.book {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: none;
+  background: transparent;
+}
+.book > *:first-child, .book > *:last-child { border-radius: 14px; }
+.row {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: box-shadow var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+}
+.row:last-child { border-bottom: 1px solid var(--line); }
+.row:hover { background: var(--surface); border-color: var(--line-strong, var(--line)); box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08); }
+.row > * { padding: 14px 16px; border-left-color: var(--line); }
+/* Rounded corners for the first/last cell, since the card clips nothing. */
+.row > *:first-child { border-top-left-radius: 14px; border-bottom-left-radius: 14px; }
+.row > *:last-child { border-top-right-radius: 14px; border-bottom-right-radius: 14px; }
+
+.leaseId { font-size: 17px; }
+.date { color: var(--text-2); font-weight: 600; }
+.kind { color: var(--text-3); }
+
+/* ---- stage progress tracker (View 1) ---------------------------------- */
+.mainCol > .strip { gap: 0; row-gap: 8px; margin-top: 8px; align-items: center; }
+.strip > .chip {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  margin-right: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  font-size: 10px;
+  letter-spacing: -0.2px;
+  transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+}
+.strip > .chip:hover { transform: scale(1.1); }
+/* The connector to the next step. */
+.strip > .chip::after {
+  content: '';
+  position: absolute;
+  left: calc(100% + 1px);
+  top: 50%;
+  width: 11px;
+  height: 2px;
+  margin-top: -1px;
+  background: var(--line-strong, var(--line));
+}
+.strip > .chip:has(+ :not(.chip))::after, .strip > .chip:last-child::after { display: none; }
+.strip > .chip.done { background: var(--accent); border-color: var(--accent); color: #fff; }
+.strip > .chip.done::after { background: var(--accent); }
+.strip > .chip.current {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.strip > .chip.future { background: var(--surface); border-color: var(--line-strong, var(--line)); color: var(--text-3); }
+.strip > .chip.rejected { background: var(--error-bg); border-color: var(--error); color: var(--error); }
+.strip > .status { margin-left: 8px; }
+
+/* ---- TAT badges ------------------------------------------------------- */
+.currentTat { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.tatBadge { display: inline-block; padding: 2px 9px; border-radius: var(--r-full); font-size: 10.5px; font-weight: 800; white-space: nowrap; }
+.tatBadgeLate { background: var(--error-bg); color: var(--error); }
+.tatBadgeOk { background: var(--success-bg); color: var(--success); }
+.statusApproval { background: color-mix(in srgb, #7c3aed 12%, var(--surface)); color: #6d28d9; }
+
+/* ---- remarks: expandable, with who/when ------------------------------- */
+.remarkText { font-size: 12.5px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.remarkClamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.remarkMore { align-self: flex-start; padding: 0; border: none; background: none; font-family: inherit; font-size: 11px; font-weight: 700; color: var(--accent); cursor: pointer; }
+.remarkMore:hover { text-decoration: underline; }
+.remarkOn { font-size: 11px; color: var(--text-3); }
+.remarkWho { font-weight: 700; color: var(--text-2); }

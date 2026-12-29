@@ -56,7 +56,7 @@ const SD_REFUNDS_CEO_TAB = { key: 'sdRefundsCeo', label: 'Stage 6C (CEO)', count
    "synthetic tab sitting between two real stages" shape as APPROVAL_TAB
    above: sits between Stage 4 (Inspection Checklist, internal 3) and Stage
    5 (Final Billing), not a hard gate on either. */
-const INSPECTION_APPROVAL_TAB = { key: 'inspectionApproval', label: 'Stage 4A (Akash)', countKey: 'inspectionApproval' };
+const INSPECTION_APPROVAL_TAB = { key: 'inspectionApproval', label: 'Stage 4A (Akash Sir)', countKey: 'inspectionApproval' };
 /* Stage 4.5 — Final Confirmation, explicit request 2026-12-03. Same
    "synthetic tab sitting after a real stage" shape as INSPECTION_APPROVAL_TAB
    just above, one slot further along — after Stage 4A, still before Stage 5

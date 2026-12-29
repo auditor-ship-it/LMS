@@ -557,7 +557,7 @@ export async function getContainerDetail(req, res) {
       /* When the container was flagged Off-Lease on the Deployed sheet — not
          its deployed date, which is when it went OUT on lease and made every
          container read as a 600-day breach. */
-      offLeaseService.getOffLeaseEntryStamp(req.params.containerNo)
+      offLeaseService.getOffLeaseEntryStamp(req.params.containerNo, detail.clientName)
     ]);
 
     if (movementsResult.status === 'fulfilled') {
@@ -657,6 +657,31 @@ export async function getContainerDetail(req, res) {
         }
       } catch (e) { /* additive, same reasoning as the SLA block above */ }
     }
+
+    /* SD Refund bill(s) for THIS record — request 2026-12-28 (record report: SD
+       Refund submitted date, 6A/6B/6C approvals with dates, approver emails and
+       remarks). Matched on container AND Off-Lease ID (a bulk bill lists several of
+       each, joined), newest first like getRefundEntriesForContainer. Additive and
+       best-effort, same as the blocks around it. */
+    try {
+      const splitMulti = (v) => String(v || '').split(/[,;\n]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+      const cont = String(detail.container || '').trim().toUpperCase();
+      const lid = String(detail.leaseId || '').trim().toUpperCase();
+      const all = await refundsService.getRefundEntriesForContainer(detail.container);
+      detail.refundEntries = (all || [])
+        .filter((e) => splitMulti(e.containerNo).includes(cont))
+        .filter((e) => { const ids = splitMulti(e.offLeaseId); return !lid || !ids.length || ids.includes(lid); })
+        .map((e) => ({
+          timestamp: e.timestamp, submittedBy: e.userEmail || e.user, invoiceNumber: e.invoiceNumber, invoiceDate: e.invoiceDate,
+          vendorName: e.vendorName, department: e.department, amountToPay: e.amountToPay, invoiceAmount: e.invoiceAmount,
+          totalBillsInvoice: e.totalBillsInvoice, tdsDeducted: e.tdsDeducted, netPayable: e.netPayable,
+          transport: e.transport, totalInvoiceReceived: e.totalInvoiceReceived, totalReceived: e.totalReceived,
+          currentStage: e.currentStage, ceoRequired: e.ceoRequired,
+          hod: { status: e.hodStatus, remarks: e.hodRemarks, date: e.hodDate, approver: e.hodApprover },
+          accounts: { status: e.accountsStatus, remarks: e.accountsRemarks, date: e.accountsDate, approver: e.accountsApprover },
+          ceo: { status: e.ceoStatus, remarks: e.ceoRemarks, date: e.ceoDate, approver: e.ceoApprover }
+        }));
+    } catch (e) { detail.refundEntries = []; }
 
     const f = detail.fms;
     const s2 = (detail.stages || []).find((s) => s.stage === STAGE2_INTERNAL);

@@ -3,7 +3,8 @@ import { jsPDF } from 'jspdf';
 import {
   buildIdentityRows, buildProgressRows, buildFilledStages, lookupFileStamp,
   checklistHead, buildEstimateTotals, buildEstimateRows, ESTIMATE_HEAD, money, CABIN_HEAD,
-  buildInvoices, INVOICE_HEAD, buildHistoryRows, HISTORY_HEAD, buildMovements, MOVEMENT_HEAD, tatEntryText
+  buildInvoices, INVOICE_HEAD, buildHistoryRows, HISTORY_HEAD, buildMovements, MOVEMENT_HEAD, tatEntryText,
+  buildKeyDates, buildReportSequence
 } from './lookupModel.js';
 import {
   createReport, drawTitle, drawBrand, drawHeaderBand, drawStageHeader, drawFieldGrid, drawDataTable,
@@ -157,10 +158,10 @@ const CARD_GAP = 3.5;
  */
 export function exportLookupToPdf(result, selectedInternalStages) {
   const identity = buildIdentityRows(result);
-  const allFilled = buildFilledStages(result);
-  const filled = selectedInternalStages
-    ? allFilled.filter((s) => selectedInternalStages.has(s.internalStage))
-    : allFilled;
+  // Filled-stage cards by internal stage, for the workflow-ordered sequence below.
+  // `selectedInternalStages` (the on-screen stage picker) still trims which stage
+  // cards print; the summary cards (Stage 1A, 2, 3, 4A …) always print.
+  const filledByStage = new Map(buildFilledStages(result).map((x) => [x.internalStage, x]));
 
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const rpt = createReport(doc);
@@ -181,6 +182,16 @@ export function exportLookupToPdf(result, selectedInternalStages) {
   })));
   rpt.closeCard();
 
+  /* Key dates (request 2026-12-28), then the stage timeline, then every stage in
+     WORKFLOW ORDER — Stage 1, 1A, 2 Transportation (FMS STAGE-8/9/10 data), 3 Gate
+     In, 4 Inspection + estimate, 4A, 4.5, 5, 6 + 6A/6B/6C, 7, 8. Same sequence the
+     on-screen sheet renders. */
+  rpt.y += CARD_GAP;
+  rpt.openCard();
+  drawSubHeading(rpt, doc, 'Key Dates');
+  drawFieldGrid(rpt, doc, buildKeyDates(result).map(([label, value]) => ({ label, value })), 3);
+  rpt.closeCard();
+
   /* Container history — the whole Stage 1..9 record in one table, right after
      the identity card, matching what the screen leads with. */
   const history = buildHistoryRows(result);
@@ -197,20 +208,7 @@ export function exportLookupToPdf(result, selectedInternalStages) {
   }
 
   const movements = buildMovements(result);
-  if (movements) {
-    rpt.y += CARD_GAP;
-    rpt.openCard();
-    drawSubHeading(rpt, doc, `Stage 9 — Container Movements (${movements.count})`);
-    drawDataTable(rpt, doc, MOVEMENT_HEAD, movements.rows, [24, 22, 30, 22, 46, 30], { compact: true });
-    rpt.closeCard();
-  }
 
-  /* Repair estimate summary sits directly ABOVE the Stage 3 inspection — the
-     reader wants the chargeable total before the point-by-point detail that
-     justifies it, but after the earlier stages' history. Drawn compact so it
-     reads as a summary rather than competing with the checklists below.
-     Anchored to Stage 3 rather than to a fixed position, so it stays put
-     however many earlier stages a record happens to have completed. */
   const totals = buildEstimateTotals(result);
   const drawEstimateSummary = () => {
     rpt.y += CARD_GAP;
@@ -220,12 +218,7 @@ export function exportLookupToPdf(result, selectedInternalStages) {
     drawTotalRow(rpt, doc, 'Total Estimate', money(totals.total), { compact: true });
     rpt.closeCard();
   };
-  let summaryDrawn = false;
-
-  // One card per completed stage. Pending stages are omitted — where the
-  // container has got to is already on the pill above.
-  filled.forEach((s) => {
-    if (totals && !summaryDrawn && s.internalStage === 3) { drawEstimateSummary(); summaryDrawn = true; }
+  const drawStageCard = (s) => {
     rpt.y += CARD_GAP;
     rpt.openCard();
     drawStageHeader(rpt, doc, {
@@ -239,7 +232,7 @@ export function exportLookupToPdf(result, selectedInternalStages) {
     if (!s.skipped && s.fields.length) {
       drawFieldGrid(rpt, doc, s.fields.map(([label, value]) => ({ label, value })));
     }
-    // Stage 3's checklists — column tables, not label/value cells.
+    // Stage 4's checklists — column tables, not label/value cells.
     if (!s.skipped) {
       s.checklists.forEach((c) => {
         drawSubHeading(rpt, doc, c.title);
@@ -255,12 +248,42 @@ export function exportLookupToPdf(result, selectedInternalStages) {
       drawEmptyStageBody(rpt, doc, 'No fields recorded for this stage.');
     }
     rpt.closeCard();
+  };
+  const drawSummaryCard = (card) => {
+    rpt.y += CARD_GAP;
+    rpt.openCard();
+    const head = [card.badge, card.title].filter(Boolean).join(' · ');
+    drawSubHeading(rpt, doc, [head, card.status, card.meta].filter(Boolean).join(' — '));
+    if (card.parts) {
+      card.parts.forEach((part) => {
+        drawSubHeading(rpt, doc, part.title);
+        if (part.fields.length) drawFieldGrid(rpt, doc, part.fields.map(([label, value]) => ({ label, value })), 3);
+      });
+    } else if (card.fields.length) {
+      drawFieldGrid(rpt, doc, card.fields.map(([label, value]) => ({ label, value })), card.cols || 3);
+    } else {
+      drawEmptyStageBody(rpt, doc, card.empty || 'No data recorded.');
+    }
+    rpt.closeCard();
+  };
+
+  buildReportSequence(result).forEach((e) => {
+    if (e.type === 'card') drawSummaryCard(e.card);
+    else if (e.type === 'estimate') { if (totals) drawEstimateSummary(); }
+    else {
+      const st = filledByStage.get(e.internalStage);
+      if (st && (!selectedInternalStages || selectedInternalStages.has(e.internalStage))) drawStageCard(st);
+    }
   });
 
-  // Stage 3 not completed yet (so not in `filled`) — the estimate still
-  // matters, so it goes after whatever stages did render rather than vanishing.
-  if (totals && !summaryDrawn) drawEstimateSummary();
-
+  // Stage 9 movement journal (a container can be moved any number of times).
+  if (movements) {
+    rpt.y += CARD_GAP;
+    rpt.openCard();
+    drawSubHeading(rpt, doc, `Container Movements (${movements.count})`);
+    drawDataTable(rpt, doc, MOVEMENT_HEAD, movements.rows, [24, 22, 30, 22, 46, 30], { compact: true });
+    rpt.closeCard();
+  }
 
   /* Invoices — the exact Accounts & Collection API response, one row per
      invoice in the order returned. No month filter, no grouping, no sheet

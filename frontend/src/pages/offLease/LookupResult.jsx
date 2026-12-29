@@ -1,4 +1,5 @@
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
+import { FileLink, isFileUrl } from '../../components/ui/FileLink.jsx';
 import { formatActionTimestamp } from '../../utils/formatDateTime.js';
 import {
   buildIdentityRows, buildHistoryRows, buildMovements, buildInvoices, buildEstimateTotals,
@@ -137,7 +138,7 @@ export function FilledStageCard({ stage: s }) {
           {s.fields.map((f) => (
             <div key={f.label} className={styles.item}>
               <span className={styles.label}>{f.label}</span>
-              <span className={styles.value}>{renderCellValue(f.value)}</span>
+              <span className={styles.value}>{isFileUrl(f.value) ? <FileLink url={String(f.value).trim()} label={f.label} /> : renderCellValue(f.value)}</span>
             </div>
           ))}
         </div>
