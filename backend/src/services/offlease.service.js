@@ -2467,6 +2467,24 @@ export const OL_STAGE1_EMAIL_NOTIFICATION_COL = 12;
  *  text column rather than a single-address field. */
 const OL_CLIENT_EMAIL_COL = 423;
 
+/** Is an existing Off-Lease Tracking row for the SAME lease cycle as the
+ *  Deployed row now being off-leased? Explicit request 2026-12-30: the same
+ *  container and the same client can be leased again after an off-lease (new
+ *  order no, new deployed date) and must be off-leasable again — HNKU6097218
+ *  / MRKU0040856 (SMPP) were off-leased as OF0033 / OF0036, re-leased from
+ *  31-08-2026, and the old records blocked the new off-lease as "already
+ *  exists". A new cycle always arrives as its own Deployed row with its own
+ *  Deployed Date, and Off-Lease Tracking copies that date into col 7, so the
+ *  two dates tell the cycles apart. Compared digits-only so 12-03-2026 and
+ *  12/03/2026 match. When either date is blank there is nothing to compare,
+ *  so it stays a duplicate (the old, safe behaviour). */
+export function _isSameOffLeaseCycle(existingDeployedCell, currentDeployedCell) {
+  const a = safeStr(existingDeployedCell).replace(/\D/g, '');
+  const b = safeStr(currentDeployedCell).replace(/\D/g, '');
+  if (!a || !b) return true;
+  return a === b;
+}
+
 /** `deployedRow`: optional, the specific Deployed sheet row (1-based) to
  *  off-lease — see _lookupDeployedForOffLease's doc comment for why this
  *  matters whenever a container has more than one row there. `remarks` and
@@ -2495,10 +2513,11 @@ export async function addToOffLeaseTracking(containerNo, deployedRow, remarks = 
      * and the Order No join (_resolveOrderNo) — same fix here: only a
      * match on BOTH container AND client counts as a real duplicate. */
     const clientName = safeStr(found[colMap.clientName]);
-    const existing = await getRange(OL_SHEET, 'A2:F');
+    const existing = await getRange(OL_SHEET, 'A2:H');
+    const deployedCell = fmtCell(found[colMap.deployedDate]);
     for (const r of existing) {
       if (String(r[0]) != containerNo) continue; // eslint-disable-line eqeqeq
-      if (clientMatches(safeStr(r[5]), clientName)) return 'ALREADY_EXISTS';
+      if (clientMatches(safeStr(r[5]), clientName) && _isSameOffLeaseCycle(r[7], deployedCell)) return 'ALREADY_EXISTS';
     }
 
     console.log(`[OL-ADD] colMap.rate=${colMap.rate}, rateVal=${found[colMap.rate]}`);
@@ -2642,9 +2661,10 @@ export async function addToOffLeaseTrackingFast(containerNo, deployedRow, remark
   // Same duplicate rule as addToOffLeaseTracking above — only a match on
   // BOTH container AND client counts (see that function's own doc comment).
   const clientName = safeStr(found[colMap.clientName]);
+  const deployedCell = fmtCell(found[colMap.deployedDate]);
   for (const r of existingOl) {
     if (String(r[0]) != containerNo) continue; // eslint-disable-line eqeqeq
-    if (clientMatches(safeStr(r[5]), clientName)) return 'ALREADY_EXISTS';
+    if (clientMatches(safeStr(r[5]), clientName) && _isSameOffLeaseCycle(r[7], deployedCell)) return 'ALREADY_EXISTS';
   }
 
   /* 11 wide, not 10: index 10 is OL Intimation Date, captured in the
