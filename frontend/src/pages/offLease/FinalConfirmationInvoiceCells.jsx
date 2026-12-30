@@ -24,7 +24,9 @@ export function InvoiceCell({ row, i, readOnly, canTick, commit }) {
       </label>
       {/* The PI / Tax Invoice Accounts uploaded (from the mail link or the panel below),
           shown right beside the tick — explicit request 2026-12-19. */}
-      {row.invoiceRaised && row.invoiceFileUrl && <span>{renderCellValue(row.invoiceFileUrl)}</span>}
+      {/* Shown whenever a file is on the row, ticked or not: the tick can be
+          cleared (history clean-up) while the uploaded PI stays attached. */}
+      {row.invoiceFileUrl && <span>{renderCellValue(row.invoiceFileUrl)}</span>}
     </div>
   );
 }

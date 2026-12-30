@@ -9752,6 +9752,24 @@ export async function getOffLeaseContainerDetail(containerNo, leaseId, user, kno
     else { res.currentStage = stageCaption(next.stage); res.stageClass = 'stage'; }
   }
 
+  /* Every send-back this record has had, newest first, with the moment the
+     user clicked it — the record page shows the latest in the red "Sent back"
+     box and all of them in the Activity timeline. Read from the Move History
+     mirror in Mongo (no live Sheets call); a failure only leaves the dates
+     out, it never fails the record. */
+  try {
+    const hist = await getMoveHistory(res.container || containerNo, res.leaseId || leaseId || '');
+    res.sentBacks = hist
+      .filter((h) => safeStr(h.event).trim() === 'SENT_BACK')
+      .map((h) => ({
+        at: h.timestamp, by: h.by, reason: h.reason,
+        fromStage: h.fromStage, toStage: h.toStage, remarks: h.remarks
+      }));
+  } catch (e) {
+    console.error('[OL-DETAIL] send-back history read failed:', e?.message || e);
+    res.sentBacks = [];
+  }
+
   return res;
 }
 
@@ -11058,7 +11076,7 @@ export async function saveOffLeaseApprovalClientToClientFast(containerNo, client
  * Permission checked against Stage 1 ('offlease1'), same as Hold — the
  * destination is Stage 1's own pending queue, not the Approval desk.
  */
-export async function saveOffLeaseSendRejectedToStage1(containerNo, userEmail, knownRow) {
+export async function saveOffLeaseSendRejectedToStage1(containerNo, userEmail, knownRow, sentBackAtIso = '') {
   await checkActionPermission('offlease1', userEmail);
   return withSheetLock(OL_SHEET, async () => {
     if (!containerNo || String(containerNo).trim() === '') throw new AppError('Container number is required');
@@ -11091,6 +11109,18 @@ export async function saveOffLeaseSendRejectedToStage1(containerNo, userEmail, k
     } catch (e) {
       console.error('[OL-REJECT] mirror update failed (reconcile will correct):', e?.message || e);
     }
+
+    /* Dated history entry (explicit request 2026-12-30: "ab se send back ka
+       bhi history rakho"). This path clears the whole approval quad, the
+       rejection remark included, so without this row nothing would show that
+       the record was ever rejected and sent back. */
+    await _logOffLeaseSendBack({
+      row, containerNo,
+      fromStage: 'Stage 1A · Intimation Approval (Rejected)',
+      toStage: stageCaption(1),
+      reason: 'Rejected Send Back',
+      remarks: remarkCol >= 0 ? safeStr(row[remarkCol]) : '', by: userEmail, at: sentBackAtIso
+    });
 
     return 'OK';
   });
@@ -11125,7 +11155,9 @@ export async function saveOffLeaseSendRejectedToStage1Fast(containerNo, userEmai
 
   await getCollection(OL_SHEET).updateOne({ key: found.key }, { $set: { ...patch, updatedAt: new Date() } });
   const resolvedRow = knownRow ?? (parseInt(found.key.replace('row_', ''), 10) + 2);
-  await enqueueSheetReplay('offlease.saveOffLeaseSendRejectedToStage1', [containerNo, userEmail, resolvedRow], { actor: userEmail });
+  /* 4th arg = the moment of the click, so the history row keeps it even when
+     the replay runs late. An older worker ignores the extra argument. */
+  await enqueueSheetReplay('offlease.saveOffLeaseSendRejectedToStage1', [containerNo, userEmail, resolvedRow, new Date().toISOString()], { actor: userEmail });
 
   return 'OK';
 }

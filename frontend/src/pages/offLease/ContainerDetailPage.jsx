@@ -387,7 +387,19 @@ export function ContainerDetailPage({ isActive }) {
      is what keeps still-locked future stages off the list; that is the same
      `r.on` test as before, just widened to count an entry on its own so the
      stage the record is sitting in right now finally appears. */
-  const timeline = history.filter((r) => (r.on || tatEntryText(r.tat)) && !(fcHoldsBilling && r.stage === 'Stage 5'));
+  const sentBacks = Array.isArray(data.sentBacks) ? data.sentBacks : [];
+  const latestSentBack = sentBacks[0] || null;
+  const baseTimeline = history.filter((r) => (r.on || tatEntryText(r.tat)) && !(fcHoldsBilling && r.stage === 'Stage 5'));
+  /* Every send-back sits in the timeline right under Stage 1 (where the record
+     goes back to), oldest first, each with the time it was sent back. */
+  const timeline = (() => {
+    if (!sentBacks.length) return baseTimeline;
+    const events = [...sentBacks].reverse().map((sb) => ({ sentBack: true, ...sb }));
+    const at = baseTimeline.findIndex((r) => r.stage === 'Stage 1');
+    const list = [...baseTimeline];
+    list.splice(at < 0 ? 0 : at + 1, 0, ...events);
+    return list;
+  })();
 
   /** One PHASES step's tone/name/caption — only used when layoutVariant ===
    *  'phases' (see PHASES' own doc comment). Resolves both kinds of `keys`
@@ -948,6 +960,11 @@ export function ContainerDetailPage({ isActive }) {
             <section className={`${styles.panel} ${styles.sentBackPanel}`}>
               <h3 className={styles.panelTitle}>Sent Back to Stage 1</h3>
               <p className={styles.sentBackText}>{sentBackNote}</p>
+              <span className={styles.meta}>
+                {latestSentBack?.at
+                  ? ['Sent back ' + formatActionTimestamp(latestSentBack.at), latestSentBack.by].filter(Boolean).join(' · ')
+                  : 'Sent-back time was not recorded (older send-back)'}
+              </span>
             </section>
           )}
 
@@ -966,6 +983,22 @@ export function ContainerDetailPage({ isActive }) {
             <h3 className={styles.panelTitle}>Activity timeline</h3>
             {timeline.length === 0 && <p className={styles.empty}>Nothing recorded yet.</p>}
             {timeline.map((r, i) => {
+              if (r.sentBack) {
+                return (
+                  <div key={`sb-${i}`} className={styles.activity}>
+                    <span className={`${styles.dot} ${styles.dotSentBack}`} />
+                    <div>
+                      <div className={styles.actTitle}>Sent back · {r.reason || 'Send back'}</div>
+                      {(r.fromStage || r.toStage) && (
+                        <div className={styles.meta}>{[r.fromStage, r.toStage].filter(Boolean).join(' → ')}</div>
+                      )}
+                      <div className={styles.meta}>
+                        {['Sent back ' + formatActionTimestamp(r.at), r.by].filter(Boolean).join(' · ')}
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
               const entered = tatEntryText(r.tat);
               /* The dot was hard-coded green. Now that a stage appears as
                  soon as it is ENTERED, a green dot on the stage still being
