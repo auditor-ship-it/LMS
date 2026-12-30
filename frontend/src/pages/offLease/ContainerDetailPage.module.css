@@ -151,6 +151,8 @@
    it as still open instead. --warn is theme-aware, so it stays legible in
    dark mode exactly like the stage chips already are. */
 .dotOpen { background: var(--warn); }
+.dotSentBack { background: var(--error); }
+.sentBackPanel .meta { display: block; margin-top: 6px; }
 
 @media (max-width: 1100px) {
   .body { grid-template-columns: minmax(0, 1fr); }
