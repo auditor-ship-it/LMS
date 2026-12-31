@@ -18,11 +18,8 @@ const DOMAIN_LABELS = {
   // apiKeys.service.js's WRITE_CAPABLE_DOMAINS).
   refunds: 'Refunds',
   renewdocument: 'Renew & Document',
-  // "(includes Rate)" added 2026-11-16, explicit follow-up to the API-key
-  // Rate access fix — there is no separate Rate scope/checkbox; checking
-  // this one domain is what unlocks real Rate values on /deployed-summary/
-  // detail (see dashboard.service.js's canSeeRate/viaApiKey doc comment).
-  deployedsummary: 'Deployed Summary (includes Rate)',
+  // Rate is not returned to anyone any more (2026-12-31), so the old "(includes Rate)" tag is gone.
+  deployedsummary: 'Deployed Summary',
   reports: 'Reports',
   // Added 2026-12-25, explicit request — Off-Lease "Approval Pending" tab (CEO refunds 6C + Inspection 4A); Write = bulk approve.
   approvalpending: 'Approval Pending (CEO refunds + Inspection)',
@@ -63,7 +60,7 @@ const ENDPOINTS = [
   // unlike every session-login caller except the 3 named exceptions. `note`
   // is display-only (see the docsRow render below) — never appended to
   // `path`, which still has to be a real, curl-able URL.
-  { domain: 'deployedsummary', method: 'GET', path: '/deployed-summary/detail', note: 'includes Rate' },
+  { domain: 'deployedsummary', method: 'GET', path: '/deployed-summary/detail' },
   { domain: 'reports', method: 'GET', path: '/reports/renewal-log' },
   { domain: 'reports', method: 'GET', path: '/reports/new-lease' },
   // Added 2026-10-30, explicit request — flat total Off-Lease record list

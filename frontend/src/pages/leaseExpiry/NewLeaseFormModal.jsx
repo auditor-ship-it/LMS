@@ -60,7 +60,7 @@ function prefillFromOld(old) {
     location: old.location || '',
     deployedDate: toDateInputValue(old.deployedDate),
     agreementValidUpto: toDateInputValue(old.validUpto),
-    rate: old.rate ?? '',
+    rate: '', // the previous lease's rate is never shown or pre-filled
     clientCode: old.clientCode || ''
   };
 }
@@ -141,7 +141,6 @@ export function NewLeaseFormModal({ entry, onClose, onSubmitted }) {
               <div>Location: {old.location || '—'}</div>
               <div>Deployed Date: {old.deployedDate || '—'}</div>
               <div>Valid Upto: {old.validUpto || '—'}</div>
-              <div>Rate: {old.rate ?? '—'}</div>
             </div>
           )}
         </div>

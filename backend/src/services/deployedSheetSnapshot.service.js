@@ -23,6 +23,7 @@
 import { getCollection } from './mongo.service.js';
 import { _deployedRawValues } from './expiry.service.js';
 import { logger } from '../utils/logger.js';
+import { isRateOrAmountHeader } from '../utils/isRateOrAmountHeader.js';
 
 const COLLECTION = '_deployed_sheet_snapshots';
 
@@ -146,7 +147,9 @@ function diffValues(oldValues, newValues) {
       const fieldChanges = [];
       for (let col = 0; col < Math.max(oldRow.length, newRow.length); col++) {
         const ov = String(oldRow[col] ?? '').trim(), nv = String(newRow[col] ?? '').trim();
-        if (ov !== nv) fieldChanges.push({ col, header: headers[col] || `col_${col}`, from: ov, to: nv });
+        // Rate / amount columns are never reported, so a rate change cannot leak through the
+        // "changes" sheet or the green changed-cell highlight (2026-12-31).
+        if (ov !== nv && !isRateOrAmountHeader(headers[col])) fieldChanges.push({ col, header: headers[col] || `col_${col}`, from: ov, to: nv });
       }
       if (fieldChanges.length) changed.push({ container, row: newRow, fieldChanges });
     }

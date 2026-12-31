@@ -30,19 +30,17 @@ export const SUMMARY_GROUPS = [
   ['closing', 'Closing Deployed'],
 ];
 
-/* Rate/Billing Cycle added 2026-11-03 (explicit request: "deployed sheet
-   add the Rate, billing cycle, location") — Location was already here;
-   Rate is a deliberate exception to isRateOrAmountHeader's system-wide
-   hiding, same precedent as expiry.service.js's own DRAFT_PO_VALUE_COL. */
+/* Billing Cycle added 2026-11-03. The Rate column that was added with it is gone
+   again (2026-12-31: rate is not shown to anyone, anywhere). */
 const CONTAINER_HEADERS = [
   'Container', 'Order No', 'Client Code', 'Client Name', 'Size', 'Type',
-  'Billing Type', 'Billing Cycle', 'Rate', 'PO No', 'PO Validity', 'Agreement PDF', 'PO PDF', 'Location', 'Deployed Date', 'Valid Upto', 'Movement', 'Last Updated', 'Final Billing Date'
+  'Billing Type', 'Billing Cycle', 'PO No', 'PO Validity', 'Agreement PDF', 'PO PDF', 'Location', 'Deployed Date', 'Valid Upto', 'Movement', 'Last Updated', 'Final Billing Date'
 ];
 
 function containerToRow(c) {
   return [
     c.container, c.orderNo, c.clientCode, c.clientName, c.size, c.type,
-    c.billingType, c.billingCycle, c.rate, c.poNo, c.poValidity, c.agreementUrl, c.poAttachment, c.location, c.deployedDate, c.validUpto, c.movement || '', c.lastUpdated, c.finalBillingDate || ''
+    c.billingType, c.billingCycle, c.poNo, c.poValidity, c.agreementUrl, c.poAttachment, c.location, c.deployedDate, c.validUpto, c.movement || '', c.lastUpdated, c.finalBillingDate || ''
   ];
 }
 
