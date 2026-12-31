@@ -239,3 +239,16 @@ test('TC-5: every function that writes a Sent Back status is on the covered list
   assert.deepEqual(missing, [],
     `these write a "Sent Back" status but are not in SEND_BACK_PATHS, so nothing checks that they record a date: ${missing.join(', ')}`);
 });
+
+/* ============================================================
+   TC-Billing-Fast — the replay argument must be declared
+   ============================================================ */
+
+test('Billing send-back fast path declares sentBackAt before using it', () => {
+  // It was passed to enqueueSheetReplay without a declaration: a
+  // ReferenceError after the Mongo write, so the sheet replay (and its
+  // history entry) never happened.
+  const body = bodyOf(OFFLEASE_SRC, 'saveOffLeaseSendBackFromBillingFast');
+  assert.match(body, /const sentBackAt = new Date\(\)/);
+  assert.ok(body.indexOf('const sentBackAt') < body.indexOf('sentBackAt.toISOString()'));
+});

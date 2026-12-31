@@ -49,7 +49,9 @@ export const API_DOMAINS = [
   // reporting aggregates below all stay app-only for writes).
   'refunds', 'renewdocument', 'deployedsummary', 'reports',
   // Added 2026-12-25, explicit request — the Off-Lease "Approval Pending" tab (CEO refunds + Inspection approvals): read, and :write for bulk approve.
-  'approvalpending'
+  'approvalpending',
+  // Added 2026-12-31, explicit request — the Monthly Report page's data (counts and container lists, never rates): read-only.
+  'monthlyreport'
 ];
 
 /** Domains with an actual write endpoint wired in public.routes.js. `accounts`
@@ -92,7 +94,7 @@ function normalizeScopes(scopes) {
     'all:write'
   ];
   const bad = requested.filter((s) => !allowedValues.includes(s));
-  if (bad.length) throw new AppError(`Unknown scope(s): ${bad.join(', ')}. Some domains (accounts, offleaseefficiency, refunds, renewdocument, deployedsummary, reports) have no write endpoint — they stay read-only.`, 400);
+  if (bad.length) throw new AppError(`Unknown scope(s): ${bad.join(', ')}. Some domains (accounts, offleaseefficiency, refunds, renewdocument, deployedsummary, reports, monthlyreport) have no write endpoint — they stay read-only.`, 400);
 
   // Write implies read, so a bare domain token is redundant once that
   // domain's :write token is also requested — drop it rather than store

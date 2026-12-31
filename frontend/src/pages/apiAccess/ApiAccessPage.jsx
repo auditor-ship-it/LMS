@@ -26,6 +26,8 @@ const DOMAIN_LABELS = {
   reports: 'Reports',
   // Added 2026-12-25, explicit request — Off-Lease "Approval Pending" tab (CEO refunds 6C + Inspection 4A); Write = bulk approve.
   approvalpending: 'Approval Pending (CEO refunds + Inspection)',
+  // Added 2026-12-31, explicit request — the Monthly Report page's data (read-only, no Rate).
+  monthlyreport: 'Monthly Report',
   all: 'All domains'
 };
 
@@ -69,7 +71,10 @@ const ENDPOINTS = [
   { domain: 'reports', method: 'GET', path: '/reports/off-lease' },
   // Added 2026-12-25, explicit request — the Approval Pending tab.
   { domain: 'approvalpending', method: 'GET', path: '/approval-pending' },
-  { domain: 'approvalpending', method: 'POST', path: '/approval-pending/approve', write: true }
+  { domain: 'approvalpending', method: 'POST', path: '/approval-pending/approve', write: true },
+  // Added 2026-12-31, explicit request — the Monthly Report page.
+  { domain: 'monthlyreport', method: 'GET', path: '/monthly-report?month=2026-12' },
+  { domain: 'monthlyreport', method: 'GET', path: '/monthly-report/deployed-detail?month=2026-12&category=opening' }
 ];
 
 /** e.g. "leases:write" -> "Leases (Verify / Approve / Expiry) — Write" */
