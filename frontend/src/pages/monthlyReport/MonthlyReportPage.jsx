@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { PageHeader, Card, Button, Select, ErrorState } from '../../components/ui/index.js';
 import { SkeletonTable } from '../../components/ui/Skeleton.jsx';
@@ -146,10 +146,23 @@ function exportTab(tab, data, built) {
   XLSX.writeFile(wb, `Monthly-Report-${tab.label.replace(/[^A-Za-z]+/g, '-')}-${data.month}.xlsx`);
 }
 
-export function MonthlyReportPage() {
+export function MonthlyReportPage({ isActive = true }) {
   const [month, setMonth] = useState('');
   const [tabKey, setTabKey] = useState('deployed');
   const { data, loading, error, reload } = useAsync(() => getMonthlyReport(month), [month]);
+
+  /* The page stays mounted when you leave it (KeepAlivePages), so a month picked
+     earlier would still be showing the next time you come back. Each time it is
+     opened again it goes back to the CURRENT month (the default), freshly loaded —
+     the filter can still be changed from there. */
+  const wasActive = useRef(isActive);
+  useEffect(() => {
+    if (isActive && !wasActive.current) {
+      if (month !== '') setMonth(''); else reload({ silent: true });
+    }
+    wasActive.current = isActive;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- only the activation edge matters
+  }, [isActive]);
 
   const tab = TABS.find((t) => t.key === tabKey);
   const built = data ? buildTab(tabKey, data) : null;
