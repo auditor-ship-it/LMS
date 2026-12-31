@@ -15,37 +15,10 @@ import { SHEETS } from '../config/sheets.config.js';
 import { getPoAgreementHistoryByContainer } from './poAgreementHistory.service.js';
 import { diffLiveAgainstSnapshot, monthKeyOf, previousMonthKey } from './deployedSheetSnapshot.service.js';
 
-/* Explicit request 2026-11-10 ("deployed sheet rate tha only show this
-   emails login only"): Rate is pricing data — isRateOrAmountHeader hides it
-   system-wide by default, with Deployed Summary's own Rate column already a
-   deliberate, EARLIER exception to that (see getDeployedDetailData's own
-   Rate comment, and deployedSummaryExcel.service.js's identical exception).
-   This narrows that exception further, to only these three logins — every
-   consumer of getDeployedDetailData/getOffLeasedWithFinalBillingDue (the
-   live web table, this page's own quick Excel/PDF export, AND both
-   server-built Excel downloads, which call these same two functions — see
-   deployedSummaryExcel.service.js) is protected from this one check, since
-   none of them have their own separate copy of the Rate value. */
-const RATE_VISIBLE_EMAILS = new Set([
-  'mansi.agarwal@crystalgroup.in',
-  'shivani.dhall@crystalgroup.in',
-  'dmo@crystalgroup.in'
-]);
-/* Explicit request 2026-11-16 ("deployed sheet api acess for rate data" /
- * "api key"): the public API's own /deployed-summary/detail route
- * (routes/public.routes.js) calls this with `user: null` (reuse()'s normal
- * shape for a read), since an API key has no LMS login/email of its own to
- * check against RATE_VISIBLE_EMAILS — Rate silently came back blank for
- * every API key caller regardless of scope. A key is itself an admin-issued,
- * deliberately provisioned credential (the API Access screen), the same
- * trust tier as being one of the three named logins above, so
- * `user.viaApiKey` (set only by that one route, never by a session user)
- * grants the same access a named login would, without widening what any
- * ordinary logged-in user can see. */
-function canSeeRate(user) {
-  if (user?.viaApiKey) return true;
-  return RATE_VISIBLE_EMAILS.has(String(user?.email || '').trim().toLowerCase());
-}
+/* Rate is NOT returned from anywhere in this file, for any user, session or API
+   key (explicit request 2026-12-31: "rate kisi bhi user ka na dikhe ... kidhar
+   bhi"). It used to be allowed for three named logins and for API keys with the
+   Deployed Summary scope; that exception is gone. */
 
 export function normalizeContainerType(rawType) {
   if (!rawType) return 'Other';
@@ -231,7 +204,6 @@ export async function getDeployedSummaryData() {
 }
 
 export async function getDeployedDetailData(monthLabel, category, typeFilter, sizeFilter, user) {
-  const rateAllowed = canSeeRate(user);
   /* 'finalBilling' — explicit request 2026-11-10 ("final billing is month
      ka hai tho woh bhi aajaye... add kar na"): surfaces the SAME off-leased-
      with-Final-Billing-Date-due-this-month-or-later containers the Excel
@@ -376,7 +348,6 @@ export async function getDeployedDetailData(monthLabel, category, typeFilter, si
       location: safeStr(row[4]),     // E = Location
       deployedDate: safeStr(row[6]), // G = Deployed Date
       validUpto: safeStr(row[7]),    // H = Valid Upto
-      rate: rateAllowed ? (typeof row[13] === 'number' ? row[13] : 0) : '', // N = Rate — see canSeeRate
       billingType: safeStr(row[16]), // Q = Billing Type
       billingCycle: safeStr(row[cycleCol]),
       agreementUrl: safeStr(row[8]), // I = Agreement PDF
@@ -527,7 +498,6 @@ const _containerKey = (v) => safeStr(v).trim().toLowerCase();
  * background row red dikhe" — not the text/font color).
  */
 export async function getOffLeasedWithFinalBillingDue(monthLabel, user) {
-  const rateAllowed = canSeeRate(user);
   const parts = monthLabel.trim().split(' ');
   const monthStr = parts[0], year = parseInt(parts[1], 10);
   const monthOrder = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
@@ -580,7 +550,6 @@ export async function getOffLeasedWithFinalBillingDue(monthLabel, user) {
       location: safeStr(row[4]),     // E = Location
       deployedDate: safeStr(row[6]), // G = Deployed Date
       validUpto: safeStr(row[7]),    // H = Valid Upto
-      rate: rateAllowed ? (typeof row[13] === 'number' ? row[13] : 0) : '', // N = Rate (Deployed sheet's own col 13 — unrelated to Off-Lease Tracking's own col 13 used above) — see canSeeRate
       billingType: safeStr(row[16]), // Q = Billing Type
       billingCycle: safeStr(row[cycleCol]),
       agreementUrl: safeStr(row[8]), // I = Agreement PDF

@@ -3388,8 +3388,8 @@ export async function getOffLeaseData(stage, opts = {}, user) {
      by container only risks pulling a different client's stale event. See
      pickGateFormForClient's doc comment in stage3Form.service.js. */
   const { deliveredKeys, gateFormIndex } = opts;
-  const displayIndices = [0, 1, 2, 3, 5, 6, 7, 8, 9];
-  const displayHeaders = ['Container No', 'Lease ID', 'Size', 'Type', 'Client Name', 'Location', 'Deployed Date', 'Valid Upto', 'Rate'];
+  const displayIndices = [0, 1, 2, 3, 5, 6, 7, 8];
+  const displayHeaders = ['Container No', 'Lease ID', 'Size', 'Type', 'Client Name', 'Location', 'Deployed Date', 'Valid Upto'];
   /* The gate is the previous ACTIVE stage, not stage-1: with Stage 4 retired,
      Billing (stage 5) waits on Stage 3, otherwise it would wait forever on a
      status column nothing can ever fill. */
@@ -4149,7 +4149,7 @@ export async function getOffLeaseStageDetail(containerNo, stage, user, knownRow)
 
     const result = {};
 
-    const baseCols = { 0: 'Container No', 1: 'Lease ID', 2: 'Size', 3: 'Type', 4: 'Client Code', 5: 'Client Name', 6: 'Location', 7: 'Deployed Date', 8: 'Valid Upto', 9: 'Rate' };
+    const baseCols = { 0: 'Container No', 1: 'Lease ID', 2: 'Size', 3: 'Type', 4: 'Client Code', 5: 'Client Name', 6: 'Location', 7: 'Deployed Date', 8: 'Valid Upto' };
     for (const b of Object.keys(baseCols)) result[`col_${b}`] = fmtCell(row[Number(b)]);
 
     for (let c = info.startCol; c <= info.endCol; c++) result[`col_${c}`] = fmtCell(row[c]);
@@ -8175,7 +8175,6 @@ async function _fillBlanksFromDeployed(res, want) {
       fill('location', safeStr(row[4]));
       fill('deployedDate', formatDateVal(row[6]));
       fill('validUpto', formatDateVal(row[7]));
-      fill('rate', safeAmt(row[13]));
       return;
     }
   } catch (e) { console.error('[OL-LOOKUP] deployed fill:', e?.message || e); }
@@ -9226,7 +9225,6 @@ export async function getOffLeaseContainerDetail(containerNo, leaseId, user, kno
         res.location = safeStr(d[4]);
         res.deployedDate = formatDateVal(d[6]);
         res.validUpto = formatDateVal(d[7]);
-        res.rate = safeAmt(d[13]);
         res.clientCode = safeStr(d[15]);
         res.leaseId = '';
         res.currentStage = 'Not in off-lease — still on lease';
@@ -9262,7 +9260,6 @@ export async function getOffLeaseContainerDetail(containerNo, leaseId, user, kno
   res.location = safeStr(row[6]);
   res.deployedDate = formatDateVal(row[7]);
   res.validUpto = formatDateVal(row[8]);
-  res.rate = safeAmt(row[9]);
   /* Key dates for the record report (request 2026-12-28): when the CLIENT gave
      notice, and when the Off-Lease form was actually submitted in the app
      (Deployed-sheet stamp, matched on container + client). */
@@ -9875,11 +9872,11 @@ export async function getOffLeaseApprovalData(user, preFetchedSheetData, filter)
   // 353 (SD Amount, OL_SD_AMOUNT_COL) appended 2026-10-29, same "approver's
   // own view" reasoning as 336/337/319/317/318 above — explicit request
   // ("add the sd amounts").
-  const displayIndices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 336, 337, 319, 317, 318, 353];
+  const displayIndices = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 336, 337, 319, 317, 318, 353];
   const dateCols = new Set([7, 8, 10, 11, 13]);
   const displayHeaders = [
     'Container No', 'Lease ID', 'Size', 'Type', 'Client Code', 'Client Name',
-    'Location', 'Deployed Date', 'Valid Upto', 'Rate',
+    'Location', 'Deployed Date', 'Valid Upto',
     'OL Intimation Date', 'Expected Off-Lease Date', 'Email Notification', 'Final Billing Date',
     'Stage 1 Remark', 'Stage 1 Completed On', 'Container Photos', 'Client to Client — New Client Name',
     'Return Transportation PO Required', 'Return Transportation PO', 'Return Transportation PO Amount',
