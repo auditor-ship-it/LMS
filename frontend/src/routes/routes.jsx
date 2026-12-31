@@ -14,6 +14,7 @@ const ContainerDetailPage = lazy(() => import('../pages/offLease/ContainerDetail
 const OffLeaseEfficiencyPage = lazy(() => import('../pages/offLease/OffLeaseEfficiencyPage.jsx').then((m) => ({ default: m.OffLeaseEfficiencyPage })));
 const OffLeaseTatPage = lazy(() => import('../pages/offLease/OffLeaseTatPage.jsx').then((m) => ({ default: m.OffLeaseTatPage })));
 const DeployedSummaryPage = lazy(() => import('../pages/deployedSummary/DeployedSummaryPage.jsx').then((m) => ({ default: m.DeployedSummaryPage })));
+const MonthlyReportPage = lazy(() => import('../pages/monthlyReport/MonthlyReportPage.jsx').then((m) => ({ default: m.MonthlyReportPage })));
 const PoAgreementTrackerPage = lazy(() => import('../pages/poAgreementTracker/PoAgreementTrackerPage.jsx').then((m) => ({ default: m.PoAgreementTrackerPage })));
 const OffLeaseSopPage = lazy(() => import('../pages/sop/DriveEmbedPage.jsx').then((m) => ({ default: m.OffLeaseSopPage })));
 const RolesAccessPage = lazy(() => import('../pages/rolesAccess/RolesAccessPage.jsx').then((m) => ({ default: m.RolesAccessPage })));
@@ -50,6 +51,7 @@ export const APP_ROUTES = [
   { path: ROUTES.OFF_LEASE_EFFICIENCY, element: OffLeaseEfficiencyPage },
   { path: ROUTES.OFF_LEASE_TAT, element: OffLeaseTatPage },
   { path: ROUTES.DEPLOYED_SUMMARY, element: DeployedSummaryPage },
+  { path: ROUTES.MONTHLY_REPORT, element: MonthlyReportPage },
   { path: ROUTES.PO_AGREEMENT_TRACKER, element: PoAgreementTrackerPage },
   { path: ROUTES.OFF_LEASE_SOP, element: OffLeaseSopPage },
   { path: ROUTES.ROLES_ACCESS, element: RolesAccessPage },

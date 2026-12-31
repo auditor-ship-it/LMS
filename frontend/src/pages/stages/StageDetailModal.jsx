@@ -751,6 +751,21 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
                 </div>
               )}
 
+              {/* Any send-back to Stage 1 (Billing, Approval, …): the note shown
+                  here as a banner, not inside the Remark box (request
+                  2026-12-30). The Stage 1A one above already has its own
+                  banner, so this one stays out of its way. */}
+              {!!data?._sentBackNote?.note && !data?._sentBackFrom1A?.active && (
+                <div className={styles.savedPanel}>
+                  <p className={styles.savedTitle}>Sent back to Stage 1{data._sentBackNote.reason ? ` — ${data._sentBackNote.reason}` : ''}</p>
+                  <p className={styles.savedHint}>
+                    {data._sentBackNote.note}
+                    {data._sentBackNote.by ? ` — by ${data._sentBackNote.by}` : ''}
+                    {data._sentBackNote.at ? ` on ${data._sentBackNote.at}` : ''}
+                  </p>
+                </div>
+              )}
+
               {/* Stage 6 (SD Refunds) send-back — request 2026-12-23: the approver's
                   remarks, who and when, while the corrected bill is still awaited,
                   plus the full send-back history of this container. */}
@@ -1105,8 +1120,20 @@ export function StageDetailModal({ stageNumber, containerNo, rowNum, readOnly, i
                   pipeline status instead. FMS Closed (Stage 7) won't complete
                   until this clears its final required approval for the
                   bill's amount bracket — see sdFinalApproved. */}
+              {/* The same Stage 4.5 entry Stage 5 shows, read-only here
+                  (request 2026-12-31). */}
+              {!identityOnly && stageNumber === SD_REFUNDS_STAGE && (
+                <FinalConfirmationTableEditor
+                  readOnly
+                  containerNo={containerNo}
+                  rowNum={rowNum}
+                  status={data?._finalConfirmationStatus}
+                  table={data?._finalConfirmationTable}
+                />
+              )}
+
               {!identityOnly && stageNumber === SD_REFUNDS_STAGE && data?._stage5Data && (
-                <CollapsibleSection title="Stage 5 Data">
+                <CollapsibleSection title="Stage 5 Data" defaultOpen>
                   <Stage5DataNote data={data._stage5Data} />
                 </CollapsibleSection>
               )}
@@ -1760,8 +1787,8 @@ function OutstandingPanel({ data, loading }) {
  * default — this is the opposite case: hiding data behind a click the
  * FIRST time you look is exactly what's wanted here).
  */
-export function CollapsibleSection({ title, children }) {
-  const [open, setOpen] = useState(false);
+export function CollapsibleSection({ title, children, defaultOpen = false }) {
+  const [open, setOpen] = useState(defaultOpen);
   return (
     <section className={styles.fmsGroup} style={{ marginBottom: 16 }}>
       <button type="button" className={styles.fmsGroupTitle} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
@@ -2014,7 +2041,7 @@ export function Stage1DataNote({ data }) {
  * ("stage 4.5 mein amount daalo, stage 5 mein No likh ke alag amount dala
  * tho rewrite nahi hona chahiye"): Stage 4.5's own queue reads `amount`
  * only, so it must never change because of a Stage-5-only correction. */
-export function FinalConfirmationTableEditor({ containerNo, rowNum, status, table: initialTable }) {
+export function FinalConfirmationTableEditor({ containerNo, rowNum, status, table: initialTable, readOnly = false }) {
   const [table, setTable] = useState(() => (initialTable || []).map((row) => ({ ...row })));
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -2057,10 +2084,14 @@ export function FinalConfirmationTableEditor({ containerNo, rowNum, status, tabl
     <>
       <h3 className={styles.sectionTitle}>Final Confirmation (Stage 4.5){status ? ` — ${status}` : ''}</h3>
       <p className={styles.sectionHint}>
-        Same cost table as Stage 4.5's own Final Confirmation queue (Amount/Client Emails Send/Client
-        Approval/File Upload/Invoice are shared, editable from either place) — PI / Tax Invoice and
-        Shivani's Amount check are only here.
+        {readOnly
+          ? 'The same Stage 4.5 entry as in Stage 5 — view only here.'
+          : 'Same cost table as Stage 4.5\'s own Final Confirmation queue (Amount/Client Emails Send/Client Approval/File Upload/Invoice are shared, editable from either place) — PI / Tax Invoice and Shivani\'s Amount check are only here.'}
       </p>
+      {/* A disabled fieldset switches off every select, input and upload
+          button inside it in one go; the border/padding are reset so it
+          looks exactly like the editable table. */}
+      <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
@@ -2115,10 +2146,13 @@ export function FinalConfirmationTableEditor({ containerNo, rowNum, status, tabl
           </tbody>
         </table>
       </div>
+      </fieldset>
       {error && <p className={styles.error}>{error}</p>}
-      <div className={styles.actions} style={{ justifyContent: 'flex-start', marginTop: 8 }}>
-        <Button size="sm" variant="secondary" loading={busy} onClick={save}>{saved ? 'Saved' : 'Save Table'}</Button>
-      </div>
+      {!readOnly && (
+        <div className={styles.actions} style={{ justifyContent: 'flex-start', marginTop: 8 }}>
+          <Button size="sm" variant="secondary" loading={busy} onClick={save}>{saved ? 'Saved' : 'Save Table'}</Button>
+        </div>
+      )}
     </>
   );
 }
@@ -2145,6 +2179,8 @@ function Stage5DataNote({ data }) {
     ['Security Deposit Amount', data.securityDepositAmount],
     ['Reconcile Entire Cycle', data.reconcileEntireCycle],
     ['Ledger', data.ledgerFileUrl ? renderCellValue(data.ledgerFileUrl) : null],
+    ['SD Refund Amount to Pay', data.sdRefundAmount],
+    ['SD Refund Document', data.sdRefundFileUrl ? renderCellValue(data.sdRefundFileUrl) : null],
     ['Remark', data.remark]
   ];
   return (

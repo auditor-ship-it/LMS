@@ -13,6 +13,7 @@ export const ROUTES = {
   OFF_LEASE_EFFICIENCY: '/off-lease-efficiency',
   OFF_LEASE_TAT: '/off-lease-tat',
   DEPLOYED_SUMMARY: '/deployed-summary',
+  MONTHLY_REPORT: '/monthly-report',
   PO_AGREEMENT_TRACKER: '/po-agreement-tracker',
   OFF_LEASE_SOP: '/off-lease-sop',
   ROLES_ACCESS: '/roles-access',

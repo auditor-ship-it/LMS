@@ -9,6 +9,7 @@ import * as salesOsRenewalController from '../controllers/salesOsRenewal.control
 import * as refundsController from '../controllers/refunds.controller.js';
 import * as dashboardController from '../controllers/dashboard.controller.js';
 import * as approvalPendingController from '../controllers/approvalPending.controller.js';
+import * as monthlyReportController from '../controllers/monthlyReportPage.controller.js';
 
 /**
  * Public, key-gated API (see publicApiAuth.middleware.js — the X-Api-Key
@@ -159,6 +160,13 @@ router.get('/deployed-summary/detail', requirePublicApiKey('deployedsummary'), a
 router.get('/reports/renewal-log', requirePublicApiKey('reports'), asyncHandler(reuse(expiryController.renewalLog)));
 router.get('/reports/new-lease', requirePublicApiKey('reports'), asyncHandler(reuse(expiryController.newLeaseReport)));
 router.get('/reports/off-lease', requirePublicApiKey('reports'), asyncHandler(reuse(offLeaseController.getTotalReport)));
+
+/* ---------------- monthly report (read-only) ----------------
+   Same two endpoints the Monthly Report page uses (monthlyReportPage.controller.js):
+   ?month=YYYY-MM for every tab's data, and ?month=&category= for the containers
+   behind a Deployed Summary figure. Counts and lists only — Rate is never in it. */
+router.get('/monthly-report', requirePublicApiKey('monthlyreport'), asyncHandler(reuse(monthlyReportController.getReport)));
+router.get('/monthly-report/deployed-detail', requirePublicApiKey('monthlyreport'), asyncHandler(reuse(monthlyReportController.getDeployedDetail)));
 
 /* ---------------- approval pending (CEO refunds + Inspection approvals) ----------------
    Read: both queues. Write (approvalpending:write, acts as the key's LMS user):

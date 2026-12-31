@@ -94,6 +94,9 @@ export const NAV_TREE = {
     // sidebarKey added 2026-10-01 (explicit request) — the matching
     // SIDEBAR_KEYS column already existed (added 2026-09-16) but was never
     // wired here or added to RELEVANT_SIDEBAR_KEYS, so it controlled nothing.
+    // No sidebarKey — new report page 2026-12-31 ("monthly report side bar"),
+    // always visible like TAT Tracking above: counts only, no rates/amounts.
+    { key: 'monthlyReport', label: 'Monthly Report', path: ROUTES.MONTHLY_REPORT, icon: 'list', section: 'Reports' },
     { key: 'reports', label: 'Reports', path: ROUTES.REPORTS, icon: 'list', section: 'Reports', sidebarKey: 'reports' },
     // sidebarKey added 2026-10-01 (explicit request). Real access is still
     // separately gated by the 'refunds' PERMISSION key (page renders

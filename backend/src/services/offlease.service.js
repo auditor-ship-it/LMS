@@ -1323,7 +1323,7 @@ const OL_FINAL_PAYABLE_AMOUNT_COL = 357;
  *  OL_HEADERS.length at the time), same reasoning OL_BILLING_LEDGER_COL/
  *  OL_FINAL_PAYABLE_AMOUNT_COL above already use — no write-side wiring
  *  needed, saveOffLeaseStage(Fast) writes any col_N key generically. */
-const OL_STAGE5_SD_REFUND_AMOUNT_COL = 416;
+export const OL_STAGE5_SD_REFUND_AMOUNT_COL = 416;
 const OL_STAGE5_SD_REFUND_FILE_COL = 417;
 
 /** Stage 1A's "Client to Client" decision (alongside Approve/Send Back/
@@ -4193,6 +4193,25 @@ export async function getOffLeaseStageDetail(containerNo, stage, user, knownRow)
           by: apUserCol >= 0 ? safeStr(row[apUserCol]) : ''
         };
       }
+
+      /* A send-back note is stored in Stage 1's own Remark cell (col 14), so
+         reopening the form used to drop it into the Remark box as if the
+         user had typed it (explicit report 2026-12-30: "send back ka remark
+         stage ke remarks mai kyu dikh raha hai"). While the record is sitting
+         sent back (Stage 1 undone + col 14 non-empty — the same signal the
+         queues use), hand the note over separately, with who/when from the
+         Move History log, and leave the Remark box empty. Nothing is erased:
+         the cell is untouched until Stage 1 is saved again, and the history
+         entry keeps the note for good. */
+      const sentBackNoteText = safeStr(row[14]).trim();
+      if (sentBackNoteText && safeStr(row[OL_STAGE_INFO[1].statusCol]).trim() === '') {
+        let latest = null;
+        try {
+          latest = (await getMoveHistory(safeStr(row[0]), safeStr(row[1]))).find((h) => safeStr(h.event).trim() === 'SENT_BACK') || null;
+        } catch (e) { latest = null; }
+        result._sentBackNote = { note: sentBackNoteText, at: latest?.timestamp || '', by: latest?.by || '', reason: latest?.reason || '' };
+        result.col_14 = '';
+      }
     }
 
     if (Number(stage) === 3) for (const eci of OL_STAGE3_EXTRA_COLS) result[`col_${eci}`] = safeStr(row[eci]);
@@ -4396,6 +4415,14 @@ export async function getOffLeaseStageDetail(containerNo, stage, user, knownRow)
     if (Number(stage) === 8 || Number(stage) === 11) {
       if (Number(stage) === 8) for (const eci of OL_STAGE8_EXTRA_COLS) result[`col_${eci}`] = safeStr(row[eci]);
 
+      /* Stage 6 (SD Refunds) shows the same Stage 4.5 entry as Stage 5 does
+         (explicit request 2026-12-31: "stage 6 mai dikho aur same entry"), so
+         the SD Refund reviewer sees the same figures, PI and files. */
+      if (Number(stage) === 11) {
+        result._finalConfirmationTable = _readFinalConfirmationTableForRow(row);
+        result._finalConfirmationStatus = safeStr(row[OL_FINAL_CONFIRMATION_STATUS_COL]).trim();
+      }
+
       const [rentalsBilled, outstanding, dateBilledTill, repairCharges, transportBilled,
         adjustDeposit, depositAmount, , , , reconcileCycle, remark] = OL_STAGE5_EXTRA_COLS;
       result._stage5Data = {
@@ -4411,7 +4438,10 @@ export async function getOffLeaseStageDetail(containerNo, stage, user, knownRow)
         remark: safeStr(row[remark]),
         // Added same day as OL_BILLING_LEDGER_COL/OL_FINAL_PAYABLE_AMOUNT_COL.
         ledgerFileUrl: safeStr(row[OL_BILLING_LEDGER_COL]),
-        finalPayableAmount: fmtNumCell(row[OL_FINAL_PAYABLE_AMOUNT_COL])
+        finalPayableAmount: fmtNumCell(row[OL_FINAL_PAYABLE_AMOUNT_COL]),
+        // The last two Stage 5 form fields (SD Refund Amount to Pay / SD Refund Document).
+        sdRefundAmount: fmtNumCell(row[OL_STAGE5_SD_REFUND_AMOUNT_COL]),
+        sdRefundFileUrl: safeStr(row[OL_STAGE5_SD_REFUND_FILE_COL])
       };
     }
 
@@ -11556,7 +11586,11 @@ export async function saveOffLeaseSendBackFromBillingFast(containerNo, userEmail
   const stage5StatusCol = OL_STAGE_INFO[5].statusCol;
   const stage5RemarkCol = OL_STAGE5_EXTRA_COLS[11]; // col_316 — Stage 5's own "Remark" form field
 
-  const rmk = safeStr(remarks).trim() || `Sent back to Stage 1 on ${fmtDMYHM(new Date())} by ${userEmail || 'unknown'}`;
+  /* The moment of the click — travels with the replay below. It was used there
+     without ever being declared, which threw after the Mongo write and left
+     the sheet replay un-queued. */
+  const sentBackAt = new Date();
+  const rmk = safeStr(remarks).trim() || `Sent back to Stage 1 on ${fmtDMYHM(sentBackAt)} by ${userEmail || 'unknown'}`;
   const patch = {
     [`row.${stage1StatusCol}`]: '', 'row.14': rmk,
     [`row.${stage5StatusCol}`]: '', [`row.${stage5RemarkCol}`]: rmk

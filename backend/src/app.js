@@ -15,6 +15,7 @@ import offLeaseRoutes from './routes/offlease.routes.js';
 import newLeaseRoutes from './routes/newLease.routes.js';
 import tasksRoutes from './routes/tasks.routes.js';
 import dashboardRoutes from './routes/dashboard.routes.js';
+import monthlyReportRoutes from './routes/monthlyReportPage.routes.js';
 import apiKeysRoutes from './routes/apiKeys.routes.js';
 import syncStatusRoutes from './routes/syncStatus.routes.js';
 import publicRoutes from './routes/public.routes.js';
@@ -121,6 +122,7 @@ export function createApp() {
   app.use('/api/new-lease', newLeaseRoutes);
   app.use('/api/tasks', tasksRoutes);
   app.use('/api/dashboard', dashboardRoutes);
+  app.use('/api/monthly-report', monthlyReportRoutes);
   app.use('/api/api-keys', apiKeysRoutes);
   app.use('/api/sync-status', syncStatusRoutes);
   app.use('/api/refunds', refundsRoutes);
