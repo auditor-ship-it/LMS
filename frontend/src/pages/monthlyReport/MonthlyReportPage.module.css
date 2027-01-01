@@ -59,3 +59,30 @@
 
 .topRow { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 16px; }
 .topRow .summaryBox { margin-bottom: 0; }
+
+/* Click the title bar of the by-type-and-size table to close / open it. */
+.collapseBtn {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
+  background: none; border: none; padding: 0; margin: 0; font: inherit; font-weight: inherit; color: inherit; cursor: pointer; text-align: left;
+}
+.chev { display: inline-block; transition: transform 0.15s ease; transform: rotate(-90deg); font-size: 14px; }
+.chevOpen { transform: rotate(0deg); }
+
+/* ReportTable — compact list layout (Transportation Billing Report style). */
+.rtBar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.rtSearch { width: 300px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+.rtCount { margin-left: auto; font-size: 12px; font-weight: 700; color: var(--text-2); white-space: nowrap; }
+.rtTable { width: 100%; border-collapse: collapse; font-size: 12px; }
+.rtTable th {
+  position: sticky; top: 0; background: var(--surface-2); padding: 10px 12px; text-align: left; white-space: nowrap;
+  font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); border-bottom: 1px solid var(--line);
+}
+.rtTable td { padding: 10px 12px; border-bottom: 1px solid var(--line); color: var(--text); vertical-align: middle; white-space: nowrap; line-height: 1.35; }
+.rtTable tr:last-child td { border-bottom: none; }
+.rtTable tbody tr:hover td { background: var(--surface-2); }
+.rtTable .rtWrap { white-space: normal; min-width: 190px; max-width: 280px; }
+.rtTable .rtSno { width: 44px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.rtSortBtn { background: none; border: none; padding: 0; margin: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.rtArrow { font-size: 10px; opacity: 0.45; }
+.rtSortBtn:hover .rtArrow { opacity: 1; }
+.rtTable .rowRed td { background: var(--error-bg, #fdecec); }

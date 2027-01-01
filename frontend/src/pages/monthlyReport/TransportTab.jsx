@@ -3,6 +3,7 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Card, Button, EmptyState } from '../../components/ui/index.js';
+import { ReportTable } from './ReportTable.jsx';
 import styles from './MonthlyReportPage.module.css';
 
 /**
@@ -119,22 +120,13 @@ export function TransportTab({ data }) {
         {!rows.length ? (
           <EmptyState message="No Delivery Orders for this month and selection" />
         ) : (
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead><tr>{HEAD.map((h) => <th key={h}>{h}</th>)}</tr></thead>
-              <tbody>
-                {list.map((r, i) => (
-                  <tr key={`${r.doNo}-${r.container}-${i}`}>
-                    {toRow(r, i).map((v, ci) => (
-                      <td key={ci}>
-                        {ci === 13 ? <span className={`${styles.pill} ${statusTone(v)}`}>{v}</span> : (v === '' || v === null || v === undefined ? '—' : v)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ReportTable
+            head={HEAD.slice(1)}
+            rows={list.map((r, i) => ({ cells: toRow(r, i).slice(1) }))}
+            wrapCols={[4, 7]}
+            searchPlaceholder="Search DO, client, container, vehicle, LR…"
+            renderCell={(v, ci) => (ci === 12 && v ? <span className={`${styles.pill} ${statusTone(v)}`}>{v}</span> : undefined)}
+          />
         )}
       </Card>
     </>

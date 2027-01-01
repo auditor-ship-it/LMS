@@ -547,15 +547,12 @@ export async function getDeployedMonthDetail(monthKey, category) {
   if (!DEPLOYED_CATEGORIES.has(category)) return { month: monthLabelOfKey(monthKey), category, containers: [] };
   const label = monthLabelOfKey(monthKey);
   const { getDeployedDetailData } = await import('./dashboard.service.js');
-  const d = await getDeployedDetailData(label, category, '', '', null);
+  const d = await getDeployedDetailData(label, category, '', '', null, { closingOnly: true });
   /* Closing = Opening + Net only, so drop the off-leased containers the shared
      detail adds on top for final billing (they stay visible under the Final
      Billing card). Ones the closing window already held on their own are part
      of the count, so they stay, without the red "final billing" tint. */
-  const src = category === 'closing'
-    ? (d.containers || []).filter((c) => !c.finalBillingDue || c.countedInClosingAlready)
-        .map((c) => (c.finalBillingDue ? { ...c, finalBillingDue: false } : c))
-    : (d.containers || []);
+  const src = d.containers || [];
   const containers = src.map((c) => {
     const { rate, ...rest } = c; // eslint-disable-line no-unused-vars
     return rest;

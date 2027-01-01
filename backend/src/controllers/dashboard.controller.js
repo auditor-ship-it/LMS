@@ -35,7 +35,7 @@ export async function getDeployedSummaryExportMonthCategories(req, res) {
 
 export async function getDeployedDetail(req, res) {
   const { month, category, type, size } = req.query;
-  res.json(await dashboardService.getDeployedDetailData(month, category, type, size, req.user));
+  res.json(await dashboardService.getDeployedDetailData(month, category, type, size, req.user, { closingOnly: true }));
 }
 
 export async function getPoAgreementTracker(req, res) {
