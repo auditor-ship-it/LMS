@@ -9,8 +9,9 @@ import { apiErrorMessage } from '../../shared/auth/index.js';
 import { fetchDeployedSummary, fetchDeployedDetail, fetchDeployedSummaryExport, fetchDeployedSummaryExportMonthCategories } from '../../services/deployedSummary.service.js';
 import styles from './DeployedSummaryPage.module.css';
 
-/* 'finalBilling' sits between Net and Closing so the column still reads as
-   arithmetic: Opening + Net + Final Billing = Closing. Closing began
+/* CHANGED 2027-01-01: Closing = Opening + Net only; 'finalBilling' is listed for
+   information and is NOT added to Closing. (Until then it sat between Net and
+   Closing so the column read as Opening + Net + Final Billing = Closing.) Closing began
    including off-leased containers whose Final Billing Date falls in that
    month on 2026-12-09 (explicit request), which by itself would have left
    Opening + Net silently short of Closing with nothing on screen to explain
@@ -21,7 +22,7 @@ const GROUPS = [
   { key: 'addition', label: 'Addition' },
   { key: 'deletion', label: 'Deletion' },
   { key: 'net', label: 'Net Movement' },
-  { key: 'finalBilling', label: 'Final Billing (Off-Lease)' },
+  { key: 'finalBilling', label: 'Final Billing (Off-Lease, not in Closing)' },
   { key: 'closing', label: 'Closing Deployed' }
 ];
 

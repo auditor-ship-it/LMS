@@ -176,16 +176,21 @@ export async function getDeployedSummaryData() {
        is returned alongside so the UI can show the split rather than leave
        the arithmetic looking broken. */
     const net = { total: addition.total - deletion.total }, netTs = emptyTsMap();
-    const closing = { total: opening.total + net.total + finalBilling.total }, closingTs = emptyTsMap();
+    /* CHANGED 2027-01-01 ("closing alag hai" — the Monthly Report and this page
+       must agree): Closing is Opening + Net ONLY. The off-leased containers whose
+       final billing falls in this month are still returned as `finalBilling` and
+       shown, but no longer added to Closing (see the note above, which described
+       the 2026-12-09 merge this replaces). */
+    const closing = { total: opening.total + net.total }, closingTs = emptyTsMap();
     for (const tn of types) {
       net[tn] = (addition[tn] || 0) - (deletion[tn] || 0);
       netTs[tn].total = net[tn];
-      closing[tn] = (opening[tn] || 0) + net[tn] + (finalBilling[tn] || 0);
+      closing[tn] = (opening[tn] || 0) + net[tn];
       closingTs[tn].total = closing[tn];
       const szArr = typeSizes[tn] || [];
       for (const sz of szArr) {
         netTs[tn][sz] = (additionTs[tn][sz] || 0) - (deletionTs[tn][sz] || 0);
-        closingTs[tn][sz] = (openingTs[tn][sz] || 0) + (netTs[tn][sz] || 0) + (finalBillingTs[tn]?.[sz] || 0);
+        closingTs[tn][sz] = (openingTs[tn][sz] || 0) + (netTs[tn][sz] || 0);
       }
     }
 
@@ -203,7 +208,10 @@ export async function getDeployedSummaryData() {
   };
 }
 
-export async function getDeployedDetailData(monthLabel, category, typeFilter, sizeFilter, user) {
+/** opts.closingOnly (2027-01-01): the 'closing' list is exactly Opening + Net — the
+ *  off-leased final-billing containers are NOT folded in or tinted red (they have
+ *  their own 'finalBilling' list). The Excel export leaves it off so its red rows stay. */
+export async function getDeployedDetailData(monthLabel, category, typeFilter, sizeFilter, user, opts = {}) {
   /* 'finalBilling' — explicit request 2026-11-10 ("final billing is month
      ka hai tho woh bhi aajaye... add kar na"): surfaces the SAME off-leased-
      with-Final-Billing-Date-due-this-month-or-later containers the Excel
@@ -400,6 +408,7 @@ export async function getDeployedDetailData(monthLabel, category, typeFilter, si
       if (cleanType && normalizeContainerType(c.type).toLowerCase() !== cleanType) continue;
       if (cleanSize && safeStr(c.size).trim().toLowerCase() !== cleanSize) continue;
       const already = byContainer.get(normNo(c.container));
+      if (opts.closingOnly) continue;      // Closing = Opening + Net: no flag, no extra rows
       if (already) {
         already.finalBillingDue = true;
         already.finalBillingDate = already.finalBillingDate || c.finalBillingDate;

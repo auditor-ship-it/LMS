@@ -2,10 +2,11 @@ import { useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Card, Button, ErrorState, EmptyState, renderCellValue } from '../../components/ui/index.js';
+import { Card, Button, ErrorState, EmptyState } from '../../components/ui/index.js';
 import { SkeletonTable } from '../../components/ui/Skeleton.jsx';
 import { useAsync } from '../../hooks/useAsync.js';
 import { getMonthlyDeployedDetail } from '../../api/monthlyReport.api.js';
+import { ReportTable } from './ReportTable.jsx';
 import styles from './MonthlyReportPage.module.css';
 
 /**
@@ -101,6 +102,8 @@ export function DeployedTab({ data }) {
      those containers below. The filter belongs to one month + card, so it drops
      away by itself when either changes. */
   const [pick, setPick] = useState(null);
+  /* The by-type-and-size table starts CLOSED; click its title bar to open or close it. */
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
   const filter = pick && pick.month === data.month && pick.category === category ? pick : null;
   const containers = filter
     ? allContainers.filter((c) => groupOfType(c.type, c.size) === filter.group && (!filter.size || sizeKey(c.size) === filter.size))
@@ -220,8 +223,23 @@ export function DeployedTab({ data }) {
 
       <div className={styles.summaryBox}>
         <table className={styles.summaryTable}>
-          <thead><tr><th colSpan={breakdown.head.length}>{cardLabel(category)} — by type and size</th></tr></thead>
-          <tbody>
+          <thead>
+            <tr>
+              <th colSpan={breakdown.head.length}>
+                <button
+                  type="button"
+                  className={styles.collapseBtn}
+                  onClick={() => setBreakdownOpen((o) => !o)}
+                  aria-expanded={breakdownOpen}
+                  title={breakdownOpen ? 'Click to close' : 'Click to open'}
+                >
+                  <span>{cardLabel(category)} — by type and size</span>
+                  <span className={`${styles.chev} ${breakdownOpen ? styles.chevOpen : ''}`} aria-hidden="true">▾</span>
+                </button>
+              </th>
+            </tr>
+          </thead>
+          {breakdownOpen && <tbody>
             <tr>{breakdown.head.map((h) => <td key={h} className={styles.sumBoldLabel}>{h}</td>)}</tr>
             {breakdown.rows.map((r, ri) => {
               const m = breakdown.meta[ri];
@@ -245,7 +263,7 @@ export function DeployedTab({ data }) {
                 <button type="button" className={styles.linkBtn} title="Show all of them" onClick={() => setPick(null)}>{breakdown.total[2]}</button>
               </td>
             </tr>
-          </tbody>
+          </tbody>}
         </table>
       </div>
       </div>
@@ -293,18 +311,12 @@ export function DeployedTab({ data }) {
         ) : !containers.length ? (
           <EmptyState message="No containers for this month and selection" />
         ) : (
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead><tr>{HEAD.map((h) => <th key={h}>{h}</th>)}</tr></thead>
-              <tbody>
-                {containers.map((c, i) => (
-                  <tr key={`${c.container}-${i}`} className={c.finalBillingDue ? styles.rowRed : ''}>
-                    {toRow(c).map((v, ci) => <td key={ci}>{renderCellValue(v)}</td>)}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ReportTable
+            head={HEAD}
+            rows={containers.map((c) => ({ cells: toRow(c), className: c.finalBillingDue ? styles.rowRed : '' }))}
+            wrapCols={[3, 5, 12, 13]}
+            searchPlaceholder="Search container, client, order no, location…"
+          />
         )}
       </Card>
     </>
