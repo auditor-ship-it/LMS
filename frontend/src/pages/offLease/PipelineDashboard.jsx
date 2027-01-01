@@ -36,25 +36,18 @@ const FINAL_BILLING_STAGE_KEY = 5;
 
 const STAGE_ICONS = { 1: 'inbox', 2: 'container', 3: 'search', 4: 'edit', 5: 'list', 6: 'container', 7: 'check-circle', 8: 'lock', 11: 'inbox', 12: 'check-circle' };
 
-/* View 2's own "With" column — explicit request 2026-11-18 (reference
- * screenshot showing a dark order-tracker table with "With: Logistics B /
- * Trans" / "QA B" columns, "mere data ke according bana, jo mere data mai
- * hai wese" — build it off THIS app's own real data, not invented fields).
- * statusOf's own `tab` already distinguishes every stage AND the SD Refund
- * sub-stages precisely — these owner names are the exact same literals the
- * KPI cards above already show as each card's own footnote (StatCard
- * `footnote` props elsewhere in this file); kept in one place here so both
- * stay in sync by construction rather than by two people remembering to
- * update two spots. 'stage${N}' keys mirror statusOf's own tab format. */
-const OWNER_BY_TAB = {
-  stage1: 'Christopher', approval: 'Pushpalata', stage6: 'Kshirod Khatua',
-  stage7: 'Nikhil', stage3: 'Sitaram', stage5: 'Shivani', stage11: 'Christopher',
-  sdRefundsHod: 'Pushpalata', sdRefundsAccounts: 'Shivani', sdRefundsCeo: 'Akash Sir',
-  stage8: 'FMS Done',
-  /* 4A/4.5 rows used to show "—" in the With column: neither tab was in this
-     map. Same owners the KPI cards' footnotes name (2026-12-18). */
-  inspectionApproval: 'Akash Sir', finalConfirmation: 'Christopher'
-};
+/** View 2's Delay column shows whole days only ("121d 0h Delay (ongoing)" ->
+ *  "121d Delay (ongoing)"; a delay under a day reads "<1d Delay"). "On Time"
+ *  and blank labels are left as they are. */
+function delayInDays(label) {
+  const text = String(label || '').trim();
+  if (!text) return text;
+  const m = text.match(/^(\d+)d\b/);
+  const rest = text.replace(/^[\dhdm\s]+/, '');
+  if (m) return `${m[1]}d${rest ? ` ${rest}` : ''}`;
+  if (/^\d+[hm]\b/.test(text)) return `<1d${rest ? ` ${rest}` : ''}`;
+  return text;
+}
 
 /** Plain text from a remark's stored HTML (RichTextEditor output) — same
  *  "Main hold-up" column, one line, no markup. */
@@ -265,6 +258,8 @@ export function PipelineDashboard({ onOpenTab }) {
      exactly as long as this was silent. */
   const [bulkStage5Queued, setBulkStage5Queued] = useState('');
   const showSelectCol = stageFilter === SD_REFUNDS_STAGE_KEY || stageFilter === FINAL_BILLING_STAGE_KEY;
+  /* Transportation tab only: FMS Stage 8/9/10 ticks + In Transit / DO number. */
+  const showFmsCols = stageFilter === 6;
   useEffect(() => { if (!showSelectCol) setSelectedKeys(new Set()); }, [showSelectCol]);
 
   const kpis = data?.kpis || {};
@@ -1014,14 +1009,27 @@ export function PipelineDashboard({ onOpenTab }) {
                   LeaseExpiryPage.jsx's own colWidths already uses. */}
               <colgroup>
                 {showSelectCol && <col style={{ width: '28px' }} />}
-                <col style={{ width: '7%' }} />
-                <col style={{ width: '11%' }} />
-                <col style={{ width: '15%' }} />
-                <col style={{ width: '16%' }} />
-                <col style={{ width: '11%' }} />
-                <col style={{ width: '22%' }} />
-                <col style={{ width: '9%' }} />
-                <col style={{ width: '9%' }} />
+                {showFmsCols ? (
+                  <>
+                    <col style={{ width: '8%' }} />
+                    <col style={{ width: '12%' }} />
+                    <col style={{ width: '16%' }} />
+                    <col style={{ width: '15%' }} />
+                    <col style={{ width: '10%' }} />
+                    <col style={{ width: '12%' }} />
+                    <col style={{ width: '19%' }} />
+                    <col style={{ width: '8%' }} />
+                  </>
+                ) : (
+                  <>
+                    <col style={{ width: '10%' }} />
+                    <col style={{ width: '16%' }} />
+                    <col style={{ width: '24%' }} />
+                    <col style={{ width: '14%' }} />
+                    <col style={{ width: '26%' }} />
+                    <col style={{ width: '10%' }} />
+                  </>
+                )}
               </colgroup>
               <thead>
                 <tr>
@@ -1029,10 +1037,10 @@ export function PipelineDashboard({ onOpenTab }) {
                   <th>Lease ID</th>
                   <th>Container</th>
                   <th>Client</th>
-                  <th>Status</th>
                   <th>Delay</th>
+                  {showFmsCols && <th>Stage 8 · 9 · 10</th>}
+                  {showFmsCols && <th>In transit</th>}
                   <th>Main hold-up</th>
-                  <th>With</th>
                   <th />
                 </tr>
               </thead>
@@ -1054,11 +1062,6 @@ export function PipelineDashboard({ onOpenTab }) {
                      what's going on with a given record. */
                   const status = statusOf(it, refundEntry);
                   const currentTat = currentTatStage(tatRecord, status.tatKey);
-                  /* Stage 4.5 is flagged on the record itself (pendingFinalConfirmation),
-                     not always via the status tab, so test the flag first — otherwise
-                     those rows showed "—" (2026-12-18). */
-                  const owner = it.pendingFinalConfirmation ? OWNER_BY_TAB.finalConfirmation
-                    : (status.tab ? (OWNER_BY_TAB[status.tab] || '—') : '—');
                   return (
                   /* Row itself opens the full record page (same destination
                      View 1's cards already use, openRecord) — explicit
@@ -1082,12 +1085,29 @@ export function PipelineDashboard({ onOpenTab }) {
                     <td className={styles.leaseId}><Highlight text={it.leaseId || '—'} query={debouncedSearch} /></td>
                     <td className={styles.container}><Highlight text={it.container} query={debouncedSearch} /></td>
                     <td><Highlight text={it.clientName || '—'} query={debouncedSearch} /></td>
-                    <td><span className={`${styles.statusPill} ${styles[status.tone]}`}>{status.label}</span></td>
                     <td className={currentTat?.status === 'Delayed' ? styles.delayLate : styles.delayOk}>
-                      {currentTat?.delayLabel || '—'}
+                      {delayInDays(currentTat?.delayLabel) || '—'}
                     </td>
+                    {showFmsCols && (
+                      <td>
+                        <span className={styles.fmsSteps}>
+                          {[[8, 'Movement booked', it.transportFms?.stage8], [9, 'Transported', it.transportFms?.stage9], [10, 'Site delivery', it.transportFms?.stage10]].map(([n, label, done]) => (
+                            <span key={n} className={`${styles.dot} ${done ? styles.dotDone : styles.dotFuture}`} title={`Stage ${n} — ${label}: ${done ? 'done' : 'not yet'}`}>{n}</span>
+                          ))}
+                        </span>
+                      </td>
+                    )}
+                    {showFmsCols && (
+                      <td>
+                        {it.transportFms?.status
+                          ? <span className={it.transportFms.status === 'In Transit' ? styles.inTransit : styles.delayOk}>
+                              {it.transportFms.status === 'Delivered' ? 'Delivery confirmed' : it.transportFms.status}
+                            </span>
+                          : '—'}
+                        {it.transportFms?.doNumber && <div className={styles.doNo}>DO {it.transportFms.doNumber}</div>}
+                      </td>
+                    )}
                     <td className={styles.holdUp} title={holdUpFor(it, status)}>{holdUpFor(it, status)}</td>
-                    <td>{owner}</td>
                     <td className={styles.actionCell}>
                       {it.pendingInspectionApproval ? (
                         <Button size="sm" variant="primary" onClick={(e) => { e.stopPropagation(); onOpenTab?.('inspectionApproval'); }}>Review</Button>

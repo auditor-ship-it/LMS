@@ -7,6 +7,13 @@ export async function getForLink(req, res) {
   res.json({ entry: await offLeaseService.getFinalConfirmationInvoiceForLink(Number(rowNum), containerNo, token) });
 }
 
+/** POST /api/final-confirmation-invoice/note — Accounts adds a Remark or a Query;
+ *  CRM is mailed. */
+export async function addNoteViaLink(req, res) {
+  const { rowNum, containerNo, token, kind, text } = req.body;
+  res.json(await offLeaseService.addFinalConfirmationAccountsNoteViaLink(Number(rowNum), containerNo, token, { kind, text }));
+}
+
 /** POST /api/final-confirmation-invoice/save — Accounts uploads the PI / Tax
  *  invoice and/or records Payment Received for one ticked row. */
 export async function saveViaLink(req, res) {

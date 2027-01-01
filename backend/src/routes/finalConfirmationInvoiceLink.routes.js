@@ -12,5 +12,6 @@ const router = Router();
 
 router.get('/', asyncHandler(controller.getForLink));
 router.post('/save', asyncHandler(controller.saveViaLink));
+router.post('/note', asyncHandler(controller.addNoteViaLink));
 
 export default router;

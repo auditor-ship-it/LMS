@@ -118,12 +118,19 @@ export function DeployedTab({ data }) {
      this month (since 2026-12-09), so that line is shown only when there is one,
      which keeps the column adding up. */
   const summary = [
-    [`Total no of containers in ${prev}`, row?.opening?.total ?? 0, true],
-    ['Add: New Client Added', row?.addition?.total ?? 0, false],
-    ['Less: Container Returned Back', row?.deletion?.total ?? 0, false],
-    ...(fb > 0 ? [['Add: Off-leased, final billing due this month', fb, false, true]] : []),
-    [`Total no of containers in ${cur}`, row?.closing?.total ?? 0, true]
+    [`Total no of containers in ${prev}`, row?.opening?.total ?? 0, true, false, 'opening'],
+    ['Add: New Client Added', row?.addition?.total ?? 0, false, false, 'addition'],
+    ['Less: Container Returned Back', row?.deletion?.total ?? 0, false, false, 'deletion'],
+    ...(fb > 0 ? [['Off-leased, final billing due this month (shown only, not counted)', fb, false, true, 'finalBilling']] : []),
+    [`Total no of containers in ${cur}`, row?.closing?.total ?? 0, true, false, 'closing']
   ];
+  /* Clicking a number in the summary opens that line's container list below,
+     same as clicking its card. */
+  const openCategory = (key) => {
+    setCategory(key);
+    setPick(null);
+    setTimeout(() => listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  };
   const title = `${data.monthLabel} — ${cardLabel(category)}${filterLabel ? ` — ${filterLabel}` : ''}`;
   const stamp = `${data.monthLabel.replace(' ', '-')}-${cardLabel(category).replace(/[^A-Za-z]+/g, '-')}`;
 
@@ -199,10 +206,12 @@ export function DeployedTab({ data }) {
         <table className={styles.summaryTable}>
           <thead><tr><th colSpan={2}>Deployed Summary</th></tr></thead>
           <tbody>
-            {summary.map(([label, value, bold, red]) => (
-              <tr key={label} className={red ? styles.sumRed : ''}>
+            {summary.map(([label, value, bold, red, key]) => (
+              <tr key={label} className={`${red ? styles.sumRed : ''} ${category === key ? styles.sumPicked : ''}`}>
                 <td className={bold ? styles.sumBoldLabel : ''}>{label}</td>
-                <td className={styles.sumValue}>{value}</td>
+                <td className={styles.sumValue}>
+                  <button type="button" className={styles.linkBtn} title={`Show these ${value} containers`} onClick={() => openCategory(key)}>{value}</button>
+                </td>
               </tr>
             ))}
           </tbody>

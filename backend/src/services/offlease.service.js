@@ -91,6 +91,7 @@ import { getCollection } from './mongo.service.js';
 import { getSheetDataFromMongo, getMongoRowsWithKeys, appendMongoMirrorRow, patchMongoMirrorRowByKey } from './mongoSheetData.service.js';
 import { cacheRemove } from '../utils/memoryCache.js';
 import { buildInspectionReportPdf } from './inspectionReportPdf.service.js';
+import { readFileSync as _readFileSync } from 'node:fs';
 import { enqueueSheetReplay } from './outbox.service.js';
 import { SLA_MS, parseStamp, humanize, budgetLabel } from './offleaseSla.service.js';
 import { salePersonScopeFor, matchesSalePersonScope, emailForSalePerson } from './salePersonAccess.service.js';
@@ -99,7 +100,7 @@ import { _deployedRawValues, _resolveRenewalColumns, DEPLOYED_EMAIL_ID_COL, _ens
 import { getGateFormIndexSync, pickGateFormForClient, isGatedIn, isRepairNotRequired, getGateFormForContainer, getGateOutFormForContainer } from './stage3Form.service.js';
 import { getDeliveredKeysWithClient, isDeliveredSinceForClient, getAllOffleaseMovementRows, clientMatches, getMatchedFmsForContainer, getStage8MovementByDo, getClientToClientLeaseMovement, getFmsForContainer, readStage9RawRows } from './stage8.service.js';
 import { addMoveHistoryEntry, _resolveStampAt, getMoveHistory } from './offleaseMoveHistory.service.js';
-import { sanitizeRemarkHtml } from './offleaseRemarks.service.js';
+import { sanitizeRemarkHtml, addAccountsLinkNote, getAccountsLinkNotes } from './offleaseRemarks.service.js';
 import { cacheGetOrLoad } from '../utils/memoryCache.js';
 import { addToNewLeaseQueue } from './newLeaseQueue.service.js';
 import { getAcFmsVoucherForContainer } from './acFmsVoucher.service.js';
@@ -972,8 +973,60 @@ export async function getFinalConfirmationInvoiceForLink(rowNum, containerNo, to
   return {
     container: safeStr(row[0]), clientName: safeStr(row[5]), leaseId: safeStr(row[1]), rowNum: Number(rowNum),
     inspection: { lines, originalTotal: lines.reduce((a, l) => a + num(l.originalEstimate), 0), finalTotal: lines.reduce((a, l) => a + num(l.finalAmount), 0) },
-    table: _readFinalConfirmationTableForRow(row)
+    table: _readFinalConfirmationTableForRow(row),
+    accountsNotes: await getAccountsLinkNotes(safeStr(row[0]), safeStr(row[1])).catch(() => [])
   };
+}
+
+/** The CRM mail for an Accounts remark / query. Pure (no I/O) so it can be tested. */
+export function buildAccountsNoteMail({ leaseId, containerNo, clientName, kind, text, link }) {
+  const k = safeStr(kind).toLowerCase() === 'query' ? 'Query' : 'Remark';
+  const subject = `Accounts ${k.toLowerCase()} — ${leaseId ? `${leaseId} · ` : ''}${containerNo} (${clientName || '-'})`;
+  const th = 'padding:6px 10px;border:1px solid #ddd;background:#f4f4f4;text-align:left;';
+  const td = 'padding:6px 10px;border:1px solid #ddd;';
+  const html = `<div style="font-family:Arial,sans-serif;font-size:13px;">
+    <p>Accounts has added a <strong>${k.toLowerCase()}</strong> at Stage 4.5 (Invoice Request):</p>
+    <table style="border-collapse:collapse;font-family:Arial,sans-serif;margin-bottom:8px;">
+      <tr><th style="${th}">Off-Lease ID</th><td style="${td}">${_escHtml(leaseId)}</td></tr>
+      <tr><th style="${th}">Container No</th><td style="${td}">${_escHtml(containerNo)}</td></tr>
+      <tr><th style="${th}">Client Name</th><td style="${td}">${_escHtml(clientName)}</td></tr>
+      <tr><th style="${th}">${k}</th><td style="${td}">${_escHtml(text).replace(/\n/g, '<br>')}</td></tr>
+    </table>
+    ${link ? `<p><a href="${_escHtml(link)}">Open ${_escHtml(containerNo)} in the LMS</a></p>` : ''}
+  </div>`;
+  const body = [`Off-Lease ID: ${leaseId || '-'}`, `Container: ${containerNo}`, `Client: ${clientName || '-'}`, '', `${k}: ${text}`, ...(link ? ['', link] : [])].join('\n');
+  return { subject, html, body };
+}
+
+/** Mail CRM the Accounts remark / query. Best-effort: a mail failure never
+ *  fails or rolls back the save (the note is already stored). */
+async function _notifyCrmAccountsNote(row, containerNo, kind, text, opts = {}) {
+  try {
+    if (isOutboxReplay()) return;
+    const leaseId = safeStr(row[1]);
+    const clientName = safeStr(row[5]);
+    const q = new URLSearchParams({ container: containerNo });
+    if (leaseId) q.set('leaseId', leaseId);
+    const mail = buildAccountsNoteMail({ leaseId, containerNo, clientName, kind, text, link: `${OL_FC_RECORD_URL}?${q}` });
+    const sent = await sendMail({
+      to: opts.to || OL_FC_PI_UPLOADED_TO.join(','),
+      subject: `${opts.to ? '[TEST] ' : ''}${mail.subject}`,
+      body: mail.body, html: mail.html
+    });
+    if (!sent?.ok || sent.stub) console.error('[OL-4.5-ACCOUNTS-NOTE-MAIL] not sent:', sent?.error || 'mail not configured');
+    else console.log(`[OL-4.5-ACCOUNTS-NOTE-MAIL] ${containerNo}: ${kind} -> ${opts.to || OL_FC_PI_UPLOADED_TO.join(',')}`);
+  } catch (e) {
+    console.error('[OL-4.5-ACCOUNTS-NOTE-MAIL] failed (note saved):', e?.message || e);
+  }
+}
+
+/** Accounts adds a Remark or a Query from the no-login page: stored in the
+ *  record's remark thread, then CRM is mailed. Mongo-first like every remark. */
+export async function addFinalConfirmationAccountsNoteViaLink(rowNum, containerNo, token, { kind, text } = {}) {
+  const { row } = await _fcInvoiceDoc(rowNum, containerNo, token);
+  const note = await addAccountsLinkNote({ containerNo: safeStr(row[0]), leaseId: safeStr(row[1]), kind, text });
+  _notifyCrmAccountsNote(row, safeStr(row[0]), note.kind, note.text);
+  return { note };
 }
 
 /** Accounts' action from the page: upload the PI / Tax invoice for one ticked
@@ -4215,6 +4268,15 @@ export async function getOffLeaseStageDetail(containerNo, stage, user, knownRow)
     }
 
     if (Number(stage) === 3) for (const eci of OL_STAGE3_EXTRA_COLS) result[`col_${eci}`] = safeStr(row[eci]);
+    /* Stage 4's "Email ID" is filled from the client email typed at off-lease
+       (request 2027-01-01: "emails fetch ho jaye inspection form mai"), so
+       nobody re-types it. Only while the stage is still open and the field is
+       blank or a placeholder ("na"); an address someone already saved stays. */
+    if (Number(stage) === 3 && safeStr(row[OL_STAGE_INFO[3].statusCol]).trim() === '') {
+      const cur = safeStr(result[`col_${OL_STAGE3_EMAIL_COL}`]).trim();
+      const fromClient = parseClientEmails(row[OL_CLIENT_EMAIL_COL]).join(', ');
+      if (fromClient && (!cur || /^(n\/?a|na|-)$/i.test(cur))) result[`col_${OL_STAGE3_EMAIL_COL}`] = fromClient;
+    }
     if (Number(stage) === 4) for (const eci of OL_STAGE4_EXTRA_COLS) result[`col_${eci}`] = safeStr(row[eci]);
 
     /* Stage 7 (Payment Status)'s own VR status (col_348) and UTR Number
@@ -5472,7 +5534,12 @@ export async function saveOffLeaseStage(containerNo, stage, data, userEmail, kno
           const key = `col_${c}`;
           if (Object.prototype.hasOwnProperty.call(payload, key)) mergedRow[c] = safeStr(payload[key]);
         }
-        await _sendOffLeaseInspectionEmail(mergedRow, row);
+        /* SWITCHED OFF 2027-01-01 ("stage 4 ke baad ... nahi jana chahiye ... ab
+           inspection pdf and final amount ka hi mail"): the mail with Sitaram's
+           estimates no longer goes at Stage 4 submission. The only mail now is the
+           client report after Stage 4A approval (_sendInspectionReportToClient).
+           Set OL_STAGE4_SUBMISSION_EMAIL to true to bring it back. */
+        if (OL_STAGE4_SUBMISSION_EMAIL) await _sendOffLeaseInspectionEmail(mergedRow, row);
       } catch (e) {
         console.error('[OL-STAGE3-INSPECTION-EMAIL]', e?.message || e);
       }
@@ -7787,10 +7854,27 @@ async function _sendOffLeaseQuotationEmail(rn, data, row) {
  * a different address instead of the submitted Email ID, so the real
  * content can be checked without notifying a real inspector.
  */
+const OL_STAGE4_SUBMISSION_EMAIL = false;
 const OL_STAGE3_EMAIL_CC = [
   'pushpa.shetty@crystalgroup.in', 'shivani.dhall@crystalgroup.in',
   'crm@crystalgroup.in', 'mansi.agarwal@crystalgroup.in'
 ];
+
+/** Who the Stage 4 submission mail goes to. That mail carries Sitaram's
+ *  estimates, so it must never reach the CLIENT — and the form's Email ID now
+ *  holds the client's address (see the Stage 4 prefill). Any address that is
+ *  the client's is taken out of TO; if nothing is left, Shivani is the TO and
+ *  the rest stay on CC. Pure. */
+export function stage4InspectionMailRecipients(emailCell, clientEmailCell, ccList) {
+  const raw = safeStr(emailCell).trim();
+  const clientSet = new Set(parseClientEmails(clientEmailCell).map((e) => e.toLowerCase()));
+  const tokens = raw.split(/[,;]+/).map((t) => t.trim()).filter(Boolean);
+  const kept = tokens.filter((t) => !clientSet.has(t.toLowerCase()));
+  if (kept.length === tokens.length) return { to: raw, cc: ccList };
+  if (kept.length) return { to: kept.join(','), cc: ccList };
+  const first = 'shivani.dhall@crystalgroup.in';
+  return { to: first, cc: ccList.filter((e) => e.toLowerCase() !== first) };
+}
 
 export async function _sendOffLeaseInspectionEmail(mergedRow, row, toOverride) {
   const containerNo = safeStr(row[0]);
@@ -7799,7 +7883,8 @@ export async function _sendOffLeaseInspectionEmail(mergedRow, row, toOverride) {
   const estimateTotal = _olInspectionEstimateTotal(mergedRow);
   const totalBilling = estimateTotal != null ? `₹${_olMoney(estimateTotal)}` : '-';
 
-  const to = toOverride || safeStr(mergedRow[OL_STAGE3_EMAIL_COL]).trim();
+  const routed = stage4InspectionMailRecipients(mergedRow[OL_STAGE3_EMAIL_COL], mergedRow[OL_CLIENT_EMAIL_COL], OL_STAGE3_EMAIL_CC);
+  const to = toOverride || routed.to;
   if (!to) {
     console.error(`[OL-STAGE3-INSPECTION-EMAIL] no Email ID on the submission for ${containerNo} — nothing sent`);
     return;
@@ -8154,6 +8239,124 @@ async function _sendInspectionApprovalDecisionEmail(row, containerNo, finalStatu
     attachments
   });
   console.log(`[OL-4A-EMAIL] Inspection Approval ${finalStatus} notification sent for ${containerNo} -> ${to}${OL_4A_EMAIL_TESTING ? ' (TEST MODE)' : ''} (sale person: ${salePersonName || 'unresolved'} -> ${salePersonEmail || 'no CC'})`);
+}
+
+/* ---- Inspection report to the CLIENT after Stage 4A approval (request 2027-01-01) ----
+   "client emails crm, cc shivani pushpa ... only final billing ... total amount and
+   the approval date not shown ... crystal logo ... client email daal to automatically
+   fetch, approval ke baad yahi email pe inspection report". The client's address is the
+   one typed into the Off-Lease form (Client Email, OL_CLIENT_EMAIL_COL) — read straight
+   off the record, never re-typed. To: the client address(es) + CRM. CC: Shivani + Pushpa.
+   Each line shows only its FINAL amount (no estimates, no total, no approver name or
+   date), with the Crystal logo, and the same report goes as a PDF. CC (2027-01-01):
+   Mansi, Shivani and Pushpa. */
+const OL_CLIENT_REPORT_TO_CRM = 'crm@crystalgroup.in';
+const OL_CLIENT_REPORT_CC = ['mansi.agarwal@crystalgroup.in', 'shivani.dhall@crystalgroup.in', 'pushpa.shetty@crystalgroup.in'];
+const OL_CLIENT_REPORT_TEST_MODE = false;              // true = auditor only
+const OL_CLIENT_REPORT_TEST_RECIPIENT = 'auditor@crystalgroup.in';
+const OL_EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+
+/** Valid addresses out of the free-text Client Email cell ("a@x.com, b@y.com"). */
+export function parseClientEmails(cell) {
+  return [...new Set(safeStr(cell).split(/[,;\s]+/).map((e) => e.trim()).filter((e) => OL_EMAIL_RE.test(e)))];
+}
+
+/** Where the client's inspection report goes: the Client Email from the
+ *  off-lease form plus the Stage 4 form's Email ID (which is prefilled from it),
+ *  minus any Crystal address — an old record may still carry the inspector's own
+ *  address in Email ID, and the client report must not go there. Pure. */
+export function clientReportRecipients(clientEmailCell, stage4EmailCell) {
+  const fromStage4 = parseClientEmails(stage4EmailCell).filter((e) => !/@crystalgroup\.in$/i.test(e));
+  return [...new Set([...parseClientEmails(clientEmailCell), ...fromStage4].map((e) => e.toLowerCase()))];
+}
+
+let _crystalLogoBuf;
+function _crystalLogo() {
+  if (_crystalLogoBuf === undefined) {
+    try { _crystalLogoBuf = _readFileSync(new URL('../assets/crystal-logo.png', import.meta.url)); } catch (e) { _crystalLogoBuf = null; }
+  }
+  return _crystalLogoBuf;
+}
+
+/** The client copy of the inspection report as HTML + text. Pure: no I/O. */
+export function buildClientInspectionReportMail({ leaseId, containerNo, clientName, lines, photoCids, hasLogo, noClientEmail }) {
+  const th = (s) => `<th style="padding:6px 10px;border:1px solid #ddd;background:#f4f4f4;font-size:12.5px;text-align:left;white-space:nowrap;">${s}</th>`;
+  const td = (s) => `<td style="padding:6px 10px;border:1px solid #ddd;font-size:12.5px;">${s === '' || s == null ? '-' : s}</td>`;
+  const money = (v) => (safeStr(v).trim() === '' ? '-' : `₹${_olMoney(v)}`);
+  const cids = photoCids instanceof Set ? photoCids : new Set();
+  const photoCell = (l) => {
+    if (!l.photo) return td('');
+    if (cids.has(`cr-photo-${l.n}`)) return `<td style="padding:6px 10px;border:1px solid #ddd;"><img src="cid:cr-photo-${l.n}" alt="Photo" style="max-width:120px;max-height:90px;border-radius:4px;display:block;" /></td>`;
+    return td(`<a href="${_escHtml(l.photo)}" target="_blank">View</a>`);
+  };
+  const remarkOf = (l) => [l.inspectorRemark, l.approverRemark && `Approver: ${l.approverRemark}`].filter(Boolean).join(' | ');
+  const table = (lines || []).length ? `
+    <table style="border-collapse:collapse;font-family:Arial,sans-serif;width:100%;">
+      <tr>${th('#')}${th('Item')}${th('Condition')}${th('Final Amount')}${th('Photo')}${th('Remark')}</tr>
+      ${lines.map((l) => `<tr>${td(l.n)}${td(_escHtml([l.section, l.item].filter(Boolean).join(' — ')))}${td(_escHtml(l.status))}${td(money(l.final))}${photoCell(l)}${td(_escHtml(remarkOf(l)))}</tr>`).join('')}
+    </table>` : '<p style="font-family:Arial,sans-serif;font-size:13px;">No costed line items were recorded for this container.</p>';
+  const banner = noClientEmail
+    ? `<div style="font-family:Arial,sans-serif;font-size:12.5px;background:#fff7ed;border:1px solid #fdba74;border-radius:4px;padding:10px;margin-bottom:14px;">No client email was entered when this container was off-leased, so this report was <strong>not sent to the client</strong>. Please forward it.</div>`
+    : '';
+  const html = `<div style="font-family:Arial,sans-serif;font-size:13px;">
+    ${banner}
+    ${hasLogo ? '<p style="margin:0 0 14px;"><img src="cid:crystal-logo" alt="Crystal" style="height:42px;" /></p>' : ''}
+    <h3 style="margin:0 0 8px;">Inspection Report</h3>
+    <table style="border-collapse:collapse;font-family:Arial,sans-serif;margin-bottom:12px;">
+      <tr>${th('Container No')}${td(_escHtml(containerNo))}</tr>
+      <tr>${th('Off-Lease ID')}${td(_escHtml(leaseId))}</tr>
+      <tr>${th('Client Name')}${td(_escHtml(clientName))}</tr>
+    </table>
+    ${table}
+    <p style="font-size:12px;color:#666;margin-top:14px;">The inspection report is also attached as a PDF.</p>
+  </div>`;
+  const body = [`Inspection Report`, `Container: ${containerNo}`, `Off-Lease ID: ${leaseId || '-'}`, `Client: ${clientName || '-'}`, '',
+    ...(lines || []).map((l) => `${l.n}. ${[l.section, l.item].filter(Boolean).join(' — ')} | ${l.status || '-'} | ${money(l.final)}`), '',
+    'The inspection report is attached as a PDF.'].join('\n');
+  return { subject: `Inspection Report — ${leaseId ? `${leaseId} · ` : ''}${containerNo} (${clientName || '-'})`, html, body };
+}
+
+/** Mail the approved inspection report to the client. Best-effort (the caller
+ *  wraps it): a mail problem must never undo an approval already written. */
+export async function _sendInspectionReportToClient(row, containerNo, items, opts = {}) {
+  const clientName = safeStr(row[5]);
+  const leaseId = safeStr(row[1]);
+  const clientEmails = clientReportRecipients(row[OL_CLIENT_EMAIL_COL], row[OL_STAGE3_EMAIL_COL]);
+  const rep = await _buildInspectionReport(row, items, 'cr-photo', { finalOnly: true });
+  /* Client copy: no approver (CEO) remark — only the inspection remark per line. */
+  for (const l of rep.lines) l.approverRemark = '';
+  const logo = _crystalLogo();
+  const attachments = [...rep.attachments];
+  if (logo) attachments.push({ filename: 'crystal-logo.png', content: logo, cid: 'crystal-logo' });
+  const mail = buildClientInspectionReportMail({
+    leaseId, containerNo, clientName, lines: rep.lines,
+    photoCids: new Set(rep.attachments.map((a) => a.cid)), hasLogo: !!logo, noClientEmail: !clientEmails.length
+  });
+  try {
+    const photoBufs = new Map();
+    for (const a of rep.attachments) {
+      const m = /-(\d+)\.jpg$/.exec(a.filename || '');
+      if (m) photoBufs.set(Number(m[1]), a.content);
+    }
+    const pdf = await buildInspectionReportPdf({ containerNo, clientName, leaseId, lines: rep.lines, originalTotal: rep.originalTotal, finalTotal: rep.finalTotal, photos: photoBufs, client: true, logo });
+    attachments.push({ filename: `Inspection-Report-${containerNo}.pdf`, content: pdf, contentType: 'application/pdf' });
+  } catch (e) { console.error('[OL-CLIENT-REPORT] PDF failed (mail still sent):', e?.message || e); }
+
+  const liveTo = [...clientEmails, OL_CLIENT_REPORT_TO_CRM];
+  /* opts.to = a one-off test send (scripts only): goes to that address alone. */
+  const testTo = opts.to || (OL_CLIENT_REPORT_TEST_MODE ? OL_CLIENT_REPORT_TEST_RECIPIENT : '');
+  const to = testTo || liveTo.join(',');
+  const cc = testTo ? '' : OL_CLIENT_REPORT_CC.join(',');
+  const testNote = `TEST — the real mail goes to ${liveTo.join(', ')}, CC ${OL_CLIENT_REPORT_CC.join(', ')}`;
+  const sent = await sendMail({
+    to, cc,
+    subject: testTo ? `[TEST] ${mail.subject}` : mail.subject,
+    body: testTo ? `*** ${testNote} ***\n\n${mail.body}` : mail.body,
+    html: testTo ? `<div style="font-family:Arial,sans-serif;font-size:12.5px;background:#fff7ed;border:1px solid #fdba74;border-radius:4px;padding:10px;margin-bottom:14px;"><strong>${_escHtml(testNote)}</strong></div>${mail.html}` : mail.html,
+    attachments
+  });
+  if (!sent?.ok || sent.stub) console.error('[OL-CLIENT-REPORT] not sent:', sent?.error || 'mail not configured');
+  else console.log(`[OL-CLIENT-REPORT] ${containerNo}: -> ${to} (cc ${cc || 'none'})${OL_CLIENT_REPORT_TEST_MODE ? ' (TEST MODE)' : ''}`);
 }
 
 /* =============================================
@@ -8937,14 +9140,24 @@ export async function getOffLeaseDashboardData(user) {
       try {
         const fms = await getMatchedFmsForContainer(it.container, it.clientName);
         const doNo = fms?.movement?.deliveryOrderNo || fms?.movement?.bookingOrderNo || fms?.transport?.doNumber || '';
-        if (!doNo && !fms?.transport) return;
+        /* 2027-01-01 ("idhar stage 8 9 10 dikho ... and in transit"): View 2's
+           Transportation table shows the three FMS steps as ticks, so the
+           flags are always attached (even with no DO / no transport yet —
+           then all three read "not yet"). Status is still null in that case,
+           exactly as before. */
         it.transportFms = {
+          stage8: !!fms?.movement,
+          stage9: !!fms?.transport,
+          stage10: !!fms?.delivery,
           doNumber: doNo || null,
           // STAGE-10 matched but Stage 2 is still showing here only in the
           // instant between delivery landing and the next dashboard
           // refresh re-classifying it — "Delivered" still beats "In Transit"
           // if somehow both are true at once.
-          status: fms?.delivery ? 'Delivered' : fms?.transport ? 'In Transit' : doNo ? 'DO Created' : null
+          // Stage 8 fetched = DO Created, Stage 9 = In Transit, Stage 10 = Delivered.
+          // Stage 8 alone (a booked movement) counts as DO Created even when
+          // the row carries no DO number text.
+          status: fms?.delivery ? 'Delivered' : fms?.transport ? 'In Transit' : (fms?.movement || doNo) ? 'DO Created' : null
         };
       } catch (e) { /* best-effort — leave this one card without the extra line */ }
     }));
@@ -9943,7 +10156,7 @@ export async function getOffLeaseApprovalData(user, preFetchedSheetData, filter)
  *  status and estimate blank) — same "don't pad the view with rows nobody
  *  touched" rule _sendOffLeaseInspectionEmail's own pointRows filter
  *  already uses. */
-function _seedInspectionApprovalItems(row) {
+export function _seedInspectionApprovalItems(row) {
   const items = [];
   /* `section` — explicit follow-up 2026-12-02 ("yah bhi dikh na chhaiye
      hai yaha pe show hona chhaiye", pointing at the record page's own
@@ -10459,6 +10672,15 @@ export async function saveOffLeaseInspectionApprovalAction(containerNo, status, 
       await _sendInspectionApprovalDecisionEmail(row, safeStr(row[0]) || containerNo, finalStatus, items, userEmail, finalRemark);
     } catch (e) {
       console.error('[OL-4A-EMAIL]', e?.message || e);
+    }
+    /* Approved only: the client gets the inspection report (request 2027-01-01).
+       Same once-only spot as the decision mail above, so it cannot go twice. */
+    if (decision === 'Approved') {
+      try {
+        await _sendInspectionReportToClient(row, safeStr(row[0]) || containerNo, items);
+      } catch (e) {
+        console.error('[OL-CLIENT-REPORT]', e?.message || e);
+      }
     }
 
     /* A Rejected decision here IS a send-back (see this function's own doc

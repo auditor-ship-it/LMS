@@ -64,7 +64,10 @@ const SALE_PERSON_BY_EMAIL = {
   'enquiry@crystalgroup.in': 'Kedar',
   'key.accounts@crystalgroup.in': 'Sagar-A',
   'sales1@crystalgroup.in': 'Sapna',
-  'sales@crystalgroup.in': 'Gargi',
+  /* 2027-01-01: this login now belongs to Kundan (Emp ID 10199), so it is
+   * scoped to "Kundan" (183 leads in the Sales CRM). It was 'Gargi', who no
+   * longer has any leads there — the page showed nothing. */
+  'sales@crystalgroup.in': 'Kundan',
   'contactsales@crystalgroup.in': 'Laveena'
 };
 

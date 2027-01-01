@@ -133,12 +133,105 @@ const approvalBucket = (s) => {
 export async function buildDeployedTab() {
   const d = await getDeployedSummaryData();
   const types = d.types || [];
-  const rows = (d.rows || []).map((r) => ({
-    month: r.month,
-    opening: r.opening, addition: r.addition, deletion: r.deletion,
-    net: r.net, finalBilling: r.finalBilling, closing: r.closing
-  }));
+  /* Closing here is Opening + Net ONLY (request 2027-01-01: the off-leased
+     "final billing due this month" containers are shown for information but
+     must not be counted in the total). The shared Deployed Summary page keeps
+     its own Closing, which does add them — this page deliberately differs. */
+  const rows = (d.rows || []).map((r) => {
+    const closing = { total: (r.opening?.total || 0) + (r.net?.total || 0) };
+    for (const t of types) closing[t] = (r.opening?.[t] || 0) + (r.net?.[t] || 0);
+    return {
+      month: r.month,
+      opening: r.opening, addition: r.addition, deletion: r.deletion,
+      net: r.net, finalBilling: r.finalBilling, closing
+    };
+  });
   return { types, rows };
+}
+
+/* ------------------------------------------------------------------ */
+/* Tab — Transportation: every Delivery Order created in the month      */
+/* ------------------------------------------------------------------ */
+const findCol = (headers, test) => headers.findIndex((h) => test(safeStr(h).trim().toLowerCase()));
+/** The DO number as digits only ("1003239"); blank when the cell holds no real number. */
+const doKey = (v) => (String(v == null ? '' : v).match(/\d{6,}/) || [''])[0];
+const cityOf = (v) => safeStr(v).replace(/[.,\s]+$/, '').trim();
+
+/**
+ * Delivery Orders created in a month, one row per container, in the layout of
+ * the Crystal app's Transportation Billing Report (request 2027-01-01): DO no,
+ * DO date, quotation, client, transporter, movement, route, container, size /
+ * type, vehicle, LR no. Money columns (freight, billed, outstanding) are
+ * deliberately NOT here, and neither is the invoice no — that lives only in the
+ * Crystal app, no sheet the LMS reads carries it. Built from STAGE-8 (the DO),
+ * STAGE-9 (transporter, vehicle, LR — joined on the DO number) and STAGE-10
+ * (site delivery, same join).
+ */
+export async function buildTransportTab(monthKey) {
+  const range = monthRange(monthKey);
+  if (!range) return { movements: [], rows: [] };
+  const [s8, s9, s10] = await Promise.all([
+    getSheetDataFromMongo(SHEETS.FMS_STAGE8), getSheetDataFromMongo(SHEETS.FMS_STAGE9), getSheetDataFromMongo(SHEETS.FMS_STAGE10)
+  ]);
+
+  const h8 = s8.headers;
+  const c8 = {
+    quot: findCol(h8, (h) => h === 'quotation number'), order: findCol(h8, (h) => h === 'order received number'),
+    ts: findCol(h8, (h) => h === 'timestamp'), doNo: findCol(h8, (h) => h === 'delivery order number'),
+    booking: findCol(h8, (h) => h.startsWith('booking order number')), yard: findCol(h8, (h) => h === 'pickup yard'),
+    truck: findCol(h8, (h) => h === 'truck number'), move: findCol(h8, (h) => h === 'movement type'),
+    client: findCol(h8, (h) => h === 'client name'), city: findCol(h8, (h) => h === 'delivery city'),
+    cont: findCol(h8, (h) => h === 'container no'), size: findCol(h8, (h) => h === 'size type')
+  };
+  const h9 = s9.headers;
+  const c9 = {
+    doNo: findCol(h9, (h) => h === 'do number'), transporter: findCol(h9, (h) => h === 'transporter name'),
+    vehicle: findCol(h9, (h) => h === 'vehicle no'), lr: findCol(h9, (h) => h === 'lr no'),
+    from: findCol(h9, (h) => h === 'loading city'), to: findCol(h9, (h) => h === 'destination city'),
+    cont: findCol(h9, (h) => h === 'container number'), placedBy: findCol(h9, (h) => h === 'vehicle placed by')
+  };
+  const c10 = { doNo: findCol(s10.headers, (h) => h.startsWith('do number')) };
+  if (c8.doNo < 0 || c8.ts < 0) return { movements: [], rows: [] };
+
+  const cell = (row, i) => (i < 0 ? '' : safeStr(row[i]).trim());
+  const contKey = (v) => safeStr(v).toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  const by9 = new Map();
+  for (const r of s9.rows) { const k = doKey(r[c9.doNo]); if (k) { if (!by9.has(k)) by9.set(k, []); by9.get(k).push(r); } }
+  const delivered = new Set();
+  for (const r of s10.rows) { const k = doKey(r[c10.doNo]); if (k) delivered.add(k); }
+
+  const seen = new Set();
+  const rows = [];
+  for (const r of s8.rows) {
+    const doNo = doKey(r[c8.doNo]) || doKey(r[c8.booking]);
+    const when = parseDate(r[c8.ts]);
+    if (!doNo || !inRange(when, range)) continue;
+    const container = cell(r, c8.cont);
+    const dedupe = `${doNo}|${contKey(container)}`;
+    if (seen.has(dedupe)) continue;      // the DO email can be re-sent: one row per DO + container
+    seen.add(dedupe);
+
+    const cands = by9.get(doNo) || [];
+    const m9 = cands.find((x) => contKey(x[c9.cont]).includes(contKey(container)) && contKey(container)) || cands[0] || null;
+    const from = m9 ? cityOf(m9[c9.from]) : cityOf(cell(r, c8.yard));
+    const to = m9 ? cityOf(m9[c9.to]) : cityOf(cell(r, c8.city));
+    const isDelivered = delivered.has(doNo);
+    rows.push({
+      doNo, doDate: dmy(when), month: monthLabelOfKey(monthKey), quotNo: cell(r, c8.quot), orderNo: cell(r, c8.order),
+      client: cell(r, c8.client),
+      /* No transporter named but the client placed the vehicle: "Client's own vehicle". */
+      transporter: m9 ? (cell(m9, c9.transporter) || (/^client/i.test(cell(m9, c9.placedBy)) ? "Client's own vehicle" : '')) : '',
+      movement: cell(r, c8.move) || 'Other',
+      route: from && to ? `${from} → ${to}` : (from || to), container, sizeType: cell(r, c8.size),
+      vehicle: (m9 ? cell(m9, c9.vehicle) : '') || cell(r, c8.truck), lrNo: m9 ? cell(m9, c9.lr) : '',
+      status: isDelivered ? 'Delivered' : m9 ? 'Vehicle placed' : 'DO created',
+      _t: when.getTime()
+    });
+  }
+  rows.sort((a, b) => b._t - a._t);
+  const movements = [...new Set(rows.map((x) => x.movement))].sort();
+  return { movements, rows: rows.map(({ _t, ...rest }) => rest) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -428,13 +521,14 @@ export async function buildOffLeaseTab(user, monthKey, deployed) {
 export async function getMonthlyReport(user, monthKey) {
   const months = recentMonths(12);
   const key = monthRange(monthKey) ? monthKey : months[0].key;
-  const [deployedTab, deployed] = await Promise.all([buildDeployedTab(), readDeployed(user)]);
+  const [deployedTab, deployed, transport] = await Promise.all([buildDeployedTab(), readDeployed(user), buildTransportTab(key).catch(() => ({ movements: [], rows: [] }))]);
   const offLease = await buildOffLeaseTab(user, key, deployed);
   return {
     month: key, monthLabel: monthLabelOfKey(key), months,
     deployed: deployedTab,
     renewal: buildRenewalTab(deployed, key),
     offLease,
+    transport,
     agreement: buildAgreementTab(deployed, key, new Date(), await readRenewalLog())
   };
 }
@@ -454,7 +548,15 @@ export async function getDeployedMonthDetail(monthKey, category) {
   const label = monthLabelOfKey(monthKey);
   const { getDeployedDetailData } = await import('./dashboard.service.js');
   const d = await getDeployedDetailData(label, category, '', '', null);
-  const containers = (d.containers || []).map((c) => {
+  /* Closing = Opening + Net only, so drop the off-leased containers the shared
+     detail adds on top for final billing (they stay visible under the Final
+     Billing card). Ones the closing window already held on their own are part
+     of the count, so they stay, without the red "final billing" tint. */
+  const src = category === 'closing'
+    ? (d.containers || []).filter((c) => !c.finalBillingDue || c.countedInClosingAlready)
+        .map((c) => (c.finalBillingDue ? { ...c, finalBillingDue: false } : c))
+    : (d.containers || []);
+  const containers = src.map((c) => {
     const { rate, ...rest } = c; // eslint-disable-line no-unused-vars
     return rest;
   });

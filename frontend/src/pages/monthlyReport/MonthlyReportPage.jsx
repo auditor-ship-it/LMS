@@ -7,6 +7,7 @@ import { getMonthlyReport } from '../../api/monthlyReport.api.js';
 import { DeployedTab } from './DeployedTab.jsx';
 import { OffLeaseTab } from './OffLeaseTab.jsx';
 import { AgreementTab } from './AgreementTab.jsx';
+import { TransportTab } from './TransportTab.jsx';
 import styles from './MonthlyReportPage.module.css';
 
 /**
@@ -19,7 +20,8 @@ const TABS = [
   { key: 'deployed', label: 'Deployed Summary' },
   { key: 'renewal', label: 'Renewal / Expiry' },
   { key: 'offLease', label: 'Off-Lease' },
-  { key: 'agreement', label: 'Agreement and PO Renewal' }
+  { key: 'agreement', label: 'Agreement and PO Renewal' },
+  { key: 'transport', label: 'Transportation' }
 ];
 
 const dash = (v) => (v === '' || v === null || v === undefined ? '—' : v);
@@ -165,13 +167,13 @@ export function MonthlyReportPage({ isActive = true }) {
   }, [isActive]);
 
   const tab = TABS.find((t) => t.key === tabKey);
-  const built = data ? buildTab(tabKey, data) : null;
+  const built = data && tabKey !== 'transport' ? buildTab(tabKey, data) : null;
 
   return (
     <>
       <PageHeader
         title="Monthly Report"
-        subtitle="Deployed, renewal / expiry, off-lease and agreement and PO renewal — month by month"
+        subtitle="Deployed, renewal / expiry, off-lease, agreement and PO renewal and transportation — month by month"
         actions={(
           <>
             <Button variant="secondary" onClick={() => reload()}>Refresh</Button>
@@ -212,6 +214,7 @@ export function MonthlyReportPage({ isActive = true }) {
       {data && tabKey === 'deployed' && <DeployedTab data={data} />}
       {data && tabKey === 'offLease' && <OffLeaseTab data={data} />}
       {data && tabKey === 'agreement' && <AgreementTab data={data} />}
+      {data && tabKey === 'transport' && <TransportTab data={data} />}
       {built && tabKey === 'renewal' && (
         <>
           {built.kpis && (

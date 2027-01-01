@@ -5,7 +5,7 @@ import {
   getRemarkThread, addRemark, updateRemark, deleteRemark,
   getInspectionApprovalData, saveInspectionApprovalAction, getInspectionApprovalReviewLink, relinkAllInspectionApprovals,
   getInspectionApprovalReviewEntry, decideInspectionApprovalReview,
-  getFinalConfirmationData, saveFinalConfirmationAction, saveFinalConfirmationTable, getFinalConfirmationTable, getFinalConfirmationInvoiceEntry, saveFinalConfirmationInvoiceLink
+  getFinalConfirmationData, saveFinalConfirmationAction, saveFinalConfirmationTable, getFinalConfirmationTable, getFinalConfirmationInvoiceEntry, saveFinalConfirmationInvoiceLink, addFinalConfirmationInvoiceNoteLink
 } from '../api/offlease.api.js';
 import { invalidate } from '../shared/dataBus.js';
 
@@ -62,6 +62,11 @@ export async function fetchFinalConfirmationInvoiceEntry(payload) {
 }
 export async function saveFinalConfirmationInvoiceViaLink(payload) {
   const res = await saveFinalConfirmationInvoiceLink(payload);
+  invalidate('off-lease');
+  return res;
+}
+export async function addFinalConfirmationInvoiceNote(payload) {
+  const res = await addFinalConfirmationInvoiceNoteLink(payload);
   invalidate('off-lease');
   return res;
 }
