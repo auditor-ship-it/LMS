@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { PageHeader, Card, LoadingState, ErrorState } from '../../components/ui/index.js';
+import { PageHeader, Card, Button, LoadingState, ErrorState } from '../../components/ui/index.js';
 import { apiErrorMessage } from '../../shared/auth/index.js';
 import { renderCellValue } from '../../components/ui/CellValue.jsx';
-import { fetchFinalConfirmationInvoiceEntry, saveFinalConfirmationInvoiceViaLink } from '../../services/offLease.service.js';
+import { fetchFinalConfirmationInvoiceEntry, saveFinalConfirmationInvoiceViaLink, addFinalConfirmationInvoiceNote } from '../../services/offLease.service.js';
 import { isPiRow, isTaxRow } from '../../utils/finalConfirmationInvoice.js';
 import inspStyles from '../offLease/InspectionApprovalQueue.module.css';
 import refundReviewStyles from '../refundReview/RefundReviewPage.module.css';
@@ -40,6 +40,12 @@ export function FinalConfirmationInvoicePage() {
   const [tokenRejected, setTokenRejected] = useState(false);
   const [busyKey, setBusyKey] = useState('');
   const [actionError, setActionError] = useState('');
+  /* Accounts remark / query box (request 2027-01-01): saved on the record and CRM is mailed. */
+  const [noteKind, setNoteKind] = useState('Remark');
+  const [noteText, setNoteText] = useState('');
+  const [noteBusy, setNoteBusy] = useState(false);
+  const [noteError, setNoteError] = useState('');
+  const [noteSent, setNoteSent] = useState(false);
 
   const load = useCallback(async () => {
     if (!rowNum || !containerNo || !token) {
@@ -73,6 +79,24 @@ export function FinalConfirmationInvoicePage() {
       setActionError(apiErrorMessage(e));
     } finally {
       setBusyKey('');
+    }
+  };
+
+  const addNote = async () => {
+    const text = noteText.trim();
+    if (!text) { setNoteError('Write the remark or query first.'); return; }
+    setNoteBusy(true);
+    setNoteError('');
+    setNoteSent(false);
+    try {
+      const res = await addFinalConfirmationInvoiceNote({ rowNum, containerNo, token, kind: noteKind, text });
+      setEntry((prev) => ({ ...prev, accountsNotes: [res.note, ...(prev.accountsNotes || [])] }));
+      setNoteText('');
+      setNoteSent(true);
+    } catch (e) {
+      setNoteError(apiErrorMessage(e));
+    } finally {
+      setNoteBusy(false);
     }
   };
 
@@ -138,6 +162,46 @@ export function FinalConfirmationInvoicePage() {
               </div>
             </>
           )}
+
+          <h4 style={{ margin: '14px 0 6px' }}>Accounts remarks and queries</h4>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
+            <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+              {['Remark', 'Query'].map((k) => (
+                <label key={k} style={{ display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontWeight: 600 }}>
+                  <input type="radio" name="accounts-note-kind" checked={noteKind === k} onChange={() => setNoteKind(k)} /> {k}
+                </label>
+              ))}
+            </div>
+            <textarea
+              value={noteText}
+              onChange={(e) => { setNoteText(e.target.value); setNoteSent(false); }}
+              rows={3}
+              maxLength={1000}
+              placeholder={noteKind === 'Query' ? 'Write your query for CRM…' : 'Write your remark for CRM…'}
+              style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid var(--border, #d1d5db)', font: 'inherit', resize: 'vertical' }}
+            />
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+              <Button variant="primary" onClick={addNote} disabled={noteBusy || !noteText.trim()}>{noteBusy ? 'Sending…' : `Add ${noteKind.toLowerCase()} and mail CRM`}</Button>
+              {noteSent && <span style={{ color: 'var(--success, #15803d)', fontWeight: 600 }}>Saved — CRM has been emailed.</span>}
+            </div>
+            {noteError && <p className={inspStyles.error}>{noteError}</p>}
+          </div>
+          {(entry.accountsNotes || []).length > 0 ? (
+            <div className={inspStyles.tableWrap}>
+              <table className={inspStyles.table}>
+                <thead><tr><th>Date</th><th>Type</th><th>Remark / query</th></tr></thead>
+                <tbody>
+                  {entry.accountsNotes.map((n) => (
+                    <tr key={n.id}>
+                      <td style={{ whiteSpace: 'nowrap' }}>{n.at}</td>
+                      <td><strong>{n.kind}</strong></td>
+                      <td style={{ whiteSpace: 'pre-wrap' }}>{n.text}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <p style={{ opacity: 0.7, margin: 0 }}>No remarks or queries yet.</p>}
 
           <h4 style={{ margin: '14px 0 6px' }}>Inspection report</h4>
           <p style={{ margin: '0 0 6px' }}>

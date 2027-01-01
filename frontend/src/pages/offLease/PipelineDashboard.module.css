@@ -332,3 +332,8 @@
   font-weight: 700;
   letter-spacing: .02em;
 }
+
+/* Transportation tab, View 2: FMS Stage 8 / 9 / 10 ticks + In Transit. */
+.fmsSteps { display: inline-flex; align-items: center; gap: 6px; }
+.inTransit { font-weight: 700; color: var(--accent); }
+.doNo { margin-top: 2px; font-size: 11px; color: var(--text-3); }

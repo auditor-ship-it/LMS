@@ -57,6 +57,8 @@ const money = (v) => {
  * @param {number} p.finalTotal
  * @param {Map<number, Buffer>} [p.photos]  line number -> image bytes
  * @param {{status?:string,by?:string,at?:string,remark?:string}} [p.approval]
+ * @param {boolean} [p.client]   client copy: no total, no approval line / approver remark, no Total row
+ * @param {Buffer}  [p.logo]     Crystal logo (PNG), drawn top right on the first page
  * @returns {Promise<Buffer>}
  */
 export async function buildInspectionReportPdf(p) {
@@ -65,6 +67,9 @@ export async function buildInspectionReportPdf(p) {
   for (const [n, buf] of (p.photos || new Map())) {
     try { photos.set(n, await loadImage(buf)); } catch (e) { /* unreadable photo: the row just shows no thumbnail */ }
   }
+
+  let logoImg = null;
+  if (p.logo) { try { logoImg = await loadImage(p.logo); } catch (e) { /* no logo rather than no report */ } }
 
   let ctx = null;
   let y = 0;
@@ -111,14 +116,21 @@ export async function buildInspectionReportPdf(p) {
   ctx.font = font(10);
   ctx.fillStyle = C.mute;
   ctx.fillText([p.clientName, p.leaseId].filter(Boolean).join('  ·  '), M + ctx.measureText(`${p.containerNo}   `).width + 40, y + 1);
+  if (logoImg) {
+    const lw = 118; const lh = lw * (logoImg.height / logoImg.width);
+    ctx.drawImage(logoImg, W - M - lw, M - 2, lw, lh);
+  }
   y += 22;
 
   const a = p.approval || {};
-  const facts = [
-    ['Final approved total', money(p.finalTotal)]
-  ];
-  if (a.status) facts.push(['Inspection approval', [a.status, a.by, a.at].filter(Boolean).join(' · ')]);
-  if (a.remark) facts.push(['Approver remark', a.remark]);
+  /* The client copy carries no total and no approval line (request 2027-01-01):
+     just the container, the lines and each line's final amount. */
+  const facts = [];
+  if (!p.client) {
+    facts.push(['Final approved total', money(p.finalTotal)]);
+    if (a.status) facts.push(['Inspection approval', [a.status, a.by, a.at].filter(Boolean).join(' · ')]);
+    if (a.remark) facts.push(['Approver remark', a.remark]);
+  }
   ctx.font = font(9.5);
   for (const [k, v] of facts) {
     ctx.fillStyle = C.mute; ctx.font = font(9.5);
@@ -175,7 +187,7 @@ export async function buildInspectionReportPdf(p) {
     y += rowH;
   });
 
-  if (lines.length) {
+  if (lines.length && !p.client) {
     if (y + 26 > H - M - 14) { startPage(); }
     ctx.fillStyle = '#e2e8f0'; ctx.fillRect(M, y, TABLE_W, 22);
     ctx.fillStyle = C.ink; ctx.font = font(9, true);

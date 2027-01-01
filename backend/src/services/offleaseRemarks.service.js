@@ -275,6 +275,50 @@ export async function addOffLeaseRemark({ containerNo, leaseId, html, stage }, u
   };
 }
 
+/* ---- Accounts remarks / queries from the no-login Stage 4.5 invoice page ----
+   (request 2027-01-01). Stored in this same thread so staff see them on the
+   record, but tagged Stage "4.5": remarkDaysForStage (utils/remarkDays.js) skips
+   any remark tagged with a stage other than the record's current one, so an
+   Accounts note never counts as the daily stage remark. Same append + outbox
+   replay as addOffLeaseRemark, just without a logged-in user — the signed
+   invoice link (checked by the caller) is the credential. */
+export const ACCOUNTS_NOTE_STAGE = '4.5';
+export const ACCOUNTS_NOTE_BY = 'Accounts (via invoice link)';
+const ACCOUNTS_NOTE_KINDS = ['Remark', 'Query'];
+const ACCOUNTS_NOTE_MAX = 1000;
+const _escHtmlPlain = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+export async function addAccountsLinkNote({ containerNo, leaseId, kind, text }) {
+  const k = ACCOUNTS_NOTE_KINDS.find((x) => x.toLowerCase() === safeStr(kind).trim().toLowerCase());
+  if (!k) throw new AppError('Choose Remark or Query', 400);
+  const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const plain = lines.join(' ');
+  if (!plain) throw new AppError('Write the remark or query first', 400);
+  if (plain.length > ACCOUNTS_NOTE_MAX) throw new AppError(`Keep it under ${ACCOUNTS_NOTE_MAX} characters`, 400);
+  const container = safeStr(containerNo).trim().toUpperCase();
+  if (!container) throw new AppError('Container number is required', 400);
+
+  const html = lines.map((l, i) => `<p>${i === 0 ? `<strong>Accounts ${k.toLowerCase()}:</strong> ` : ''}${_escHtmlPlain(l)}</p>`).join('');
+  const { clean, text: cleanText } = prepareBody(html);
+  const id = newRemarkId();
+  const row = [id, container, safeStr(leaseId).trim(), clean, cleanText, dmyTime(new Date()), ACCOUNTS_NOTE_BY, '', ACCOUNTS_NOTE_STAGE];
+  await appendMongoMirrorRow(R_SHEET, row);
+  invalidateIndex();
+  await enqueueSheetReplay('offleaseRemarks.addOffLeaseRemarkSheetWrite', [row], { actor: ACCOUNTS_NOTE_BY });
+  return { id, kind: k, text: plain, at: row[5], by: ACCOUNTS_NOTE_BY };
+}
+
+/** The Accounts notes written from the invoice page for one record, newest first. */
+export async function getAccountsLinkNotes(containerNo, leaseId) {
+  const thread = await getRemarkThread(containerNo, leaseId, ACCOUNTS_NOTE_STAGE);
+  return thread
+    .filter((r) => r.enteredBy === ACCOUNTS_NOTE_BY)
+    .map((r) => {
+      const m = /^Accounts (remark|query):\s*/i.exec(r.text);
+      return { id: r.id, kind: m && /query/i.test(m[1]) ? 'Query' : 'Remark', text: m ? r.text.slice(m[0].length) : r.text, at: r.timestamp, by: r.enteredBy };
+    });
+}
+
 /** The outbox replay target for addOffLeaseRemark above (registered in
  *  jobs/outboxRegistry.js) — the real live-Sheets append only; the Mongo
  *  mirror is already saved above via appendMongoMirrorRow, so this never

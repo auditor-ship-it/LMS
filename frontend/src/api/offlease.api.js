@@ -38,6 +38,8 @@ export const relinkAllInspectionApprovals = () =>
 /** No-login Stage 4.5 Accounts invoice page (signed link) — read / save. */
 export const getFinalConfirmationInvoiceEntry = ({ rowNum, containerNo, token }) =>
   apiClient.get('/final-confirmation-invoice', { params: { rowNum, containerNo, token } }).then((r) => r.data);
+export const addFinalConfirmationInvoiceNoteLink = ({ rowNum, containerNo, token, kind, text }) =>
+  apiClient.post('/final-confirmation-invoice/note', { rowNum, containerNo, token, kind, text }).then((r) => r.data);
 export const saveFinalConfirmationInvoiceLink = ({ rowNum, containerNo, token, rowKey, base64Data, mimeType, fileName, paymentReceived }) =>
   apiClient.post('/final-confirmation-invoice/save', { rowNum, containerNo, token, rowKey, base64Data, mimeType, fileName, paymentReceived }).then((r) => r.data);
 
